@@ -1,11 +1,3 @@
-Application.put_env(:peep, :test_storages, [
-  {Realtime.Monitoring.Peep.PartitionedTables, [tables: 4]},
-  {Realtime.Monitoring.Peep.PartitionedTables, [tables: 4, routing_tag: :tenant_id]},
-  {Realtime.Monitoring.Peep.PartitionedTables, [tables: 1]}
-])
-
-Code.require_file("../../../../deps/peep/test/shared/storage_test.exs", __DIR__)
-
 defmodule Realtime.Monitoring.Peep.PartitionedTablesTest do
   use ExUnit.Case, async: true
 

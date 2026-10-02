@@ -13,8 +13,11 @@ defmodule Realtime.Monitoring.PrometheusTest do
       Agent.start(fn -> 0 end, name: __MODULE__)
     end
 
+    # Prefixed: peep's shared storage suite names its Peep instances
+    # `System.unique_integer([:positive]) |> to_string() |> String.to_atom()`, which collides
+    # with a bare counter (:"1", :"2", ...) when both suites run async in the same VM.
     def fresh_id() do
-      Agent.get_and_update(__MODULE__, fn i -> {:"#{i}", i + 1} end)
+      Agent.get_and_update(__MODULE__, fn i -> {:"prometheus_test_#{i}", i + 1} end)
     end
   end
 
@@ -28,9 +31,66 @@ defmodule Realtime.Monitoring.PrometheusTest do
     :ok
   end
 
-  @impls [:default, {Realtime.Monitoring.Peep.Partitioned, 4}, :striped]
+  @impls [
+    :default,
+    :striped,
+    {Realtime.Monitoring.Peep.Partitioned, 4},
+    {Realtime.Monitoring.Peep.PartitionedTables, [tables: 4, routing_tag: :tenant]}
+  ]
 
   for impl <- @impls do
+    # Since peep 4.4.0 global tags are merged in `Peep.get_all_metrics/1` rather than at
+    # write time, so they only reach the exporter on the read path.
+    describe "#{inspect(impl)} - global metadata" do
+      test "is present in formatted output" do
+        counter = Metrics.counter("prometheus.test.counter", description: "a counter")
+        name = StorageCounter.fresh_id()
+
+        opts = [
+          name: name,
+          metrics: [counter],
+          storage: unquote(impl),
+          global_tags: %{foo: :bar}
+        ]
+
+        {:ok, _pid} = Peep.start_link(opts)
+
+        Peep.insert_metric(name, counter, 1, %{baz: "quux"})
+
+        expected = [
+          "# HELP prometheus_test_counter a counter",
+          "# TYPE prometheus_test_counter counter",
+          ~s(prometheus_test_counter{baz="quux",foo="bar"} 1)
+        ]
+
+        assert export(name) == lines_to_string(expected)
+      end
+
+      test "can be overridden by event metadata" do
+        counter = Metrics.counter("prometheus.test.counter", description: "a counter")
+        name = StorageCounter.fresh_id()
+
+        opts = [
+          name: name,
+          metrics: [counter],
+          storage: unquote(impl),
+          global_tags: %{foo: :bar}
+        ]
+
+        {:ok, _pid} = Peep.start_link(opts)
+
+        Peep.insert_metric(name, counter, 1, %{foo: 2137, baz: "quux"})
+
+        expected = [
+          "# HELP prometheus_test_counter a counter",
+          "# TYPE prometheus_test_counter counter",
+          ~s(prometheus_test_counter{baz="quux",foo="2137"} 1)
+        ]
+
+        assert export(name) == lines_to_string(expected)
+      end
+    end
+
     test "#{inspect(impl)} - counter formatting" do
       counter = Metrics.counter("prometheus.test.counter", description: "a counter")
       name = StorageCounter.fresh_id()
