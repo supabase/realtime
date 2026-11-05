@@ -401,6 +401,10 @@ defmodule RealtimeWeb.ErrorCatalog do
     )
   end
 
+  def lookup({:error, :invalid_private} = error) do
+    client_error(error, :invalid_private, "UnprocessableEntity", "private must be true or false", :rejected)
+  end
+
   def lookup({:error, :persistence_invalid_ttl} = error) do
     client_error(
       error,
