@@ -403,7 +403,7 @@ defmodule RealtimeWeb.RealtimeChannel do
         if sync_needed == :resync, do: send(self(), :sync_presence)
         {:reply, :ok, socket}
 
-      error ->
+      {:error, error, socket} ->
         client_error = ErrorCatalog.lookup(error)
         log_client_error(socket, PresenceErrors.log_as(client_error))
 

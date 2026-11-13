@@ -142,6 +142,22 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandler do
 
   defp maybe_record_join_latency(socket, _state), do: socket
 
+  @typep presence_error ::
+           {:error, :invalid_presence_payload | :payload_size_exceeded | :presence_rate_limit_exceeded}
+           | {:error, :presence_track_unauthorized, channel_name :: String.t()}
+           | {:error, :unknown_presence_event, String.t()}
+           | {:error, :unable_to_track_presence | :unable_to_set_policies | :rls_policy_error, term()}
+           | {:error, :query_canceled, Postgrex.Error.t()}
+           | {:error, :rpc_error, term()}
+           | {:error,
+              :missing_partition
+              | :increase_connection_pool
+              | :tenant_database_unavailable
+              | :initializing
+              | :tenant_database_connection_initializing
+              | :tenant_db_too_many_connections
+              | :connect_rate_limit_reached}
+
   @doc """
   Handles client events related to Presence.
 
@@ -154,6 +170,9 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandler do
   the client has access to the topic, and if so the event will be passed on
   to the presence system.
 
+  On failure, returns `{:error, error, socket}` with the error for `ErrorCatalog.lookup/1`.
+  Keep the returned socket so that a denied write policy is cached for the next track.
+
   When successful, returns `{:ok, socket, :resync | :no_resync}`.
 
   The third element of the tuple can be used to determine whether the client
@@ -163,26 +182,14 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandler do
 
   """
   @spec handle(map(), Socket.t()) ::
-          {:ok, Socket.t(), :resync | :no_resync}
-          | {:error, :invalid_presence_payload | :payload_size_exceeded | :presence_rate_limit_exceeded}
-          | {:error, :presence_track_unauthorized, channel_name :: String.t()}
-          | {:error, :unknown_presence_event, String.t()}
-          | {:error, :unable_to_track_presence | :unable_to_set_policies | :rls_policy_error, term()}
-          | {:error, :query_canceled, Postgrex.Error.t()}
-          | {:error, :rpc_error, term()}
-          | {:error,
-             :missing_partition
-             | :increase_connection_pool
-             | :tenant_database_unavailable
-             | :initializing
-             | :tenant_database_connection_initializing
-             | :tenant_db_too_many_connections
-             | :connect_rate_limit_reached}
+          {:ok, Socket.t(), :resync | :no_resync} | {:error, presence_error(), Socket.t()}
   def handle(%{"event" => event} = payload, socket) do
     event = String.downcase(event, :ascii)
 
     with :ok <- limit_client_presence_event(socket) do
       handle_presence_event(event, payload, socket)
+    else
+      error -> {:error, error, socket}
     end
   end
 
@@ -202,6 +209,8 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandler do
     with {:ok, policies} <- authorize(tenant_id, policies, authorization_context) do
       socket = assign(socket, :policies, policies)
       handle_presence_event("track", payload, socket)
+    else
+      error -> {:error, error, socket}
     end
   end
 
@@ -211,7 +220,7 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandler do
 
   defp handle_presence_event("track", _, socket) when not can_write_presence?(socket) do
     %{assigns: %{channel_name: channel_name}} = socket
-    {:error, :presence_track_unauthorized, channel_name}
+    {:error, {:error, :presence_track_unauthorized, channel_name}, socket}
   end
 
   defp handle_presence_event("untrack", _, socket) do
@@ -220,7 +229,7 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandler do
     {:ok, assign(socket, :presence_track_payload, nil), :no_resync}
   end
 
-  defp handle_presence_event(event, _, _), do: {:error, :unknown_presence_event, event}
+  defp handle_presence_event(event, _, socket), do: {:error, {:error, :unknown_presence_event, event}, socket}
 
   # Check whether a client is authorized to read and write to a private presence topic.
   #
@@ -291,13 +300,13 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandler do
         {:ok, socket, :no_resync}
 
       {:error, _action, error} ->
-        {:error, :unable_to_track_presence, error}
+        {:error, {:error, :unable_to_track_presence, error}, socket}
 
-      {:error, reason} when reason in [:invalid_presence_payload, :payload_size_exceeded] ->
-        {:error, reason}
+      {:error, reason} = error when reason in [:invalid_presence_payload, :payload_size_exceeded] ->
+        {:error, error, socket}
 
       {:error, error} ->
-        {:error, :unable_to_track_presence, error}
+        {:error, {:error, :unable_to_track_presence, error}, socket}
     end
   end
 

@@ -1061,6 +1061,13 @@ defmodule RealtimeWeb.RealtimeChannelTest do
       config = %{"config" => %{"private" => true, "presence" => %{"enabled" => true}}}
       assert {:ok, _, %Socket{channel_pid: channel_pid} = socket} = subscribe_and_join(socket, "realtime:test", config)
 
+      expect(Authorization, :get_write_authorizations, 1, fn policies, db_conn, context, extension ->
+        assert extension == :presence
+        call_original(Authorization, :get_write_authorizations, [policies, db_conn, context, extension])
+      end)
+
+      allow(Authorization, self(), channel_pid)
+
       capture_log(fn ->
         for i <- 1..5 do
           ref = push(socket, "presence", %{"type" => "presence", "event" => "TRACK", "payload" => %{"call" => i}})
