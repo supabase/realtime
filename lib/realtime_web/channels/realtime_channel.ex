@@ -35,8 +35,8 @@ defmodule RealtimeWeb.RealtimeChannel do
   alias RealtimeWeb.ErrorCatalog
   alias RealtimeWeb.RealtimeChannel.AccessTokenErrors
   alias RealtimeWeb.RealtimeChannel.BroadcastHandler
+  alias RealtimeWeb.RealtimeChannel.FastlaneSender
   alias RealtimeWeb.RealtimeChannel.JoinErrors
-  alias RealtimeWeb.RealtimeChannel.MessageDispatcher
   alias RealtimeWeb.RealtimeChannel.PresenceHandler
   alias RealtimeWeb.RequestMetrics
 
@@ -144,8 +144,8 @@ defmodule RealtimeWeb.RealtimeChannel do
       # fastlane subscription
       metadata = fastlane_metadata(socket, replayed_message_ids)
 
-      RealtimeWeb.Endpoint.subscribe(tenant_topic, metadata: metadata)
-      RealtimeWeb.Endpoint.subscribe("realtime:operations:" <> tenant_id, metadata: metadata)
+      RealtimeWeb.Endpoint.subscribe(tenant_topic, sender: FastlaneSender.sender(metadata))
+      RealtimeWeb.Endpoint.subscribe("realtime:operations:" <> tenant_id, sender: FastlaneSender.sender(metadata))
 
       replication_ready_opt_in? = Join.replication_ready?(join)
 
@@ -228,7 +228,7 @@ defmodule RealtimeWeb.RealtimeChannel do
     {:noreply, socket}
   end
 
-  # MessageDispatcher sends this when the events rate counter is not running on this node.
+  # FastlaneSender sends this when the events rate counter is not running on this node.
   # The counter is for reporting only, so the limit is not enforced here.
   def handle_info(:ensure_rate_counter, %{assigns: %{tenant: tenant_id}} = socket) do
     with %Tenant{} = tenant <- Cache.get_tenant_by_external_id(tenant_id) do
@@ -1039,7 +1039,7 @@ defmodule RealtimeWeb.RealtimeChannel do
   defp fastlane_metadata(socket, replayed_message_ids) do
     %{assigns: %{tenant: tenant_id, log_level: log_level, policies: policies}} = socket
 
-    MessageDispatcher.fastlane_metadata(
+    FastlaneSender.fastlane_metadata(
       socket.transport_pid,
       socket.serializer,
       socket.topic,
@@ -1061,7 +1061,7 @@ defmodule RealtimeWeb.RealtimeChannel do
       updated ->
         for pubsub_topic <- [tenant_topic, "realtime:operations:" <> tenant_id] do
           RealtimeWeb.Endpoint.unsubscribe(pubsub_topic)
-          RealtimeWeb.Endpoint.subscribe(pubsub_topic, metadata: updated)
+          RealtimeWeb.Endpoint.subscribe(pubsub_topic, sender: FastlaneSender.sender(updated))
         end
 
         assign(socket, :fastlane_metadata, updated)
