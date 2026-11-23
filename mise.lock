@@ -75,6 +75,25 @@ checksum = "sha256:efbd81d313d6897fcc902e2deef856d61033ff8ab6a5165211249b6a7c36c
 url = "https://github.com/erlang/otp/releases/download/OTP-28.5.0.10/otp_win64_28.5.0.10.zip"
 url_api = "https://api.github.com/repos/erlang/otp/releases/assets/855912803"
 
+[[tools.erlang]]
+version = "28.5.0.10"
+backend = "core:erlang"
+
+[tools.erlang.options]
+precompiled_os = "ubuntu-24.04"
+
+[tools.erlang."platforms.linux-arm64"]
+checksum = "sha256:b90f92a1be8a55b0c8ce02080ca76350214513817ee9f83e20a5a4c7f03bfe39"
+url = "https://github.com/erlang/otp/releases/download/OTP-28.5.0.10/otp_src_28.5.0.10.tar.gz"
+url_api = "https://api.github.com/repos/erlang/otp/releases/assets/855516323"
+install = "source"
+
+[tools.erlang."platforms.linux-x64"]
+checksum = "sha256:b90f92a1be8a55b0c8ce02080ca76350214513817ee9f83e20a5a4c7f03bfe39"
+url = "https://github.com/erlang/otp/releases/download/OTP-28.5.0.10/otp_src_28.5.0.10.tar.gz"
+url_api = "https://api.github.com/repos/erlang/otp/releases/assets/855516323"
+install = "source"
+
 [[tools.node]]
 version = "24.14.1"
 backend = "core:node"
