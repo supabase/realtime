@@ -4,6 +4,7 @@ defmodule RealtimeWeb.TenantBroadcaster do
   """
 
   alias Phoenix.PubSub
+  alias RealtimeWeb.BroadcastDeliveryMetrics
   alias RealtimeWeb.RealtimeChannel.MessageDispatcher
 
   @type message_type :: :broadcast | :presence | :postgres_changes
@@ -20,7 +21,7 @@ defmodule RealtimeWeb.TenantBroadcaster do
   def pubsub_direct_broadcast(node, tenant_id, topic, message, dispatcher, message_type) do
     collect_payload_size(tenant_id, message, message_type)
 
-    do_direct_broadcast(node, topic, message, dispatcher)
+    do_direct_broadcast(node, topic, tag_tenant(tenant_id, message, dispatcher, message_type), dispatcher)
 
     :ok
   end
@@ -70,7 +71,9 @@ defmodule RealtimeWeb.TenantBroadcaster do
   # (see the telemetry in Realtime.GenRpcPubSub.Worker). Only tag when MessageDispatcher is the
   # dispatcher, since it is the component that unwraps the tag before delivery
   # Presence/postgres_changes stay untagged.
-  defp tag_tenant(tenant_id, message, MessageDispatcher, :broadcast), do: {:tb, tenant_id, message}
+  defp tag_tenant(tenant_id, message, MessageDispatcher, :broadcast),
+    do: {:tb, tenant_id, BroadcastDeliveryMetrics.stamp(message)}
+
   defp tag_tenant(_tenant_id, message, _dispatcher, _message_type), do: message
 
   @payload_size_event [:realtime, :tenants, :payload, :size]

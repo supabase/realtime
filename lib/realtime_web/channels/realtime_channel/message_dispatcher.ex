@@ -5,6 +5,7 @@ defmodule RealtimeWeb.RealtimeChannel.MessageDispatcher do
 
   require Logger
   alias Phoenix.Socket.Broadcast
+  alias RealtimeWeb.BroadcastDeliveryMetrics
   alias RealtimeWeb.Socket.UserBroadcast
 
   def fastlane_metadata(
@@ -39,6 +40,7 @@ defmodule RealtimeWeb.RealtimeChannel.MessageDispatcher do
           Broadcast.t()
           | UserBroadcast.t()
           | {:tb, String.t(), Broadcast.t() | UserBroadcast.t()}
+          | {:tb, String.t(), BroadcastDeliveryMetrics.stamped(Broadcast.t() | UserBroadcast.t())}
         ) :: :ok
   # Broadcast messages are tagged with their tenant_id by RealtimeWeb.TenantBroadcaster so the
   # receiving node can attribute the fan-out before delivery. Strip the tag here so every
@@ -46,8 +48,17 @@ defmodule RealtimeWeb.RealtimeChannel.MessageDispatcher do
   def dispatch(subscribers, from, {:tb, _tenant_id, %Broadcast{event: @presence_diff} = msg}),
     do: dispatch(subscribers, from, msg)
 
-  def dispatch(subscribers, from, {:tb, tenant_id, msg}),
-    do: do_dispatch(subscribers, from, msg, tenant_id)
+  def dispatch(subscribers, from, {:tb, tenant_id, {:delivery_stamp, sent_at, origin_node, msg}}) do
+    if do_dispatch(subscribers, from, msg, tenant_id) > 0,
+      do: BroadcastDeliveryMetrics.record(tenant_id, sent_at, origin_node)
+
+    :ok
+  end
+
+  def dispatch(subscribers, from, {:tb, tenant_id, msg}) do
+    do_dispatch(subscribers, from, msg, tenant_id)
+    :ok
+  end
 
   def dispatch(subscribers, from, %Broadcast{event: @presence_diff} = original_msg) do
     {msg, envelopes} = Realtime.Presence.Metrics.strip_diff(original_msg)
@@ -98,8 +109,12 @@ defmodule RealtimeWeb.RealtimeChannel.MessageDispatcher do
     :ok
   end
 
-  def dispatch(subscribers, from, msg), do: do_dispatch(subscribers, from, msg, tenant_id(subscribers))
+  def dispatch(subscribers, from, msg) do
+    do_dispatch(subscribers, from, msg, tenant_id(subscribers))
+    :ok
+  end
 
+  # Returns the number of fastlane subscribers the message was sent to
   defp do_dispatch(subscribers, from, msg, tenant_id) do
     message_id = message_id(msg)
     broadcast? = broadcast?(msg)
@@ -135,7 +150,7 @@ defmodule RealtimeWeb.RealtimeChannel.MessageDispatcher do
 
     increment_events_counter(tenant_id, count)
 
-    :ok
+    count
   end
 
   defp broadcast?(%UserBroadcast{}), do: true
