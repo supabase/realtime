@@ -140,7 +140,7 @@ defmodule RealtimeWeb.UserSocket do
 
       assigns = Map.from_struct(assigns)
 
-      {:ok, socket |> assign(assigns) |> put_join_bucket(tenant) |> put_broadcast_bucket()}
+      {:ok, socket |> assign(assigns) |> put_join_bucket(tenant) |> put_broadcast_bucket() |> put_persist_bucket()}
     else
       {:error, :tenant_not_found} ->
         log_error("TenantNotFound", "Tenant not found: #{external_id}")
@@ -171,11 +171,6 @@ defmodule RealtimeWeb.UserSocket do
         msg = "Too many connected users"
         Logging.log_error(socket, "ConnectionRateLimitReached", msg)
         connect_error(:too_many_connections)
-
-      {:error, :too_many_joins} ->
-        msg = "Too many joins per second"
-        Logging.log_error(socket, "JoinsRateLimitReached", msg)
-        connect_error(:too_many_joins)
 
       # Same code and log throttle as the joins RealtimeChannel refuses for this budget
       {:error, :too_many_node_joins} ->
@@ -226,7 +221,6 @@ defmodule RealtimeWeb.UserSocket do
   defp error_response(:tenant_not_found), do: {404, "Tenant not found"}
 
   defp error_response(:too_many_connections), do: {429, "Too many connected users"}
-  defp error_response(:too_many_joins), do: {429, "Too many joins per second"}
   defp error_response(:too_many_node_joins), do: {429, "Too many joins per second"}
 
   defp error_response(_reason), do: {500, "Error connecting to Realtime"}
@@ -267,6 +261,13 @@ defmodule RealtimeWeb.UserSocket do
     bucket = TokenBucket.per_second(config[:burst], config[:per_second])
 
     %{socket | private: Map.put(socket.private, :broadcast_bucket, bucket)}
+  end
+
+  defp put_persist_bucket(socket) do
+    config = Application.fetch_env!(:realtime, :client_persist_rate_limit)
+    bucket = TokenBucket.per_second(config[:burst], config[:per_second])
+
+    %{socket | private: Map.put(socket.private, :persist_bucket, bucket)}
   end
 
   defp connect_error(reason) do

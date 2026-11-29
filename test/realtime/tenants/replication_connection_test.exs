@@ -4,7 +4,6 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
 
   import ExUnit.CaptureLog
 
-  alias Realtime.Api
   alias Realtime.Api.Message
   alias Realtime.Database
   alias Realtime.FeatureFlags
@@ -768,7 +767,6 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
     test "handle standby connections exceeds max_wal_senders", %{tenant: tenant} do
       {:ok, settings} = Database.from_tenant(tenant, "realtime_test", :stop)
       opts = Database.opts(settings)
-      parent = self()
 
       {:ok, table_conn} = Database.connect(tenant, "realtime_test", :stop)
 
@@ -776,7 +774,6 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
       # rather than hardcoded: the budget differs per image, and a Multigres
       # cluster spends some of it on its own replication.
       %{rows: [[max_wal_senders]]} = Postgrex.query!(table_conn, "SELECT current_setting('max_wal_senders')::int", [])
-      GenServer.stop(table_conn)
 
       pids =
         for i <- 0..max_wal_senders do
@@ -793,7 +790,6 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
 
           spawn(fn ->
             {:ok, pid} = PostgresReplication.start_link(replication_slot_opts)
-            send(parent, :ready)
 
             receive do
               :stop -> Process.exit(pid, :kill)
@@ -806,10 +802,12 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
         Process.sleep(2000)
       end)
 
-      assert_receive :ready, 5000
-      assert_receive :ready, 5000
-      assert_receive :ready, 5000
-      assert_receive :ready, 5000
+      # start_link/1 returns {:ok, pid} even for the connections that don't get a WAL
+      # sender (they keep reconnecting), so it says nothing about the budget. Wait on
+      # the server until it is spent; starting earlier lets ReplicationConnection take
+      # a sender that one of ours hasn't claimed yet and succeed.
+      assert_eventually wal_budget_spent?(table_conn), timeout: 30_000, interval: 100
+      GenServer.stop(table_conn)
 
       assert {:error, :max_wal_senders_reached} = ReplicationConnection.start(tenant, self())
     end
@@ -839,7 +837,6 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
     test "if proper tables are included, starts replication", %{tenant: tenant, db_conn: db_conn} do
       publication_name = "supabase_realtime_messages_publication"
 
-      enable_broadcast_persistence_flag!(tenant)
       Postgrex.query!(db_conn, "DROP PUBLICATION IF EXISTS #{publication_name}", [])
       create_messages_publication(db_conn, publication_name)
 
@@ -858,6 +855,8 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
     end
 
     test "keeps publication untouched when broadcast persistence is disabled", %{tenant: tenant, db_conn: db_conn} do
+      {:ok, tenant} = FeatureFlags.set_tenant_flag("broadcast_persistence", tenant.external_id, false)
+      Realtime.Tenants.Cache.update_cache(tenant)
       publication_name = "supabase_realtime_messages_publication"
 
       Postgrex.query!(db_conn, "DROP PUBLICATION IF EXISTS #{publication_name}", [])
@@ -889,7 +888,6 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
     } do
       publication_name = "supabase_realtime_messages_publication"
 
-      enable_broadcast_persistence_flag!(tenant)
       Postgrex.query!(db_conn, "DROP PUBLICATION IF EXISTS #{publication_name}", [])
 
       capture_log(fn ->
@@ -924,7 +922,6 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
     test "recreates publication without a row filter", %{tenant: tenant, db_conn: db_conn} do
       publication_name = "supabase_realtime_messages_publication"
 
-      enable_broadcast_persistence_flag!(tenant)
       Postgrex.query!(db_conn, "DROP PUBLICATION IF EXISTS #{publication_name}", [])
       Postgrex.query!(db_conn, "CREATE PUBLICATION #{publication_name} FOR TABLE realtime.messages", [])
 
@@ -1204,17 +1201,6 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
       |> TenantConnection.create_message(conn)
 
     message
-  end
-
-  # Enables the `broadcast_persistence` flag for real: the flag is created and pushed into the local
-  # FeatureFlags cache so the replication connection process reads it synchronously, and torn down
-  # afterwards so it does not leak into other tests via the shared in-memory cache.
-  defp enable_broadcast_persistence_flag!(tenant) do
-    {:ok, flag} = Api.upsert_feature_flag(%{name: "broadcast_persistence", enabled: false})
-    FeatureFlags.Cache.update_cache(flag)
-    {:ok, tenant} = FeatureFlags.set_tenant_flag("broadcast_persistence", tenant.external_id, true)
-    Realtime.Tenants.Cache.update_cache(tenant)
-    on_exit(fn -> FeatureFlags.Cache.invalidate_cache("broadcast_persistence") end)
   end
 
   defp create_messages_publication(db_conn, publication_name) do

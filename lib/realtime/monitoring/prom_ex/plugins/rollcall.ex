@@ -28,7 +28,8 @@ defmodule Realtime.PromEx.Plugins.Rollcall do
       the changes of a partition, by `source`: `local`, `peer` or `purge`. It depends on the
       subscribers of the partition, so it is apart from the apply duration.
     * `realtime_rollcall_heartbeat_send_entries` - a distribution of the entries in each heartbeat
-      that a tracker sends, by `kind`. A snapshot holds all the local entries of the tracker.
+      that a tracker sends, by `kind`. A snapshot holds all the local entries of the tracker. A diff
+      holds its joins and its leaves.
     * `realtime_rollcall_publish_entries` - the joins and the leaves that trackers publish, by
       `source`. It is the churn of the entries.
     * `realtime_rollcall_tracker_entries` - a distribution of the entries in the view of a tracker:
@@ -39,6 +40,14 @@ defmodule Realtime.PromEx.Plugins.Rollcall do
       tracker, in bytes. A value above 100 MB counts in the `+Inf` bucket only.
     * `realtime_rollcall_tracker_reductions` - a distribution of the reductions that a tracker process
       used since its previous tick.
+    * `realtime_rollcall_request_sent` - requests for a snapshot that trackers sent to a peer that was
+      behind. A tracker sends one request in each tick while the peer is behind.
+    * `realtime_rollcall_reply_send_duration` - a distribution, in microseconds, of the time that a
+      tracker spends to build a snapshot for one peer and to call the transport, by `trigger`.
+      `trigger` is `request` for the reply to a request and `tick` for a targeted snapshot that a
+      tick sends.
+    * `realtime_rollcall_reply_send_entries` - a distribution of the entries in each snapshot that a
+      tracker sends to one peer, by `trigger`.
     * `realtime_rollcall_trackers` - a gauge of the trackers that run on this node. The plugin polls
       the Registry of the Rollcall instance. The option `:rollcall` sets the instance. The default
       is `Realtime.Presence.Rollcall`.
@@ -226,6 +235,31 @@ defmodule Realtime.PromEx.Plugins.Rollcall do
         description:
           "The reductions that a Rollcall tracker process used since its previous tick. It measures the CPU work of a tracker in each period.",
         reporter_options: [peep_bucket_calculator: Reductions.Buckets]
+      ),
+      counter(
+        [:realtime, :rollcall, :request, :sent],
+        event_name: Rollcall.Metrics.tracker_request_send(),
+        description:
+          "Requests for a snapshot that Rollcall trackers sent to a peer that was behind. A tracker sends one request in each tick while the peer is behind, so the count shows how long peers stay behind."
+      ),
+      distribution(
+        [:realtime, :rollcall, :reply, :send, :duration],
+        event_name: Rollcall.Metrics.tracker_reply_send(),
+        measurement: :duration,
+        unit: {:native, :microsecond},
+        description:
+          "Time that a Rollcall tracker spends to send a snapshot to one peer, in microseconds, tagged by trigger: request for the reply to a request, tick for a targeted snapshot that a tick sends. It builds the snapshot of the local entries and calls the transport. It does not wait for an answer from the peer. The event also carries the node of the peer, which is not a tag.",
+        tags: [:trigger],
+        reporter_options: [peep_bucket_calculator: Duration.Buckets]
+      ),
+      distribution(
+        [:realtime, :rollcall, :reply, :send, :entries],
+        event_name: Rollcall.Metrics.tracker_reply_send(),
+        measurement: :entries,
+        description:
+          "The entries in each snapshot that a Rollcall tracker sends to one peer, tagged by trigger: request for the reply to a request, tick for a targeted snapshot that a tick sends.",
+        tags: [:trigger],
+        reporter_options: [peep_bucket_calculator: Entries.Buckets]
       )
     ])
   end

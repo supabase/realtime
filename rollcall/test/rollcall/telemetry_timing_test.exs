@@ -37,6 +37,9 @@ defmodule Rollcall.TelemetryTimingTest do
     end
 
     @impl true
+    def send_to(_state, _node, _message), do: :ok
+
+    @impl true
     def publish(%{publish_ms: ms}, _partition, _diff) do
       Process.sleep(ms)
       :ok
@@ -71,6 +74,21 @@ defmodule Rollcall.TelemetryTimingTest do
       tick(tracker)
 
       assert_receive {:telemetry, @send, %{duration: duration, entries: 2}, %{scope: ^scope, kind: :snapshot}}
+      assert is_integer(duration) and duration >= 0
+    end
+
+    test "counts the joins and the leaves of a diff as its entries", %{scope: scope, rollcall: rollcall} do
+      tracker = start_tracker(rollcall, scope, @threshold)
+      client = start_client()
+      track(tracker, client, "partition", "key_1")
+      tick(tracker)
+      track(tracker, client, "partition", "key_2")
+      track(tracker, client, "partition", "key_3")
+      untrack(tracker, client, "partition", "key_1")
+
+      tick(tracker)
+
+      assert_receive {:telemetry, @send, %{duration: duration, entries: 3}, %{scope: ^scope, kind: :diff}}
       assert is_integer(duration) and duration >= 0
     end
 
