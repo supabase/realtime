@@ -492,7 +492,7 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
       assert logs =~ "UnableToBroadcastChanges: :payload_size_exceeded"
     end
 
-    test "message is not broadcast and logs error when rate limit is exceeded", %{tenant: tenant} do
+    test "message is sent and counted when rate limit is exceeded", %{tenant: tenant} do
       events_per_second_rate = Tenants.events_per_second_rate(tenant)
 
       # Start with a clean rate counter and push it well above the limit so the
@@ -501,29 +501,31 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
       {:ok, _} = RateCounter.new(events_per_second_rate)
       GenCounter.add(events_per_second_rate.id, tenant.max_events_per_second * 60 + 1)
       {:ok, %{limit: %{triggered: true}}} = RateCounterHelper.tick!(events_per_second_rate)
+      count_before = GenCounter.get(events_per_second_rate.id)
 
-      logs =
-        capture_log(fn ->
-          start_supervised!(
-            {ReplicationConnection, %ReplicationConnection{tenant_id: tenant.external_id, monitored_pid: self()}},
-            restart: :transient
-          )
+      start_link_supervised!(
+        {ReplicationConnection, %ReplicationConnection{tenant_id: tenant.external_id, monitored_pid: self()}},
+        restart: :transient
+      )
 
-          topic = random_string()
-          tenant_topic = Tenants.tenant_topic(tenant.external_id, topic, false)
-          assert :ok = Endpoint.subscribe(tenant_topic)
+      topic = random_string()
+      tenant_topic = Tenants.tenant_topic(tenant.external_id, topic, false)
+      assert :ok = Endpoint.subscribe(tenant_topic)
 
-          message_fixture(tenant, %{
-            "event" => "INSERT",
-            "topic" => topic,
-            "private" => true,
-            "payload" => %{"value" => random_string()}
-          })
+      payload = %{"value" => random_string()}
 
-          refute_receive _any, 500
-        end)
+      message_fixture(tenant, %{
+        "event" => "INSERT",
+        "topic" => topic,
+        "private" => true,
+        "payload" => payload
+      })
 
-      assert logs =~ "UnableToBroadcastChanges: :too_many_requests"
+      assert_receive %RealtimeWeb.Socket.UserBroadcast{user_event: "INSERT", user_payload: received_payload}, 2000
+      assert Jason.decode!(received_payload) == payload
+
+      # The event still counts towards the events-per-second rate used for billing
+      assert GenCounter.get(events_per_second_rate.id) == count_before + 1
     end
 
     test "payload without id", %{tenant: tenant, db_conn: db_conn} do
