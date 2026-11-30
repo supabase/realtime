@@ -690,6 +690,14 @@ defmodule RealtimeWeb.RealtimeChannel do
         log_error(socket, "JwtSignerError", msg)
         shutdown_response(socket, msg)
 
+      {:error, :signature_error} ->
+        msg = "Failed to validate JWT signature"
+        log_error(socket, "JwtSignatureError", msg)
+        shutdown_response(socket, msg)
+
+      {:error, [message: _, claim: claim, claim_val: _]} ->
+        shutdown_response(socket, "JWT claim `#{claim}` is invalid")
+
       {:error, error} ->
         shutdown_response(socket, inspect(error))
     end
