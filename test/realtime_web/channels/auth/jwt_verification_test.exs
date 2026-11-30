@@ -614,7 +614,7 @@ defmodule RealtimeWeb.JwtVerificationTest do
     end
   end
 
-  describe "verify/3 with :jwt_accepted_algorithms" do
+  describe "verify/3 with :jwt_denied_algorithms" do
     @ed25519_jwks %{
       "keys" => [
         %{
@@ -630,8 +630,8 @@ defmodule RealtimeWeb.JwtVerificationTest do
     # alg EdDSA, kid key-id-1, signed with the Ed25519 key above
     @eddsa_token "eyJhbGciOiJFZERTQSIsImtpZCI6ImtleS1pZC0xIiwidHlwIjoiSldUIn0.eyJleHAiOjE3MTIwNTMyNTcsImlhdCI6MTcxMjA0OTY1Nywicm9sZSI6ImF1dGhlbnRpY2F0ZWQiLCJzdWIiOiJ1c2VyLWlkIn0.aPgmoz7qHith4CA-T-hazSA375EHTkGQ2o1cjrKd8AkdB22OXy35fsHwjjnNzdQGpkVIaIq0ydLjCtVC7BOCDA"
 
-    test "rejects a token whose algorithm is not accepted and keeps accepting the others" do
-      accept_only(["HS384"])
+    test "rejects a token whose algorithm is denied and keeps accepting the others" do
+      deny(["HS256"])
 
       hs256 = Joken.generate_and_sign!(%{}, %{}, Joken.Signer.create("HS256", @jwt_secret))
       hs384 = Joken.generate_and_sign!(%{}, %{}, Joken.Signer.create("HS384", @jwt_secret))
@@ -640,21 +640,21 @@ defmodule RealtimeWeb.JwtVerificationTest do
       assert {:ok, _claims} = JwtVerification.verify(hs384, @jwt_secret, nil)
     end
 
-    test "rejects an EdDSA token when EdDSA is not accepted" do
-      accept_only(["Ed25519"])
+    test "rejects an EdDSA token when EdDSA is denied" do
+      deny(["EdDSA"])
 
       assert {:error, :error_generating_signer} = JwtVerification.verify(@eddsa_token, @jwt_secret, @ed25519_jwks)
     end
 
-    test "rejects an EdDSA token whose key's curve is not accepted" do
-      accept_only(["EdDSA", "Ed448"])
+    test "rejects an EdDSA token whose key's curve is denied" do
+      deny(["Ed25519"])
 
       assert {:error, {:error_generating_signer, "key-id-1"}} =
                JwtVerification.verify(@eddsa_token, @jwt_secret, @ed25519_jwks)
     end
 
-    test "accepts an EdDSA token when both EdDSA and its key's curve are accepted" do
-      accept_only(["EdDSA", "Ed25519"])
+    test "accepts an EdDSA token when only another curve is denied" do
+      deny(["Ed448"])
 
       # The token is long expired, so reaching the exp check means its signature verified.
       assert {:error, [message: _, claim: "exp", claim_val: _]} =
@@ -662,5 +662,5 @@ defmodule RealtimeWeb.JwtVerificationTest do
     end
   end
 
-  defp accept_only(algorithms), do: stub(Config, :accepted_algorithms, fn -> algorithms end)
+  defp deny(algorithms), do: stub(Config, :denied_algorithms, fn -> algorithms end)
 end

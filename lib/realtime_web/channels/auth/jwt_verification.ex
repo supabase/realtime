@@ -51,8 +51,8 @@ defmodule RealtimeWeb.JwtVerification do
   @doc """
   Algorithms this module can verify.
 
-  The `:jwt_accepted_algorithms` config narrows them down,
-  so an algorithm whose primitive breaks can be turned off without a release.
+  These are the names `JWT_DENIED_ALGORITHMS` accepts: denying one turns it off without a release,
+  for example when its primitive breaks. See `RealtimeWeb.JwtVerification.Config.denied_algorithms/0`.
   """
   @spec supported_algorithms() :: [binary()]
   def supported_algorithms, do: @supported_algorithms
@@ -97,18 +97,18 @@ defmodule RealtimeWeb.JwtVerification do
     end
   end
 
-  # A turned-off algorithm fails like an unsupported one.
+  # A denied algorithm fails like an unsupported one.
   defp check_algorithm_accepted(%{"alg" => alg}) do
-    if algorithm_accepted?(alg) do
-      :ok
-    else
+    if algorithm_denied?(alg) do
       {:error, :error_generating_signer}
+    else
+      :ok
     end
   end
 
   defp check_algorithm_accepted(_header), do: {:error, :error_generating_signer}
 
-  defp algorithm_accepted?(alg), do: alg in JwtVerification.Config.accepted_algorithms()
+  defp algorithm_denied?(alg), do: alg in JwtVerification.Config.denied_algorithms()
 
   defp round_decimal_numbers(claims) do
     claims
@@ -189,10 +189,10 @@ defmodule RealtimeWeb.JwtVerification do
 
   defp generate_signer(_header, _jwt_secret, _jwt_jwks), do: {:error, :error_generating_signer}
 
-  # An EdDSA token names its curve only in the JWK, so a turned-off curve must be checked here too.
+  # An EdDSA token names its curve only in the JWK, so a denied curve must be checked here too.
   defp ed_signer(alg, crv, jwk, kid) do
-    if algorithm_accepted?(crv),
-      do: {:ok, Joken.Signer.create(alg, jwk)},
-      else: {:error, {:error_generating_signer, kid}}
+    if algorithm_denied?(crv),
+      do: {:error, {:error_generating_signer, kid}},
+      else: {:ok, Joken.Signer.create(alg, jwk)}
   end
 end
