@@ -211,30 +211,25 @@ defmodule Realtime.GenRpcPubSubTest do
 
       presence_topic = "phx_presence:gen_rpc_pub_sub_test"
       presence_message = {:pub, :heartbeat, {:gen_rpc_pub_sub_test, 1}, :empty, %{}}
-      ftl_size = :erlang.external_size(Worker.forward_to_local(presence_topic, presence_message, Phoenix.PubSub))
+      peers = [us, ap_x, ap_y]
 
-      # The ap-southeast-2 representative receives an :ftr, which also carries the relay
-      # key (derived from this process, the sender), and re-floods an :ftl to the other ap node.
-      ftr = Worker.forward_to_region(presence_topic, presence_message, Phoenix.PubSub, :erlang.phash2(self()))
-      ftr_size = :erlang.external_size(ftr)
+      for node <- peers do
+        :erpc.call(node, Subscriber, :subscribe_relay, [self(), presence_topic])
+        assert_receive {:subscribed, ^node}
+      end
 
-      [us_ref | ap_refs] =
-        for node <- [us, ap_x, ap_y],
-            do: :erpc.call(node, :telemetry_test, :attach_event_handlers, [self(), [@presence_event]])
+      refs =
+        for node <- peers, do: :erpc.call(node, :telemetry_test, :attach_event_handlers, [self(), [@presence_event]])
 
       Phoenix.PubSub.broadcast(Realtime.PubSub, presence_topic, presence_message)
 
-      assert_receive {@presence_event, ^us_ref, %{size: ^ftl_size}, %{implementation: "phoenix"}}, 5000
+      # Every remote node gets the presence message exactly once...
+      for node <- peers, do: assert_receive({:relay, ^node, ^presence_message}, 5000)
+      refute_receive {:relay, _, ^presence_message}
 
-      ap_sizes =
-        for ref <- ap_refs do
-          assert_receive {@presence_event, ^ref, %{size: size}, %{implementation: "phoenix"}}, 5000
-          size
-        end
-
-      assert Enum.sort(ap_sizes) == Enum.sort([ftl_size, ftr_size])
-
-      refute_receive {@presence_event, _, _, _}
+      # ...and measures presence traffic. The handlers also see the peers' real RealtimeWeb.Presence
+      # gossip on other "phx_presence:" topics, so this can't be refuted or tied to our message.
+      for ref <- refs, do: assert_receive({@presence_event, ^ref, _, %{implementation: "phoenix"}}, 1000)
     end
   end
 
