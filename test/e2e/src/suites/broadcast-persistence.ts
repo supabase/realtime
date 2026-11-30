@@ -10,7 +10,7 @@ const MAX_TTL_SECONDS = 259200;
 type Channel = ReturnType<SupabaseClient["channel"]>;
 type Persist = Parameters<Channel["send"]>[0]["persist"];
 type Received = { event: string; payload: any; meta?: { replayed?: boolean } };
-type MessageRow = { extension: string; private: boolean; payload: unknown; ttl_seconds: number };
+type MessageRow = { extension: string; private: boolean; payload: unknown; ttl_seconds: number | null };
 
 // `ack` makes the server reply once the message is handled, so send() resolves the server's error
 // code when it refuses `persist` instead of dropping it silently.
@@ -73,7 +73,7 @@ export const broadcastPersistence: SuiteDescriptor = {
         const { row, latencyMs: persistMs } = await waitForRow(sql, topic, event);
         assert.strictEqual(row.extension, "broadcast");
         assert.strictEqual(row.private, true);
-        assert.ok(Math.abs(row.ttl_seconds - MAX_TTL_SECONDS) < 5, `expected a ${MAX_TTL_SECONDS}s ttl, got ${row.ttl_seconds}s`);
+        assert.strictEqual(row.ttl_seconds, null, `expected no expiry without a ttl, got ${row.ttl_seconds}s`);
         await supabase.removeChannel(sender);
 
         const { received, subscribeMs } = await joinWithReplay(supabase, topic, since);
@@ -160,7 +160,7 @@ export const broadcastPersistence: SuiteDescriptor = {
         const { channel: sender } = await openSender(supabase, topic);
         await sendOk(sender, expiring, { ttl: 1 });
         const { row } = await waitForRow(sql, topic, expiring);
-        assert.ok(Math.abs(row.ttl_seconds - 1) < 0.5, `expected a 1s ttl, got ${row.ttl_seconds}s`);
+        assert.ok(row.ttl_seconds !== null && Math.abs(row.ttl_seconds - 1) < 0.5, `expected a 1s ttl, got ${row.ttl_seconds}s`);
 
         await sleep(2000);
         await sendOk(sender, persisted, true);

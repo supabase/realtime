@@ -890,7 +890,7 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
       assert_in_delta NaiveDateTime.diff(expires_at, sent_at), 3600, 60
     end
 
-    test "persist=true stores the message with the maximum retention", %{conn: conn, db_conn: db_conn} do
+    test "persist=true stores the message with no expiry, so the retention applies", %{conn: conn, db_conn: db_conn} do
       stub(GenCounter, :add, fn _ -> :ok end)
 
       sub_topic = random_string()
@@ -901,8 +901,6 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
         [:authenticated_read_broadcast, :authenticated_write_broadcast, :authenticated_write_persistence],
         %{topic: sub_topic}
       )
-
-      sent_at = NaiveDateTime.utc_now()
 
       conn =
         conn
@@ -915,11 +913,9 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
       assert conn.status == 202
 
       assert_eventually(
-        {:ok, [%Message{expires_at: expires_at, payload: %{"persist" => false}}]} =
+        {:ok, [%Message{expires_at: nil, payload: %{"persist" => false}}]} =
           Repo.all(db_conn, messages_for(sub_topic), Message)
       )
-
-      assert_in_delta NaiveDateTime.diff(expires_at, sent_at), Messages.max_ttl_seconds(), 60
     end
 
     test "persist[ttl] also applies to binary broadcasts", %{conn: conn, db_conn: db_conn} do

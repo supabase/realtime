@@ -453,6 +453,32 @@ defmodule Realtime.Tenants.SingleBroadcastTest do
       )
     end
 
+    test "stores the message with no expiry when persisted without a ttl", %{
+      tenant: tenant,
+      db_conn: db_conn,
+      auth_params: auth_params
+    } do
+      topic = random_string()
+
+      expect(GenCounter, :add, fn _ -> :ok end)
+      expect(Connect, :lookup_or_start_connection, fn _ -> {:ok, db_conn} end)
+      expect(TenantBroadcaster, :pubsub_broadcast, fn _, _, _, _, _ -> :ok end)
+
+      expect(Authorization, :get_write_authorizations, fn _, _, [:broadcast, :persistence] ->
+        {:ok, %Policies{broadcast: %BroadcastPolicies{write: true, persist: true}}}
+      end)
+
+      assert :ok =
+               broadcast(auth_params, tenant, topic, "event", %{"text" => "hello"}, :json,
+                 private: true,
+                 persist: %{ttl: nil}
+               )
+
+      assert_eventually(
+        {:ok, [%Message{topic: ^topic, expires_at: nil}]} = Repo.all(db_conn, messages_for(topic), Message)
+      )
+    end
+
     test "does not store the message without a persistence policy", %{
       tenant: tenant,
       db_conn: db_conn,

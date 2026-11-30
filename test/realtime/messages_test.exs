@@ -148,6 +148,63 @@ defmodule Realtime.MessagesTest do
       assert replayed.id == forever.id
     end
 
+    test "a message with no expiry is not replayed once it is older than the maximum ttl", %{
+      conn: conn,
+      tenant: tenant
+    } do
+      max_hours = div(Messages.max_ttl_seconds(), 3600)
+
+      # Still in a partition the janitor has not dropped, so only the replay bound can skip it.
+      message_fixture(tenant, %{
+        "inserted_at" => NaiveDateTime.utc_now() |> NaiveDateTime.add(-(max_hours + 1), :hour),
+        "event" => "too-old",
+        "extension" => "broadcast",
+        "topic" => "no-ttl-old",
+        "private" => true,
+        "payload" => %{"value" => "too-old"}
+      })
+
+      kept =
+        message_fixture(tenant, %{
+          "inserted_at" => NaiveDateTime.utc_now() |> NaiveDateTime.add(-(max_hours - 1), :hour),
+          "event" => "kept",
+          "extension" => "broadcast",
+          "topic" => "no-ttl-old",
+          "private" => true,
+          "payload" => %{"value" => "kept"}
+        })
+
+      assert {:ok, [replayed], ids} = Messages.replay(conn, tenant.external_id, "no-ttl-old", 0, 10)
+      assert replayed.id == kept.id
+      assert ids == MapSet.new([kept.id])
+    end
+
+    test "a since later than the maximum ttl bound still applies", %{conn: conn, tenant: tenant} do
+      message_fixture(tenant, %{
+        "inserted_at" => NaiveDateTime.utc_now() |> NaiveDateTime.add(-1, :hour),
+        "event" => "before-since",
+        "extension" => "broadcast",
+        "topic" => "no-ttl-since",
+        "private" => true,
+        "payload" => %{"value" => "before-since"}
+      })
+
+      kept =
+        message_fixture(tenant, %{
+          "inserted_at" => NaiveDateTime.utc_now() |> NaiveDateTime.add(-1, :minute),
+          "event" => "after-since",
+          "extension" => "broadcast",
+          "topic" => "no-ttl-since",
+          "private" => true,
+          "payload" => %{"value" => "after-since"}
+        })
+
+      since = DateTime.utc_now() |> DateTime.add(-10, :minute) |> DateTime.to_unix(:millisecond)
+
+      assert {:ok, [replayed], _ids} = Messages.replay(conn, tenant.external_id, "no-ttl-since", since, 10)
+      assert replayed.id == kept.id
+    end
+
     test "replay respects limit", %{conn: conn, tenant: tenant} do
       external_id = tenant.external_id
 
@@ -484,6 +541,31 @@ defmodule Realtime.MessagesTest do
   end
 
   describe "replay_query/4" do
+    test "bounds since by the maximum ttl, so a message with no expiry stops replaying", %{
+      conn: conn,
+      tenant: tenant
+    } do
+      topic = random_string()
+
+      message_fixture(tenant, %{
+        "inserted_at" => NaiveDateTime.utc_now(),
+        "event" => "no-ttl",
+        "extension" => "broadcast",
+        "topic" => topic,
+        "private" => true,
+        "payload" => %{"value" => "no-ttl"}
+      })
+
+      since = ~N[1970-01-01 00:00:00]
+      just_inside = NaiveDateTime.add(NaiveDateTime.utc_now(), Messages.max_ttl_seconds() - 60, :second)
+      just_past = NaiveDateTime.add(NaiveDateTime.utc_now(), Messages.max_ttl_seconds() + 60, :second)
+
+      assert {:ok, [%Message{event: "no-ttl"}]} =
+               Repo.all(conn, Messages.replay_query(topic, since, just_inside, 10), Message)
+
+      assert {:ok, []} = Repo.all(conn, Messages.replay_query(topic, since, just_past, 10), Message)
+    end
+
     test "use the replay index", %{tenant: tenant} do
       now = NaiveDateTime.utc_now()
       query = Messages.replay_query("topic", NaiveDateTime.add(now, -72, :hour), now, 25)
@@ -555,11 +637,11 @@ defmodule Realtime.MessagesTest do
   describe "parse_persist/1" do
     @max Messages.max_ttl_seconds()
 
-    test "asking to save without a ttl means the maximum" do
-      assert {:ok, %{ttl: @max}} = Messages.parse_persist(true)
-      assert {:ok, %{ttl: @max}} = Messages.parse_persist("true")
-      assert {:ok, %{ttl: @max}} = Messages.parse_persist(%{})
-      assert {:ok, %{ttl: @max}} = Messages.parse_persist(%{"ttl" => nil})
+    test "asking to save without a ttl leaves the ttl unset, so the retention applies" do
+      assert {:ok, %{ttl: nil}} = Messages.parse_persist(true)
+      assert {:ok, %{ttl: nil}} = Messages.parse_persist("true")
+      assert {:ok, %{ttl: nil}} = Messages.parse_persist(%{})
+      assert {:ok, %{ttl: nil}} = Messages.parse_persist(%{"ttl" => nil})
     end
 
     test "not asking to save means nil" do
@@ -600,6 +682,17 @@ defmodule Realtime.MessagesTest do
     test "the parsed map keys are atoms, so nothing downstream handles string keys" do
       assert {:ok, persist} = Messages.parse_persist(%{"ttl" => "3600"})
       assert Map.keys(persist) == [:ttl]
+    end
+  end
+
+  describe "expires_at/1" do
+    test "no ttl means no expiry" do
+      assert Messages.expires_at(nil) == nil
+    end
+
+    test "a ttl in seconds lands that far from now" do
+      expires_at = Messages.expires_at(3600)
+      assert_in_delta NaiveDateTime.diff(expires_at, NaiveDateTime.utc_now()), 3600, 5
     end
   end
 
