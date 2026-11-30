@@ -495,8 +495,7 @@ defmodule Realtime.Messages do
     # Rows with no expires_at would otherwise replay until the janitor drops their partition, up to
     # about 100 hours. The bound is computed here rather than in SQL, so the query keeps a plain
     # `inserted_at` range and still uses messages_replay_index.
-    oldest = NaiveDateTime.add(now, -@max_ttl_seconds, :second)
-    since = if NaiveDateTime.compare(since, oldest) == :lt, do: oldest, else: since
+    since = Enum.max([since, NaiveDateTime.add(now, -@max_ttl_seconds, :second)], NaiveDateTime)
 
     # We want to avoid searching partitions in the future as they should be empty
     # so we limit to 1 minute in the future to account for any potential drift

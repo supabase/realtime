@@ -153,10 +153,14 @@ defmodule Realtime.MessagesTest do
       tenant: tenant
     } do
       max_hours = div(Messages.max_ttl_seconds(), 3600)
+      too_old_at = NaiveDateTime.utc_now() |> NaiveDateTime.add(-(max_hours + 1), :hour)
 
-      # Still in a partition the janitor has not dropped, so only the replay bound can skip it.
+      # The fixture only creates partitions from yesterday on. Create the older ones, like a
+      # partition the janitor has not dropped yet, so only the replay bound can skip the row.
+      create_messages_partitions(conn, NaiveDateTime.to_date(too_old_at), Date.utc_today())
+
       message_fixture(tenant, %{
-        "inserted_at" => NaiveDateTime.utc_now() |> NaiveDateTime.add(-(max_hours + 1), :hour),
+        "inserted_at" => too_old_at,
         "event" => "too-old",
         "extension" => "broadcast",
         "topic" => "no-ttl-old",
