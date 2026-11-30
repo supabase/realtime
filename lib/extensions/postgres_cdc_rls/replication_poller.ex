@@ -451,51 +451,39 @@ defmodule Extensions.PostgresCdcRls.ReplicationPoller do
         _ -> rows
       end
 
-    case get_rate_counter(tenant_id, rate_counter_args) do
-      {:ok, %{limit: %{triggered: true}}} ->
-        if real_rows != [] do
-          Realtime.Telemetry.execute(
-            [:realtime, :replication, :poller, :changes, :skip],
-            %{count: length(real_rows)},
-            %{tenant: tenant_id, reason: :rate_limited}
-          )
-        end
+    if real_rows != [], do: get_rate_counter(tenant_id, rate_counter_args)
 
-        :ok
+    topic = "realtime:postgres:" <> tenant_id
 
-      _ ->
-        topic = "realtime:postgres:" <> tenant_id
+    for row <- real_rows,
+        change <- row |> generate_record() |> List.wrap() do
+      Realtime.GenCounter.add(rate_counter_args.id, MapSet.size(change.subscription_ids))
 
-        for row <- real_rows,
-            change <- row |> generate_record() |> List.wrap() do
-          Realtime.GenCounter.add(rate_counter_args.id, MapSet.size(change.subscription_ids))
+      payload = Jason.encode!(change)
 
-          payload = Jason.encode!(change)
-
-          case collect_subscription_nodes(subscribers_nodes_table, change.subscription_ids) do
-            {:ok, nodes} ->
-              for {node, subscription_ids} <- nodes do
-                TenantBroadcaster.pubsub_direct_broadcast(
-                  node,
-                  tenant_id,
-                  topic,
-                  # Send only the subscription IDs relevant to this node
-                  {change.type, payload, MapSet.new(subscription_ids)},
-                  MessageDispatcher,
-                  :postgres_changes
-                )
-              end
-
-            {:error, :node_not_found} ->
-              TenantBroadcaster.pubsub_broadcast(
-                tenant_id,
-                topic,
-                {change.type, payload, change.subscription_ids},
-                MessageDispatcher,
-                :postgres_changes
-              )
+      case collect_subscription_nodes(subscribers_nodes_table, change.subscription_ids) do
+        {:ok, nodes} ->
+          for {node, subscription_ids} <- nodes do
+            TenantBroadcaster.pubsub_direct_broadcast(
+              node,
+              tenant_id,
+              topic,
+              # Send only the subscription IDs relevant to this node
+              {change.type, payload, MapSet.new(subscription_ids)},
+              MessageDispatcher,
+              :postgres_changes
+            )
           end
-        end
+
+        {:error, :node_not_found} ->
+          TenantBroadcaster.pubsub_broadcast(
+            tenant_id,
+            topic,
+            {change.type, payload, change.subscription_ids},
+            MessageDispatcher,
+            :postgres_changes
+          )
+      end
     end
 
     {:ok, {length(real_rows), slot_changes_count}}

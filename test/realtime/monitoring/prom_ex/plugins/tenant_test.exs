@@ -448,15 +448,6 @@ defmodule Realtime.PromEx.Plugins.TenantTest do
       assert metric_value("realtime_replication_poller_changes_dispatch", tenant: external_id) == 5
     end
 
-    test "changes skip sum increments by skipped count tagged by reason", %{tenant: %{external_id: external_id}} do
-      Realtime.Telemetry.execute([:realtime, :replication, :poller, :changes, :skip], %{count: 3}, %{
-        tenant: external_id,
-        reason: :rate_limited
-      })
-
-      assert metric_value("realtime_replication_poller_changes_skip", tenant: external_id, reason: "rate_limited") == 3
-    end
-
     test "dead pid sum increments tagged by phantom reason", %{tenant: %{external_id: external_id}} do
       Realtime.Telemetry.execute([:realtime, :subscriptions, :manager, :dead_pid], %{quantity: 1}, %{
         tenant: external_id,
