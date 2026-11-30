@@ -3,6 +3,9 @@
 #
 #   docker compose up -d --wait postgres17
 #   export POLICY_EVAL_DATABASE_URL=postgres://postgres:postgres@localhost:5417/policy_eval_test
+#
+# POLICY_EVAL_POSTGRES<major>_PORT moves a service to another host port, 0 to one that Docker picks.
+# Together with COMPOSE_PROJECT_NAME, a second checkout runs its own set, see the README.
 
 x-postgres: &postgres
   # The data is in memory, so `docker compose down` leaves nothing behind.
@@ -20,7 +23,7 @@ services:
     <<: *postgres
     image: postgres:14
     ports:
-      - "5414:5432"
+      - "${POLICY_EVAL_POSTGRES14_PORT:-5414}:5432"
     environment:
       POSTGRES_PASSWORD: postgres
 
@@ -28,7 +31,7 @@ services:
     <<: *postgres
     image: postgres:15
     ports:
-      - "5415:5432"
+      - "${POLICY_EVAL_POSTGRES15_PORT:-5415}:5432"
     environment:
       POSTGRES_PASSWORD: postgres
 
@@ -36,7 +39,7 @@ services:
     <<: *postgres
     image: postgres:17
     ports:
-      - "5417:5432"
+      - "${POLICY_EVAL_POSTGRES17_PORT:-5417}:5432"
     environment:
       POSTGRES_PASSWORD: postgres
       # ICU as the default collation provider, so that CI covers ICU (17) and libc (14, 15).

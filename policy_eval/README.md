@@ -312,6 +312,17 @@ database without that mark, because they drop and create the schema `app` in it.
 `guest`, `member` and `admin` belong to the whole server. If they do not exist, the tests create
 them.
 
+Because the roles belong to the whole server, two test runs against one server get in each other's
+way, even with two databases. To run the tests from a second checkout at the same time, give it its
+own set of services: its own compose project, and a host port that Docker picks.
+
+```sh
+export COMPOSE_PROJECT_NAME=policy_eval_other
+POLICY_EVAL_POSTGRES17_PORT=0 docker compose up -d --wait postgres17
+port=$(docker compose port postgres17 5432 | cut -d: -f2)
+export POLICY_EVAL_DATABASE_URL=postgres://postgres:postgres@localhost:$port/policy_eval_test
+```
+
 There are three test files:
 
 - [test/postgres/expressions_test.exs](test/postgres/expressions_test.exs), Level 1, compares single
