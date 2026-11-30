@@ -117,6 +117,8 @@ janitor_run_after_in_ms = Env.get_integer("JANITOR_RUN_AFTER_IN_MS", to_timeout(
 janitor_schedule_randomize = Env.get_boolean("JANITOR_SCHEDULE_RANDOMIZE", true)
 janitor_schedule_timer_in_ms = Env.get_integer("JANITOR_SCHEDULE_TIMER_IN_MS", to_timeout(hour: 4))
 jwt_claim_validators = System.get_env("JWT_CLAIM_VALIDATORS", "{}")
+jwt_supported_algorithms = RealtimeWeb.JwtVerification.supported_algorithms()
+jwt_accepted_algorithms = Env.get_list("JWT_ACCEPTED_ALGORITHMS", jwt_supported_algorithms)
 log_level = System.get_env("LOG_LEVEL", "info") |> String.to_existing_atom()
 log_throttle_janitor_interval_in_ms = Env.get_integer("LOG_THROTTLE_JANITOR_INTERVAL_IN_MS", to_timeout(minute: 10))
 logflare_logger_backend_url = System.get_env("LOGFLARE_LOGGER_BACKEND_URL", "https://api.logflare.app")
@@ -238,6 +240,15 @@ if broadcast_persistence_flush_interval_ms < 1 do
   raise "BROADCAST_PERSISTENCE_FLUSH_INTERVAL_MS must be a positive integer"
 end
 
+# A typo should fail the boot, not silently reject every token signed with the algorithm.
+case jwt_accepted_algorithms -- jwt_supported_algorithms do
+  [] ->
+    :ok
+
+  unknown ->
+    raise "JWT_ACCEPTED_ALGORITHMS has unknown algorithms #{inspect(unknown)}, expected some of #{inspect(jwt_supported_algorithms)}"
+end
+
 if db_enc_key_gcm && byte_size(db_enc_key_gcm) != 32,
   do: raise("DB_ENC_KEY_GCM must be exactly 32 bytes for AES-256-GCM, got #{byte_size(db_enc_key_gcm)} bytes")
 
@@ -290,6 +301,7 @@ config :realtime,
   tenant_cache_expiration: tenant_cache_expiration_in_ms,
   policy_eval_snapshot_cache_expiration: policy_eval_snapshot_cache_expiration_in_ms,
   rpc_timeout: rpc_timeout,
+  jwt_accepted_algorithms: jwt_accepted_algorithms,
   no_channel_timeout_in_ms: no_channel_timeout_in_ms,
   platform: platform,
   broadcast_pool_size: broadcast_pool_size,

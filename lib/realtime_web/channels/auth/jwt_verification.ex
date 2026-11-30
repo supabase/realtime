@@ -7,6 +7,8 @@ defmodule RealtimeWeb.JwtVerification do
   # testing
   @dialyzer {:no_match, check_claims_format: 1}
 
+  alias RealtimeWeb.JwtVerification
+
   defmodule JwtAuthToken do
     @moduledoc false
     use Joken.Config
@@ -44,6 +46,17 @@ defmodule RealtimeWeb.JwtVerification do
   @ed_algorithms ["Ed25519", "Ed448", "EdDSA"]
   @ed_curves ["Ed25519", "Ed448"]
 
+  @supported_algorithms @hs_algorithms ++ @rs_algorithms ++ @es_algorithms ++ @ed_algorithms
+
+  @doc """
+  Algorithms this module can verify.
+
+  The `:jwt_accepted_algorithms` config narrows them down,
+  so an algorithm whose primitive breaks can be turned off without a release.
+  """
+  @spec supported_algorithms() :: [binary()]
+  def supported_algorithms, do: @supported_algorithms
+
   @doc """
   Verify JWT token and validate claims
   """
@@ -55,6 +68,7 @@ defmodule RealtimeWeb.JwtVerification do
   def verify(token, jwt_secret, jwt_jwks) when is_binary(token) do
     with {:ok, _claims} <- check_claims_format(token),
          {:ok, header} <- check_header_format(token),
+         :ok <- check_algorithm_accepted(header),
          {:ok, signer} <- generate_signer(header, jwt_secret, jwt_jwks),
          {:ok, claims} <- JwtAuthToken.verify_and_validate(token, signer) do
       # JWT spec allows exp and iat to be a decimal number. This is uncommon
@@ -82,6 +96,19 @@ defmodule RealtimeWeb.JwtVerification do
       _error -> {:error, :expected_header_map}
     end
   end
+
+  # A turned-off algorithm fails like an unsupported one.
+  defp check_algorithm_accepted(%{"alg" => alg}) do
+    if algorithm_accepted?(alg) do
+      :ok
+    else
+      {:error, :error_generating_signer}
+    end
+  end
+
+  defp check_algorithm_accepted(_header), do: {:error, :error_generating_signer}
+
+  defp algorithm_accepted?(alg), do: alg in JwtVerification.Config.accepted_algorithms()
 
   defp round_decimal_numbers(claims) do
     claims
@@ -124,7 +151,7 @@ defmodule RealtimeWeb.JwtVerification do
 
     case jwk do
       # Joken raises for OKP curves it cannot sign with, such as X25519.
-      %{"crv" => crv} when crv in @ed_curves -> {:ok, Joken.Signer.create(alg, jwk)}
+      %{"crv" => crv} when crv in @ed_curves -> ed_signer(alg, crv, jwk, kid)
       _ -> {:error, {:error_generating_signer, kid}}
     end
   end
@@ -161,4 +188,11 @@ defmodule RealtimeWeb.JwtVerification do
   end
 
   defp generate_signer(_header, _jwt_secret, _jwt_jwks), do: {:error, :error_generating_signer}
+
+  # An EdDSA token names its curve only in the JWK, so a turned-off curve must be checked here too.
+  defp ed_signer(alg, crv, jwk, kid) do
+    if algorithm_accepted?(crv),
+      do: {:ok, Joken.Signer.create(alg, jwk)},
+      else: {:error, {:error_generating_signer, kid}}
+  end
 end
