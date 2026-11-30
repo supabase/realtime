@@ -416,7 +416,10 @@ defmodule Realtime.Integration.RtChannel.ConnectionLifecycleTest do
   describe "rate limits - events per second" do
     setup [:rls_context]
 
-    test "max_events_per_second limit respected", %{tenant: tenant, serializer: serializer} do
+    test "max_events_per_second limit is reported without closing the channel", %{
+      tenant: tenant,
+      serializer: serializer
+    } do
       RateCounterHelper.stop(tenant.external_id)
 
       log =
@@ -437,7 +440,8 @@ defmodule Realtime.Integration.RtChannel.ConnectionLifecycleTest do
 
           WebsocketClient.send_event(socket, realtime_topic, "broadcast", %{})
 
-          assert_receive %Message{event: "phx_close"}, 1000
+          assert_receive %Message{event: "broadcast", topic: ^realtime_topic}, 500
+          refute_receive %Message{event: "phx_close"}, 1000
         end)
 
       assert log =~ "MessagePerSecondRateLimitReached"
