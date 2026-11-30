@@ -67,7 +67,34 @@ defmodule Realtime.Integration.RtChannel.PresenceReadGrantedOnRefreshTest do
     assert_receive %Message{event: "presence_diff", topic: ^realtime_topic}, 1000
 
     # and so does the presence_state that the client needs to apply them
-    assert_received %Message{event: "presence_state", payload: %{"member" => _}, topic: ^realtime_topic}
+    assert_receive %Message{event: "presence_state", payload: %{"member" => _}, topic: ^realtime_topic}, 1000
+  end
+
+  @tag policies: [
+         :authenticated_read_broadcast,
+         :authenticated_write_broadcast_and_presence,
+         :authenticated_read_presence_based_on_claim
+       ]
+  test "a client that already has presence.read gets no new presence_state on a new access_token",
+       %{tenant: tenant, topic: topic, serializer: serializer} do
+    realtime_topic = "realtime:#{topic}"
+
+    {socket, _} = get_connection(tenant, serializer, role: "authenticated", claims: %{presence_read: true})
+
+    WebsocketClient.join(socket, realtime_topic, %{
+      config: %{presence: %{key: "client", enabled: true}, private: true}
+    })
+
+    assert_receive %Message{event: "phx_reply", payload: %{"status" => "ok"}, topic: ^realtime_topic}, 1000
+    assert_receive %Message{event: "presence_state", topic: ^realtime_topic}, 1000
+
+    {:ok, new_token} =
+      generate_token(tenant, %{exp: System.system_time(:second) + 1000, role: "authenticated", presence_read: true})
+
+    WebsocketClient.send_event(socket, realtime_topic, "access_token", %{"access_token" => new_token})
+
+    refute_receive %Message{event: "phx_close", topic: ^realtime_topic}, 500
+    refute_receive %Message{event: "presence_state", topic: ^realtime_topic}, 500
   end
 
   defp forward_frames(parent, tag) do
