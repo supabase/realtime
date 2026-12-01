@@ -449,7 +449,9 @@ defmodule PresenceScale do
       end
     after
       step("Deleting the tenants and stopping the nodes")
-      delete_tenants(cluster.nodes)
+      # The nodes must stop when the delete fails, or they hold the ports of the next cluster. The
+      # next cluster deletes the tenants that stay.
+      attempt("delete the tenants", fn -> delete_tenants(cluster.nodes) end)
       stop_cluster(cluster)
     end
   end
@@ -785,10 +787,16 @@ defmodule PresenceScale do
     pid
   end
 
+  # A node that is down fails its calls. The other nodes must still stop, so each call can fail.
   defp stop_cluster(%{peers: peers, nodes: nodes}) do
-    for node <- nodes, do: rpc(node, Logger, :configure, [[level: :critical]])
-    for pid <- peers, do: :peer.stop(pid)
+    for node <- nodes, do: quiet(fn -> :erpc.call(node, Logger, :configure, [[level: :critical]], 5_000) end)
+    stop_peers(peers)
     for node <- nodes, do: Node.disconnect(node)
+    :ok
+  end
+
+  defp stop_peers(peers) do
+    for pid <- peers, do: quiet(fn -> :peer.stop(pid) end)
     :ok
   end
 
@@ -953,6 +961,24 @@ defmodule PresenceScale do
     {:ok, fun.(item)}
   catch
     kind, reason -> {:failed, "#{kind}: #{inspect(reason, limit: 20, printable_limit: 300)}"}
+  end
+
+  # Runs a part of the cleanup. A failure is printed, and the rest of the cleanup goes on.
+  defp attempt(what, fun) do
+    fun.()
+    :ok
+  catch
+    kind, reason ->
+      step("Could not #{what}: #{kind}: #{inspect(reason, limit: 20, printable_limit: 300)}")
+      :ok
+  end
+
+  # Runs `fun` and ignores a failure.
+  defp quiet(fun) do
+    fun.()
+    :ok
+  catch
+    _kind, _reason -> :ok
   end
 
   defp step(message) do
