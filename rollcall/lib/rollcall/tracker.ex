@@ -163,6 +163,7 @@ defmodule Rollcall.Tracker do
   alias Rollcall.Tracker.Local
   alias Rollcall.Tracker.Messages
   alias Rollcall.Tracker.Peer
+  alias Rollcall.Tracker.Publisher
   alias Rollcall.Tracker.State
   alias Rollcall.Tracker.View
 
@@ -470,6 +471,14 @@ defmodule Rollcall.Tracker do
     {transport_module, transport_opts} = Keyword.get(opts, :transport, @default_transport)
     {:ok, transport_state} = transport_module.init(scope, transport_opts)
 
+    {:ok, publisher} =
+      Publisher.start_link(%{
+        scope: scope,
+        tracker: self(),
+        transport_module: transport_module,
+        transport_state: transport_state
+      })
+
     tp(:rollcall_tracker_joined, %{scope: scope, origin: self()})
 
     view = View.new()
@@ -488,6 +497,7 @@ defmodule Rollcall.Tracker do
       heartbeat_period_in_ms: Keyword.get(opts, :heartbeat_period_in_ms, @default_heartbeat_period_in_ms),
       transport_module: transport_module,
       transport_state: transport_state,
+      publisher: publisher,
       reductions: reductions,
       changes_since_last_tick: Changes.new()
     }

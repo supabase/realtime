@@ -50,7 +50,8 @@ defmodule Rollcall.Tracker.State do
     :transport_module,
     :transport_state,
     :heartbeat_period_in_ms,
-    :reductions
+    :reductions,
+    :publisher
   ]
 
   defstruct [
@@ -66,6 +67,7 @@ defmodule Rollcall.Tracker.State do
     :reductions,
     :last_tick_version,
     :changes_since_last_tick,
+    :publisher,
     empty_timer: nil,
     version: 0,
     monitors: %{},
@@ -84,6 +86,7 @@ defmodule Rollcall.Tracker.State do
           version: non_neg_integer(),
           last_tick_version: non_neg_integer() | nil,
           changes_since_last_tick: Changes.t() | nil,
+          publisher: pid(),
           monitors: %{pid() => reference()},
           peers: %{node() => Peer.t()},
           replied: %{node() => non_neg_integer()},
