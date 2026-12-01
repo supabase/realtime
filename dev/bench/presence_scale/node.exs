@@ -28,6 +28,10 @@ defmodule PresenceScale.Node do
   @track_buckets 10_001
   @notify_buckets 30_001
 
+  # The key of a mark in the process dictionary of a channel. The track handler sets the mark when
+  # it records a call that failed.
+  @failed_call {__MODULE__, :failed_call}
+
   # The slots of the counter array of each stage. A slot number is its offset from 1.
   @slot_count 3
   @issued 1
@@ -256,6 +260,8 @@ defmodule PresenceScale.Node do
   defp run_op(client, stage, kind) do
     # A call that times out exits. A call can also raise, for example when the server cannot read
     # the feature flags of the tenant. Both are a failed change, and the channel lives on.
+    Process.delete(@failed_call)
+
     result =
       try do
         apply_op(client, kind)
@@ -270,6 +276,9 @@ defmodule PresenceScale.Node do
 
       :error ->
         count(stage, @failed)
+        # The server times a call after it has read the mode of the tenant. A change that fails
+        # before that has no track event, so the channel records the failed call itself.
+        unless Process.delete(@failed_call), do: record_failed_call()
         # A change that removes the entry and then fails leaves the channel without its entry. A
         # real channel would track again. This channel tracks first in its next change.
         if kind == :rejoin, do: %{client | needs_track: true}, else: client
@@ -353,10 +362,18 @@ defmodule PresenceScale.Node do
   ## Telemetry handlers. The track handler runs in the channel that made the call. The notify
   ## handler runs in the process that dispatches the diff. They must stay cheap.
 
-  def handle_track(_event, %{duration: ms}, %{result: result}, state) do
-    stage = :atomics.get(state.stage, 1)
-    bucket = if result == :ok, do: min(ms, @track_buckets - 1), else: @track_buckets - 1
-    :counters.add(state.track, stage * @track_buckets + bucket + 1, 1)
+  def handle_track(_event, %{duration: ms}, %{result: :ok}, state) do
+    add(state.track, state, @track_buckets, min(ms, @track_buckets - 1), 1)
+  end
+
+  def handle_track(_event, _measurements, _metadata, state) do
+    Process.put(@failed_call, true)
+    add(state.track, state, @track_buckets, @track_buckets - 1, 1)
+  end
+
+  defp record_failed_call do
+    state = state()
+    add(state.track, state, @track_buckets, @track_buckets - 1, 1)
   end
 
   # Only a diff from another node counts. A diff from this node needs no replication, so it says
