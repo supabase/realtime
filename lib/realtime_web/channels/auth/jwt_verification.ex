@@ -190,8 +190,9 @@ defmodule RealtimeWeb.JwtVerification do
   defp generate_signer(_header, _jwt_secret, _jwt_jwks), do: {:error, :error_generating_signer}
 
   # An EdDSA token names its curve only in the JWK, so a denied curve must be checked here too.
+  # A curve name as alg is still EdDSA, so a denied EdDSA must reject it.
   defp ed_signer(alg, crv, jwk, kid) do
-    if algorithm_denied?(crv),
+    if algorithm_denied?("EdDSA") or algorithm_denied?(crv),
       do: {:error, {:error_generating_signer, kid}},
       else: {:ok, Joken.Signer.create(alg, jwk)}
   end

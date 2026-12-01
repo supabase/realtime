@@ -660,6 +660,72 @@ defmodule RealtimeWeb.JwtVerificationTest do
       assert {:error, [message: _, claim: "exp", claim_val: _]} =
                JwtVerification.verify(@eddsa_token, @jwt_secret, @ed25519_jwks)
     end
+
+    # JOSE also takes the curve name as alg, with the same signature scheme as EdDSA. Both tokens have
+    # no claims, so they never expire.
+
+    # alg Ed25519, kid key-id-1, signed with the Ed25519 key above
+    @ed25519_alg_token "eyJhbGciOiJFZDI1NTE5Iiwia2lkIjoia2V5LWlkLTEiLCJ0eXAiOiJKV1QifQ.e30.4U26WkB3son1eKmLgBqCEDm6P6z4McisuXKxeBHJ-tLLHWiX6MLSTaYJy48NC5_WXZ525PGkOr5AiK6N25BRCQ"
+
+    @ed448_jwks %{
+      "keys" => [
+        %{
+          "kty" => "OKP",
+          "crv" => "Ed448",
+          "x" => "BYBQQT-cnHwCm79jA43ry9-cQ8nSJAlf9kiWthIqyeWCrKC08igdNb_iQd3t5j1pcgMhj3_jf54A",
+          "kid" => "ed448-key"
+        }
+      ]
+    }
+
+    # alg Ed448, kid ed448-key, signed with the private half of the Ed448 key above
+    @ed448_alg_token "eyJhbGciOiJFZDQ0OCIsImtpZCI6ImVkNDQ4LWtleSIsInR5cCI6IkpXVCJ9.e30.rRAnbyvIbyJqnVTK_uAdQzp79bQEyBmY42iv_wbLupGAt5nqZNazpDPN6tpUvh3tgz6G4RyqL3gAKXBAe-cYyay2Lm31kQ3KTGRfdettSxHHkw_6xorzYEzcN6FVwMzoi5Qll9extkHvYKGDHH3ZziEA"
+
+    @curve_alg_tokens [
+      {@ed25519_alg_token, @ed25519_jwks, "key-id-1"},
+      {@ed448_alg_token, @ed448_jwks, "ed448-key"}
+    ]
+
+    test "rejects tokens with a curve name as alg when EdDSA is denied" do
+      deny(["EdDSA"])
+
+      for {token, jwks, kid} <- @curve_alg_tokens do
+        assert {:error, {:error_generating_signer, ^kid}} = JwtVerification.verify(token, @jwt_secret, jwks)
+      end
+    end
+
+    test "accepts tokens with a curve name as alg when neither EdDSA nor the curve is denied" do
+      deny(["ES256"])
+
+      for {token, jwks, _kid} <- @curve_alg_tokens do
+        assert {:ok, _claims} = JwtVerification.verify(token, @jwt_secret, jwks)
+      end
+    end
+
+    @p256_jwks %{
+      "keys" => [
+        %{
+          "kty" => "EC",
+          "crv" => "P-256",
+          "x" => "Zx96t3RD8Q1t2pzw8P3cvpey-AVZ6cGRoE5cSx9EnrQ",
+          "y" => "0zEr2czK6mVQnqOe8j2BNG9SfMhN83Ujevf6qzO9yaE",
+          "kid" => "p256-key"
+        }
+      ]
+    }
+
+    # alg ES384, kid p256-key, no claims. The signature is a valid ECDSA signature over P-256 with
+    # SHA-384, made with the private half of the P-256 key above. Joken refuses to sign that
+    # combination, so it was built by hand with :public_key.
+    @es384_alg_p256_token "eyJhbGciOiJFUzM4NCIsImtpZCI6InAyNTYta2V5IiwidHlwIjoiSldUIn0.e30.rwh7c_RxY6p316VjoLYjo48fCIf2gKlBmDsGXEQbR0GOh0A-gcrvM0uj26FkvLILYRgjsXL0icbeP2mGV6V6Jw"
+
+    # Each ES alg is bound to one curve (RFC 7518), so a denied ES256 must also cover P-256 keys under
+    # another alg. JOSE enforces this today; the test guards against a dependency upgrade changing it.
+    test "rejects a P-256 signature under another ES alg when ES256 is denied" do
+      deny(["ES256"])
+
+      assert {:error, :signature_error} = JwtVerification.verify(@es384_alg_p256_token, @jwt_secret, @p256_jwks)
+    end
   end
 
   defp deny(algorithms), do: stub(Config, :denied_algorithms, fn -> algorithms end)
