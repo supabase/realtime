@@ -133,7 +133,7 @@ defmodule PresenceScale.Report do
       end)
 
     backends <>
-      ~s|<span><i class="hollow"></i>failed its SLO</span><span><b class="cross">✕</b>nodes not in sync after the step</span>|
+      ~s|<span><i class="hollow"></i>failed its SLO</span><span><i class="square"></i>load not reached</span><span><b class="cross">✕</b>nodes not in sync after the step</span>|
   end
 
   defp track_caption(slo) do
@@ -244,8 +244,9 @@ defmodule PresenceScale.Report do
   defp figure(step, "track"), do: step["track"] && step["track"]["p999_ms"]
   defp figure(step, "notify"), do: step["notify"] && step["notify"]["p99_ms"]
 
-  # A filled point passed. A hollow point failed the SLO of this chart. A cross is a step after
-  # which the nodes did not hold the same entries.
+  # A filled point passed. A hollow point failed the SLO of this chart. A hollow square is a step
+  # that met the SLO of this chart but did not apply its load in full, so its figure is for a
+  # smaller load. A cross is a step after which the nodes did not hold the same entries.
   defp marker({px, py, step, value}, name, color, kind, unit) do
     hint = "<title>#{esc(hint(step, value, name, kind, unit))}</title>"
     slo = if kind == "track", do: "track SLO", else: "notify SLO"
@@ -256,6 +257,9 @@ defmodule PresenceScale.Report do
 
       slo in step["failed"] ->
         ~s|<circle cx="#{r(px)}" cy="#{r(py)}" r="4.5" fill="var(--panel)" stroke="#{color}" stroke-width="2">#{hint}</circle>|
+
+      "load not reached" in step["failed"] ->
+        ~s|<rect x="#{r(px - 4.5)}" y="#{r(py - 4.5)}" width="9" height="9" fill="var(--panel)" stroke="#{color}" stroke-width="2">#{hint}</rect>|
 
       true ->
         ~s|<circle cx="#{r(px)}" cy="#{r(py)}" r="4" fill="#{color}" stroke="var(--panel)" stroke-width="1.5">#{hint}</circle>|
@@ -410,6 +414,7 @@ defmodule PresenceScale.Report do
     .legend span { display: inline-flex; align-items: center; gap: 6px; }
     .swatch { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
     .hollow { width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--muted); display: inline-block; }
+    .square { width: 10px; height: 10px; border: 2px solid var(--muted); display: inline-block; }
     .cross { font-weight: 700; }
     svg { display: block; width: 100%; height: auto; }
     line.gl { stroke: var(--grid); stroke-width: 1; }
