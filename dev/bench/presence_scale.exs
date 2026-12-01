@@ -10,6 +10,20 @@
 # The results go to _build/presence_scale/latest.json, or to the file of `--out`. The report goes
 # next to the results, with the extension .html.
 #
+# Comparing with a baseline
+#
+# Run the baseline on the code to compare against, with a label. Then run the change with
+# `--compare`. The report shows the runs of the baseline as dashed lines next to the runs of the
+# change. Use the same settings for both runs.
+#
+#     dev/scripts/presence-scale.sh --label main --out _build/presence_scale/main.json
+#     # change the code
+#     dev/scripts/presence-scale.sh --backends rollcall --compare _build/presence_scale/main.json
+#
+# `--report` renders the report of a results file again and runs nothing. It takes `--compare`.
+#
+#     dev/scripts/presence-scale.sh --report _build/presence_scale/latest.json --compare _build/presence_scale/main.json
+#
 # The workload
 #
 # A channel is a process that is bound to one topic. It does what a Realtime channel does. It
@@ -66,6 +80,15 @@
 #                    and it stamps at least 1% of the calls. Only a topic with entries on more than
 #                    one node gives this figure. The server does not time a diff that takes more
 #                    than 30 s. Such a diff counts as a diff of 30 s.
+#   publish          the calls to the publish function of the Rollcall transport: their number, mean
+#                    time and longest time, from the server event `[:rollcall, :tracker, :publish]`.
+#   mailboxes        the longest mailbox of a Rollcall tracker and of a Rollcall publisher. Each node
+#                    samples them once a second during the record.
+#   machine          the load average at the start of the step, and the CPU that the processes
+#                    outside the test used at the end of the record, in cores. A step is busy when
+#                    the processes outside the test used more than three cores. An idle desktop
+#                    uses one or two. The load average also counts the test itself, so it does not
+#                    show the other work alone.
 #
 # A step fails when one of these is true:
 #
@@ -105,6 +128,12 @@
 #   --sync-s            seconds to wait for the nodes to hold the same entries, default 15
 #   --notify-samples-per-s  notify latency samples each second, default 5000
 #   --out               path of the results file
+#   --label             the name of this run in a report. The default is the ticket id in the name
+#                       of the branch, such as REAL-1332, or the name of the branch.
+#   --compare           path of the results file of a baseline
+#   --report            path of a results file. The script renders its report and runs nothing.
+#
+# The results record the commit, the branch and whether tracked files had changes.
 #
 # Set PRESENCE_POOL_SIZE for the number of Phoenix shards on each node.
 #
@@ -167,7 +196,10 @@ defmodule PresenceScale do
     drain_s: :integer,
     sync_s: :integer,
     notify_samples_per_s: :integer,
-    out: :string
+    out: :string,
+    label: :string,
+    compare: :string,
+    report: :string
   ]
 
   @base_settings %{
@@ -188,13 +220,30 @@ defmodule PresenceScale do
     drain_s: 30,
     sync_s: 15,
     notify_samples_per_s: 5000,
-    out: nil
+    out: nil,
+    label: nil,
+    compare: nil,
+    report: nil
   }
 
   ## Entry point
 
   def main(argv) do
     settings = parse_settings(argv)
+    baseline = settings.compare && read_results(settings.compare)
+
+    if settings.report do
+      html = settings.report |> read_results() |> Report.render(baseline)
+      path = Path.rootname(settings.report) <> ".html"
+      File.write!(path, html)
+      step("Report written to #{path}")
+    else
+      run_all(settings, baseline)
+    end
+  end
+
+  defp run_all(settings, baseline) do
+    code = code()
 
     # The app config reads PRESENCE_POOL_SIZE, and its default is 10. The peers copy this config.
     unless System.get_env("PRESENCE_POOL_SIZE"),
@@ -206,6 +255,8 @@ defmodule PresenceScale do
 
     result = %{
       started_at: DateTime.utc_now() |> DateTime.to_iso8601(),
+      label: settings.label || label(code),
+      code: code,
       machine: machine(),
       settings: settings,
       slos: %{track: @track_slo, notify: @notify_slo},
@@ -222,24 +273,45 @@ defmodule PresenceScale do
       for run <- settings.runs, steps = steps(run, settings), backend <- settings.backends, reduce: result do
         result ->
           result = %{result | runs: result.runs ++ [run(run, backend, steps, settings)]}
-          write(result, settings)
+          write(result, settings, baseline)
           result
       end
 
-    {json, html} = write(result, settings)
+    {json, html} = write(result, settings, baseline)
     step("Results written to #{json}")
     step("Report written to #{html}")
   end
 
-  defp write(result, settings) do
+  defp write(result, settings, baseline) do
     json = settings.out || Path.join([File.cwd!(), "_build", "presence_scale", "latest.json"])
     html = Path.rootname(json) <> ".html"
     result = result |> Jason.encode!() |> Jason.decode!()
 
     File.mkdir_p!(Path.dirname(json))
     File.write!(json, Jason.encode!(result, pretty: true))
-    File.write!(html, Report.render(result))
+    File.write!(html, Report.render(result, baseline))
     {json, html}
+  end
+
+  defp read_results(path), do: path |> File.read!() |> Jason.decode!()
+
+  # The code that runs. `dirty` is true when tracked files have changes that are not committed.
+  defp code do
+    %{
+      commit: cmd("git", ["rev-parse", "HEAD"]),
+      branch: cmd("git", ["rev-parse", "--abbrev-ref", "HEAD"]),
+      dirty: cmd("git", ["status", "--porcelain", "--untracked-files=no"]) not in [nil, ""]
+    }
+  end
+
+  # The ticket id in the name of the branch, or the name of the branch.
+  defp label(%{branch: nil}), do: "this run"
+
+  defp label(%{branch: branch}) do
+    case Regex.run(~r/real-\d+/i, branch) do
+      [id] -> String.upcase(id)
+      nil -> branch
+    end
   end
 
   ## Settings
@@ -540,6 +612,7 @@ defmodule PresenceScale do
   defp run_step(%{settings: settings, nodes: nodes, layout: layout} = ctx, step, number) do
     rate = step.changes_per_s
     step("Step #{number}: #{step.label}")
+    load = load_one()
 
     # A stamped call gives one sample for each subscriber on another node, and each sample is a
     # telemetry call in the backend. The sample rate keeps the samples near `--notify-samples-per-s`,
@@ -556,6 +629,7 @@ defmodule PresenceScale do
     Process.sleep(settings.warmup_s * 1000)
     parallel(nodes, &rpc(&1, PresenceScale.Node, :begin_stage, [number]))
     Process.sleep(settings.stage_s * 1000)
+    machine = %{load_average: load, other_cpu: other_cpu()}
     parallel(nodes, &rpc(&1, PresenceScale.Node, :stop_load, []))
 
     pending = pending(nodes, number)
@@ -565,7 +639,7 @@ defmodule PresenceScale do
     parallel(nodes, &rpc(&1, PresenceScale.Node, :end_stage, []))
     data = parallel(nodes, &rpc(&1, PresenceScale.Node, :collect, [number]))
 
-    result = summarize(ctx, step, data, pending, drained?, sync)
+    result = summarize(ctx, step, data, pending, drained?, sync) |> Map.put(:machine, machine)
     print(result)
     result
   end
@@ -660,7 +734,27 @@ defmodule PresenceScale do
       notify: notify,
       sync: sync,
       load: Map.merge(ops, %{pending_at_stop: pending, drained: drained?, reached: reached?}),
+      rollcall: rollcall(data),
       failed: failed
+    }
+  end
+
+  # The publish figures and the longest mailboxes, over the nodes.
+  defp rollcall(data) do
+    figures = Enum.map(data, & &1.rollcall)
+    count = figures |> Enum.map(& &1.publish_count) |> Enum.sum()
+    total_us = figures |> Enum.map(& &1.publish_total_us) |> Enum.sum()
+
+    longest = fn key ->
+      figures |> Enum.map(&Map.fetch!(&1, key)) |> Enum.reject(&is_nil/1) |> Enum.max(fn -> nil end)
+    end
+
+    %{
+      publish_count: count,
+      publish_mean_us: if(count == 0, do: nil, else: div(total_us, count)),
+      publish_max_us: if(count == 0, do: nil, else: longest.(:publish_max_us)),
+      tracker_queue: longest.(:tracker_queue),
+      publisher_queue: longest.(:publisher_queue)
     }
   end
 
@@ -959,6 +1053,37 @@ defmodule PresenceScale do
     case cmd("uptime", []) do
       nil -> nil
       text -> text |> String.split("load average", parts: 2) |> List.last() |> String.trim_leading("s: ")
+    end
+  end
+
+  # The load average of the last minute.
+  defp load_one do
+    with text when is_binary(text) <- cmd("sysctl", ["-n", "vm.loadavg"]),
+         [one | _] <- text |> String.trim("{ ") |> String.split(),
+         {value, _} <- Float.parse(one) do
+      value
+    else
+      _ -> nil
+    end
+  end
+
+  # The CPU of the processes outside the test, in cores. `ps` gives the share of one core that each
+  # process used over the last minute or so. The nodes of the test and the coordinator have the
+  # names `pscale<N>@127.0.0.1` and `scale@127.0.0.1`.
+  defp other_cpu do
+    case cmd("ps", ["-A", "-o", "%cpu=,command="]) do
+      nil ->
+        nil
+
+      text ->
+        text
+        |> String.split("\n", trim: true)
+        |> Enum.reject(&(&1 =~ ~r/\bp?scale\d*@127\.0\.0\.1/ or &1 =~ ~r/\sps -A -o/))
+        |> Enum.map(fn line -> line |> String.split(" ", trim: true) |> hd() |> Float.parse() end)
+        |> Enum.map(fn {value, _} -> value end)
+        |> Enum.sum()
+        |> Kernel./(100)
+        |> Float.round(2)
     end
   end
 
