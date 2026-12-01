@@ -16,6 +16,33 @@ defmodule Rollcall.TelemetryUsageTest do
   @node_a :a@host
   @threshold 3
 
+  # A transport whose first `publish/3` sends `{:blocked, publisher}` to the `:to` pid and never
+  # returns. The changes after it wait in the mailbox of the publisher.
+  defmodule BlockedPublish do
+    @moduledoc false
+    @behaviour Rollcall.Transport
+
+    alias Rollcall.Transport.PassThrough
+
+    @impl true
+    def init(_scope, opts), do: {:ok, Keyword.fetch!(opts, :to)}
+
+    @impl true
+    def heartbeat(_to, _message), do: :ok
+
+    @impl true
+    def send_to(_to, _node, _message), do: :ok
+
+    @impl true
+    def publish(to, _partition, _diff) do
+      send(to, {:blocked, self()})
+      Process.sleep(:infinity)
+    end
+
+    @impl true
+    defdelegate unwrap(to, raw), to: PassThrough
+  end
+
   setup %{scope: scope} do
     id = {__MODULE__, make_ref()}
 
@@ -95,6 +122,30 @@ defmodule Rollcall.TelemetryUsageTest do
       [{^tracker, view}] = Registry.lookup(rollcall, scope)
       expected = :ets.info(view, :memory) * :erlang.system_info(:wordsize)
       assert_receive {:telemetry, @usage, %{ets_bytes: ^expected}, %{scope: ^scope}}
+    end
+  end
+
+  describe "publisher_bytes" do
+    test "is the memory of the publisher, with the diffs that wait in its mailbox", %{
+      scope: scope,
+      rollcall: rollcall
+    } do
+      tracker =
+        start_supervised!(
+          {Rollcall.Tracker,
+           {scope, name: rollcall, heartbeat_period_in_ms: :manual, transport: {BlockedPublish, to: self()}}}
+        )
+
+      track(tracker, start_client(), "partition", "key_1")
+      assert_receive {:blocked, publisher}
+      deliver(tracker, scope, snapshot(remote_pid(@node_a, 1), stamp(1, 1), entries(1..200)))
+
+      tick(tracker)
+
+      # The publisher waits in `publish/3`, so its memory does not change after the tick.
+      {:memory, expected} = Process.info(publisher, :memory)
+      assert {:message_queue_len, 1} = Process.info(publisher, :message_queue_len)
+      assert_receive {:telemetry, @usage, %{publisher_bytes: ^expected}, %{scope: ^scope}}
     end
   end
 

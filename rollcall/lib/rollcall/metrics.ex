@@ -81,8 +81,8 @@ defmodule Rollcall.Metrics do
       The tracker emits no event for a message that it drops, or for a request
       from a node that has no peer record.
 
-    * `tracker_publish/0` - the tracker published the changes of one partition.
-      The tracker emits one event for each call to
+    * `tracker_publish/0` - the publisher of the tracker published the changes
+      of one partition. The publisher emits one event for each call to
       `Rollcall.Transport.publish/3`. The event measures the time of that call.
       The time depends on the subscribers that the transport serves, so it is
       apart from the time to apply a message.
@@ -95,7 +95,7 @@ defmodule Rollcall.Metrics do
       `:local` for a track, an untrack or a process that exited, `:peer` for a
       message from a peer, and `:purge` for the purge of a peer.
 
-      The tracker emits no event when there are no changes to publish.
+      The publisher emits no event when there are no changes to publish.
 
     * `tracker_request_send/0` - a tick sent a request for a snapshot to a peer
       that is behind. The tracker emits one event for each request.
@@ -132,6 +132,10 @@ defmodule Rollcall.Metrics do
         * `process_bytes` - the memory of the tracker process, in bytes. It is the
           `:memory` value of `Process.info/2`.
         * `ets_bytes` - the memory of the view table, in bytes.
+        * `publisher_bytes` - the memory of the publisher process of the
+          tracker, in bytes. It is the `:memory` value of `Process.info/2`, so
+          it includes the changes that wait in the mailbox. It grows when the
+          publisher is behind the tracker.
         * `reductions` - the reductions that the tracker process used since the
           previous tick. For the first tick, it is the reductions since the
           tracker started.

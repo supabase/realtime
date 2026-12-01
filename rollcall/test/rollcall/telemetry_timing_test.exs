@@ -145,7 +145,8 @@ defmodule Rollcall.TelemetryTimingTest do
       deliver(tracker, scope, snapshot(remote_pid(@node_a, 1), stamp(1, 1), entries(["a"])))
 
       assert_receive {:telemetry, @apply_event, %{duration: apply_duration}, %{scope: ^scope}}
-      assert_receive {:telemetry, @publish, %{duration: publish_duration}, %{scope: ^scope, source: :peer}}
+      # The publisher ends the publish after `deliver/3` returns.
+      assert_receive {:telemetry, @publish, %{duration: publish_duration}, %{scope: ^scope, source: :peer}}, 1_000
       assert ms(apply_duration) < 200
       assert ms(publish_duration) >= 200
     end

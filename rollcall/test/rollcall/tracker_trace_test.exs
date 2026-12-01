@@ -150,7 +150,12 @@ defmodule Rollcall.TrackerTraceTest do
       check_trace(
         fn ->
           {:ok, ref_1} = Rollcall.track(rollcall, self(), scope, "p1", "key", %{})
-          :ok = Rollcall.untrack(rollcall, self(), scope, "p1", "key")
+
+          # The diffs are published after the call returns.
+          wait_for_event %{"$kind": :rollcall_tracker_published, scope: ^scope, leaves: [_]} do
+            :ok = Rollcall.untrack(rollcall, self(), scope, "p1", "key")
+          end
+
           ref_1
         end,
         fn ref, trace ->
