@@ -374,18 +374,37 @@ defmodule PresenceScale do
     %{run: run, backend: backend, steps: steps}
   end
 
-  # A chunk that raises or exits is a result too. Its first step shows as a failed step.
+  # A chunk that raises or exits before its first step is a result too. Its first step shows as a
+  # failed step.
   defp safe_chunk(chunk, backend, settings) do
     run_chunk(chunk, backend, settings)
   rescue
-    error -> [crashed(hd(chunk), Exception.message(error))]
+    error -> [crashed(hd(chunk), nil, Exception.message(error))]
   catch
-    kind, reason -> [crashed(hd(chunk), "#{kind}: #{inspect(reason)}")]
+    kind, reason -> [crashed(hd(chunk), nil, "#{kind}: #{inspect(reason)}")]
   end
 
-  defp crashed(step, message) do
+  # A step that raises or exits is a failed step. The steps before it on the cluster keep their
+  # results.
+  defp safe_step(ctx, step, number) do
+    run_step(ctx, step, number)
+  rescue
+    error -> crashed(step, ctx.facts, Exception.message(error))
+  catch
+    kind, reason -> crashed(step, ctx.facts, "#{kind}: #{inspect(reason)}")
+  end
+
+  defp crashed(step, facts, message) do
     step("The step crashed: #{String.slice(message, 0, 300)}")
-    %{x: step.x, changes_per_s: step.changes_per_s, facts: nil, failed: ["crashed"], error: message}
+
+    %{
+      x: step.x,
+      changes_per_s: step.changes_per_s,
+      topic_exponent: step.shape.topic_exponent,
+      facts: facts,
+      failed: ["crashed"],
+      error: message
+    }
   end
 
   defp run_chunk(chunk, backend, settings) do
@@ -409,7 +428,7 @@ defmodule PresenceScale do
           chunk
           |> Enum.with_index(1)
           |> Enum.reduce_while([], fn {step, number}, done ->
-            result = run_step(ctx, step, number)
+            result = safe_step(ctx, step, number)
             if result.failed == [], do: {:cont, done ++ [result]}, else: {:halt, done ++ [result]}
           end)
 
