@@ -131,6 +131,8 @@ defmodule PresenceScale do
   @runs [:more_tenants, :larger_tenants, :larger_topics, :more_changes]
   @backends [:rollcall, :phoenix]
   @shape_keys [:nodes, :tenants, :entries, :tenant_exponent, :topic_exponent, :seed]
+  # A node keeps the record of at most 31 steps on one cluster. See `@max_stages` in node.exs.
+  @max_steps 31
 
   # The channels that join at once on a node during the setup.
   @join_batch 250
@@ -252,9 +254,11 @@ defmodule PresenceScale do
       |> Map.update!(:runs, &names(&1, @runs, "--runs"))
       |> Map.update!(:backends, &names(&1, @backends, "--backends"))
       |> Map.update!(:topic_exponents, fn
-        text when is_binary(text) -> text |> String.split(",") |> Enum.map(&float/1)
+        text when is_binary(text) -> text |> String.split(",") |> Enum.map(&float/1) |> Enum.uniq()
         values -> values
       end)
+
+    if settings.steps > @max_steps, do: raise("--steps is #{settings.steps}, it must be at most #{@max_steps}")
 
     for key <- [:nodes, :tenants, :entries, :steps, :stage_s, :sync_s, :notify_samples_per_s], settings[key] < 1 do
       raise "--#{dashed(key)} is #{settings[key]}, it must be at least 1"
