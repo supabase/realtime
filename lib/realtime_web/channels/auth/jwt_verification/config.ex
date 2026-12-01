@@ -6,6 +6,9 @@ defmodule RealtimeWeb.JwtVerification.Config do
   node takes effect right away.
   """
 
+  # This is primarily a separate module so we can stub it in the tests, as local calls inside a module can't be stubbed
+  # There is a workaround by using `__MODULE__.function` but I find a separate module nicer
+
   @doc """
   Algorithms currently turned off, from the `:jwt_denied_algorithms` config.
 
