@@ -82,7 +82,8 @@ defmodule PresenceScale.Node do
       state
     )
 
-    %{generator: nil, clients: {}}
+    # `clients` has one list of channels for each join call.
+    %{generator: nil, clients: []}
   end
 
   # Registers a listener for each tenant, as a connected client does, then makes sure the Rollcall
@@ -139,7 +140,7 @@ defmodule PresenceScale.Node do
       end
     end
 
-    Agent.update(@owner, fn st -> %{st | clients: List.to_tuple(Tuple.to_list(st.clients) ++ pids)} end)
+    Agent.update(@owner, fn st -> %{st | clients: [pids | st.clients]} end)
     length(pids)
   end
 
@@ -169,11 +170,11 @@ defmodule PresenceScale.Node do
   # untrack and track an entry. The rest update an entry.
   def start_load(rate, rejoin_share) do
     Agent.update(@owner, fn
-      %{generator: nil, clients: clients} = st when tuple_size(clients) > 0 ->
-        %{st | generator: spawn(fn -> generate(clients, rate, rejoin_share, state()) end)}
-
-      %{generator: nil} = st ->
-        st
+      %{generator: nil, clients: batches} = st ->
+        case batches |> List.flatten() |> List.to_tuple() do
+          {} -> st
+          clients -> %{st | generator: spawn(fn -> generate(clients, rate, rejoin_share, state()) end)}
+        end
 
       _ ->
         raise "the load is already running"
