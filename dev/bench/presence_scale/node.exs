@@ -1,0 +1,373 @@
+# The code that runs on each node of the presence scale test. The coordinator in
+# dev/bench/presence_scale.exs loads this file on every node and calls it with RPC.
+#
+# The node measures with the telemetry events of the server:
+#
+#   [:realtime, :presence, :track, :duration]   the time of each track, update and untrack call
+#   [:realtime, :presence, :notify, :latency]   the time from a track call to the dispatch of its
+#                                               diff to a subscriber
+#
+# These are the events behind the two presence SLOs. The node uses the presence API of the server,
+# `Realtime.Presence`, so the same code measures both backends.
+
+defmodule PresenceScale.Node do
+  @moduledoc false
+
+  alias Realtime.Presence
+
+  @owner PresenceScale.Node.Owner
+
+  # Stage 0 collects everything outside a measured stage. A measured stage has a number from 1.
+  @max_stages 32
+
+  # A latency histogram has one bucket for each millisecond. The last bucket of the track histogram
+  # also takes each call that failed, so a failed call counts as the slowest call.
+  @track_buckets 10_001
+  @notify_buckets 30_001
+
+  # The slots of the counter array of each stage. A slot number is its offset from 1.
+  @slot_count 3
+  @issued 1
+  @completed 2
+  @failed 3
+
+  ## Setup
+
+  # Creates the counters, the sinks and the telemetry handlers of this node. They belong
+  # to the owner process, which lives until the node stops. An RPC process exits at the end of the
+  # call and would take them with it.
+  def init(sink_count) do
+    case Agent.start(fn -> boot(sink_count) end, name: @owner) do
+      {:ok, _pid} -> :ok
+      {:error, {:already_started, _pid}} -> raise "the scale node is already initialised"
+    end
+  end
+
+  defp boot(sink_count) do
+    state = %{
+      ops: :counters.new(@max_stages * @slot_count, [:write_concurrency]),
+      track: :counters.new(@max_stages * @track_buckets, [:atomics]),
+      notify: :counters.new(@max_stages * @notify_buckets, [:atomics]),
+      stage: :atomics.new(1, []),
+      sinks: for(_ <- 1..sink_count, do: spawn(&sink/0))
+    }
+
+    :persistent_term.put(__MODULE__, state)
+
+    :telemetry.attach(
+      {__MODULE__, :track},
+      [:realtime, :presence, :track, :duration],
+      &__MODULE__.handle_track/4,
+      state
+    )
+
+    :telemetry.attach(
+      {__MODULE__, :notify},
+      [:realtime, :presence, :notify, :latency],
+      &__MODULE__.handle_notify/4,
+      state
+    )
+
+    %{generator: nil, clients: {}}
+  end
+
+  # Registers a listener for each tenant, as a connected client does, then makes sure the Rollcall
+  # tracker runs. Rollcall sends its heartbeats only to the nodes that joined the Muster group of the
+  # tenant. The channel makes the same calls when a client joins.
+  def watch(tenants) do
+    listener = spawn(fn -> Process.sleep(:infinity) end)
+    scope = Application.get_env(:realtime, :muster_scope)
+
+    for tenant <- tenants do
+      :ok = Realtime.UsersCounter.add(listener, tenant)
+      :ok = Forum.Muster.join(scope, tenant, listener)
+      :ok = Presence.watch(tenant)
+    end
+
+    :ok
+  end
+
+  # Starts one process for each channel and waits until every channel has joined. `specs` is a list
+  # of `{tenant, sub_topic, key}`. A channel joins as the real channel does: it subscribes to its
+  # topic, reads the state of the topic, and tracks its own entry. The fan-out of the backend sends
+  # each diff to the sink of each subscribed channel through the dispatcher of the server, so the
+  # backend pays the cost of every channel on the topic. The sinks drop what they get. After the
+  # join, the channel makes the changes that the load generator sends it, one call at a time.
+  def join(specs, meta_bytes) do
+    parent = self()
+    ref = make_ref()
+    pad = :binary.copy("x", meta_bytes)
+    sinks = List.to_tuple(state().sinks)
+
+    pids =
+      for {{tenant, sub_topic, key}, index} <- Enum.with_index(specs) do
+        client = %{
+          tenant: tenant,
+          topic: Realtime.Tenants.tenant_topic(tenant, sub_topic),
+          key: key,
+          meta: %{"pad" => pad},
+          updates: 0,
+          # True after a change that removed the entry and did not add it back. The next change
+          # tracks the entry first.
+          needs_track: false,
+          sink: elem(sinks, rem(index, tuple_size(sinks)))
+        }
+
+        spawn(fn -> start_client(parent, ref, client) end)
+      end
+
+    for _ <- pids do
+      receive do
+        {^ref, {:ok, _, _}} -> :ok
+        {^ref, error} -> raise "a channel did not join: #{inspect(error, limit: 20, printable_limit: 300)}"
+      after
+        120_000 -> raise "a channel did not join within 120 s"
+      end
+    end
+
+    Agent.update(@owner, fn st -> %{st | clients: List.to_tuple(Tuple.to_list(st.clients) ++ pids)} end)
+    length(pids)
+  end
+
+  # A digest of the entries that this node holds for each tenant. `tenant_topics` is a list of
+  # `{tenant, sub_topics}`. Returns a list of `{tenant, hash, count}`. Two nodes that hold the same
+  # entries of a tenant return the same hash. The hash covers the topic, the key and the ref of each
+  # entry. A change gives an entry a new ref, so the hash also shows a change that a node missed.
+  def digest(tenant_topics) do
+    for {tenant, sub_topics} <- tenant_topics do
+      entries =
+        for sub_topic <- sub_topics,
+            {key, %{metas: metas}} <- Presence.list(tenant, Realtime.Tenants.tenant_topic(tenant, sub_topic)),
+            meta <- metas,
+            do: {sub_topic, key, meta[:phx_ref] || meta["phx_ref"]}
+
+      {tenant, :erlang.phash2(Enum.sort(entries)), length(entries)}
+    end
+  end
+
+  ## Load
+
+  # Starts the load generator. It makes `rate` changes each second. A change picks a channel of this
+  # node at random and sends it a message. The channel makes the change when it gets the message.
+  # The count of changes that are due follows the rate from the start and does not wait for the
+  # channels, so a slow backend shows as latency and does not slow the load down. The generator wakes
+  # every 5 ms or later and sends the changes that are due. A share of `rejoin_share` of the changes
+  # untrack and track an entry. The rest update an entry.
+  def start_load(rate, rejoin_share) do
+    Agent.update(@owner, fn
+      %{generator: nil, clients: clients} = st when tuple_size(clients) > 0 ->
+        %{st | generator: spawn(fn -> generate(clients, rate, rejoin_share, state()) end)}
+
+      %{generator: nil} = st ->
+        st
+
+      _ ->
+        raise "the load is already running"
+    end)
+  end
+
+  def stop_load do
+    pid = Agent.get_and_update(@owner, fn st -> {st.generator, %{st | generator: nil}} end)
+
+    if pid do
+      ref = Process.monitor(pid)
+      send(pid, :stop)
+
+      receive do
+        {:DOWN, ^ref, :process, ^pid, _} -> :ok
+      end
+    end
+
+    :ok
+  end
+
+  defp generate(clients, rate, rejoin_share, state) do
+    loop(clients, tuple_size(clients), rate, rejoin_share, state, now_us(), 0)
+  end
+
+  defp loop(clients, n, rate, rejoin_share, state, start, issued) do
+    receive do
+      :stop -> :ok
+    after
+      0 ->
+        due = trunc((now_us() - start) * rate / 1_000_000)
+        stage = :atomics.get(state.stage, 1)
+
+        for _ <- issued..(due - 1)//1 do
+          kind = if :rand.uniform() < rejoin_share, do: :rejoin, else: :update
+          send(elem(clients, :rand.uniform(n) - 1), {:op, stage, kind})
+        end
+
+        if due > issued, do: :counters.add(state.ops, stage * @slot_count + @issued, due - issued)
+
+        Process.sleep(5)
+        loop(clients, n, rate, rejoin_share, state, start, max(due, issued))
+    end
+  end
+
+  # A join that raises or exits goes to the caller as an error, so the caller does not wait for a
+  # channel that is gone. A channel that did not join has no entry and makes no change.
+  defp start_client(parent, ref, client) do
+    result =
+      try do
+        join_client(client)
+      catch
+        kind, reason -> {:error, {kind, reason}}
+      end
+
+    send(parent, {ref, result})
+    if match?({:ok, _, _}, result), do: client_loop(client)
+  end
+
+  # What a channel does when it joins. The real channel pushes the state to the client after the
+  # read. The push is not part of the presence backend, so it is left out.
+  defp join_client(client) do
+    metadata =
+      RealtimeWeb.RealtimeChannel.MessageDispatcher.fastlane_metadata(
+        client.sink,
+        RealtimeWeb.Socket.V2Serializer,
+        client.topic,
+        :error,
+        client.tenant
+      )
+
+    :ok = Phoenix.PubSub.subscribe(Realtime.PubSub, client.topic, metadata: metadata)
+    :ok = Presence.watch(client.tenant)
+    _state = Presence.list(client.tenant, client.topic)
+    track(client)
+  end
+
+  defp client_loop(client) do
+    receive do
+      {:op, stage, kind} -> client |> run_op(stage, kind) |> client_loop()
+    end
+  end
+
+  defp run_op(client, stage, kind) do
+    # A call that times out exits. A call can also raise, for example when the server cannot read
+    # the feature flags of the tenant. Both are a failed change, and the channel lives on.
+    result =
+      try do
+        apply_op(client, kind)
+      catch
+        _kind, _reason -> :error
+      end
+
+    case result do
+      {:ok, client} ->
+        count(stage, @completed)
+        client
+
+      :error ->
+        count(stage, @failed)
+        # A change that removes the entry and then fails leaves the channel without its entry. A
+        # real channel would track again. This channel tracks first in its next change.
+        if kind == :rejoin, do: %{client | needs_track: true}, else: client
+    end
+  end
+
+  defp apply_op(c, :update) do
+    c = ensure_tracked(c)
+    c = %{c | updates: c.updates + 1, meta: Map.put(c.meta, "updates", c.updates + 1)}
+
+    case track(c) do
+      {:ok, _, _} -> {:ok, c}
+      _ -> :error
+    end
+  end
+
+  defp apply_op(c, :rejoin) do
+    c = ensure_tracked(c)
+    :ok = Presence.untrack(self(), c.tenant, c.topic, c.key)
+
+    case track(c) do
+      {:ok, _, _} -> {:ok, c}
+      _ -> :error
+    end
+  end
+
+  defp ensure_tracked(%{needs_track: true} = c) do
+    {:ok, _, _} = track(c)
+    %{c | needs_track: false}
+  end
+
+  defp ensure_tracked(c), do: c
+
+  defp track(c), do: Presence.track(self(), c.tenant, c.topic, c.key, c.meta)
+
+  ## Stages
+
+  # Makes `stage` the stage that the counters and the histograms record.
+  def begin_stage(stage) when is_integer(stage) and stage >= 1 and stage < @max_stages do
+    :atomics.put(state().stage, 1, stage)
+    :ok
+  end
+
+  # Sends what follows to stage 0 again.
+  def end_stage do
+    :atomics.put(state().stage, 1, 0)
+    :ok
+  end
+
+  # The changes of `stage` that the channels have not made yet.
+  def pending(stage) do
+    ops = ops(stage)
+    ops.issued - ops.completed - ops.failed
+  end
+
+  # Everything that this node recorded for `stage`. A histogram is a list of `[milliseconds, count]`.
+  def collect(stage) do
+    state = state()
+
+    %{
+      ops: ops(stage),
+      track: histogram(state.track, stage, @track_buckets),
+      notify: histogram(state.notify, stage, @notify_buckets)
+    }
+  end
+
+  defp ops(stage) do
+    state = state()
+    get = fn slot -> :counters.get(state.ops, stage * @slot_count + slot) end
+
+    %{issued: get.(@issued), completed: get.(@completed), failed: get.(@failed)}
+  end
+
+  defp histogram(counters, stage, buckets) do
+    for bucket <- 0..(buckets - 1),
+        count = :counters.get(counters, stage * buckets + bucket + 1),
+        count > 0,
+        do: [bucket, count]
+  end
+
+  ## Telemetry handlers. The track handler runs in the channel that made the call. The notify
+  ## handler runs in the process that dispatches the diff. They must stay cheap.
+
+  def handle_track(_event, %{duration: ms}, %{result: result}, state) do
+    stage = :atomics.get(state.stage, 1)
+    bucket = if result == :ok, do: min(ms, @track_buckets - 1), else: @track_buckets - 1
+    :counters.add(state.track, stage * @track_buckets + bucket + 1, 1)
+  end
+
+  # Only a diff from another node counts. A diff from this node needs no replication, so it says
+  # nothing about the sync between nodes.
+  def handle_notify(_event, %{latency: ms}, %{origin: :remote}, state) do
+    stage = :atomics.get(state.stage, 1)
+    :counters.add(state.notify, stage * @notify_buckets + min(ms, @notify_buckets - 1) + 1, 1)
+  end
+
+  def handle_notify(_event, _measurements, _metadata, _state), do: :ok
+
+  ## Helpers
+
+  defp sink do
+    receive do
+      _ -> sink()
+    end
+  end
+
+  defp count(stage, slot), do: :counters.add(state().ops, stage * @slot_count + slot, 1)
+
+  defp state, do: :persistent_term.get(__MODULE__)
+  defp now_us, do: System.monotonic_time(:microsecond)
+end
