@@ -725,17 +725,38 @@ defmodule PresenceScale do
     step("Starting #{node_count} nodes")
 
     vm_args = vm_args(schedulers_per_node(node_count))
-    peers = for node <- nodes, do: start_peer(node, gen_rpc_ports, vm_args)
+    cluster = %{nodes: nodes, peers: start_peers(nodes, gen_rpc_ports, vm_args)}
 
-    for a <- nodes, b <- nodes, a != b, do: true = :erpc.call(a, Node, :connect, [b])
-    for node <- nodes, do: true = Node.connect(node)
+    # A cluster that does not form must not leave its nodes up. They hold the ports that the next
+    # cluster needs.
+    try do
+      for a <- nodes, b <- nodes, a != b, do: true = :erpc.call(a, Node, :connect, [b])
+      for node <- nodes, do: true = Node.connect(node)
 
-    for node <- nodes do
-      rpc(node, Code, :require_file, [Path.join(@dir, "node.exs")])
+      for node <- nodes do
+        rpc(node, Code, :require_file, [Path.join(@dir, "node.exs")])
+      end
+
+      await_muster(nodes)
+      cluster
+    catch
+      kind, reason ->
+        stop_cluster(cluster)
+        :erlang.raise(kind, reason, __STACKTRACE__)
     end
+  end
 
-    await_muster(nodes)
-    %{nodes: nodes, peers: peers}
+  # Starts the peers one after the other. When a peer does not start, the peers before it stop.
+  defp start_peers(nodes, gen_rpc_ports, vm_args) do
+    Enum.reduce(nodes, [], fn node, started ->
+      try do
+        started ++ [start_peer(node, gen_rpc_ports, vm_args)]
+      catch
+        kind, reason ->
+          stop_peers(started)
+          :erlang.raise(kind, reason, __STACKTRACE__)
+      end
+    end)
   end
 
   # The nodes share one machine. Each node gets its share of the cores. A scheduler that has no work
@@ -761,6 +782,17 @@ defmodule PresenceScale do
         args: vm_args
       })
 
+    try do
+      configure_peer(pid, node, gen_rpc_ports)
+      pid
+    catch
+      kind, reason ->
+        stop_peers([pid])
+        :erlang.raise(kind, reason, __STACKTRACE__)
+    end
+  end
+
+  defp configure_peer(pid, node, gen_rpc_ports) do
     call = fn m, f, a -> :peer.call(pid, m, f, a, 120_000) end
 
     call.(:erlang, :set_cookie, [:cookie])
@@ -783,8 +815,6 @@ defmodule PresenceScale do
     {:ok, _} = call.(Application, :ensure_all_started, [:realtime])
     # The peers log a warning when a mailbox gets long. Those lines would bury the output of the run.
     call.(Logger, :configure, [[level: :error]])
-
-    pid
   end
 
   # A node that is down fails its calls. The other nodes must still stop, so each call can fail.
