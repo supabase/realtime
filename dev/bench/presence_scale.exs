@@ -64,7 +64,8 @@
 #                    node, so the samples of one call are close to each other. The step sets the
 #                    sample rate so that it gets about `--notify-samples-per-s` samples each second,
 #                    and it stamps at least 1% of the calls. Only a topic with entries on more than
-#                    one node gives this figure.
+#                    one node gives this figure. The server does not time a diff that takes more
+#                    than 30 s. Such a diff counts as a diff of 30 s.
 #
 # A step fails when one of these is true:
 #

@@ -6,6 +6,8 @@
 #   [:realtime, :presence, :track, :duration]   the time of each track, update and untrack call
 #   [:realtime, :presence, :notify, :latency]   the time from a track call to the dispatch of its
 #                                               diff to a subscriber
+#   [:realtime, :presence, :notify, :discarded] a diff that the server does not time, because it
+#                                               took more than 30 s
 #
 # These are the events behind the two presence SLOs. The node uses the presence API of the server,
 # `Realtime.Presence`, so the same code measures both backends.
@@ -21,7 +23,8 @@ defmodule PresenceScale.Node do
   @max_stages 32
 
   # A latency histogram has one bucket for each millisecond. The last bucket of the track histogram
-  # also takes each call that failed, so a failed call counts as the slowest call.
+  # also takes each call that failed, so a failed call counts as the slowest call. The last bucket
+  # of the notify histogram also takes each diff that the server discarded as too late.
   @track_buckets 10_001
   @notify_buckets 30_001
 
@@ -65,6 +68,13 @@ defmodule PresenceScale.Node do
       {__MODULE__, :notify},
       [:realtime, :presence, :notify, :latency],
       &__MODULE__.handle_notify/4,
+      state
+    )
+
+    :telemetry.attach(
+      {__MODULE__, :discarded},
+      [:realtime, :presence, :notify, :discarded],
+      &__MODULE__.handle_discarded/4,
       state
     )
 
@@ -352,11 +362,25 @@ defmodule PresenceScale.Node do
   # Only a diff from another node counts. A diff from this node needs no replication, so it says
   # nothing about the sync between nodes.
   def handle_notify(_event, %{latency: ms}, %{origin: :remote}, state) do
-    stage = :atomics.get(state.stage, 1)
-    :counters.add(state.notify, stage * @notify_buckets + min(ms, @notify_buckets - 1) + 1, 1)
+    add(state.notify, state, @notify_buckets, min(ms, @notify_buckets - 1), 1)
   end
 
   def handle_notify(_event, _measurements, _metadata, _state), do: :ok
+
+  # The server does not time a diff that took more than 30 s. It counts the diff as discarded, with
+  # the reason `:stale`. That diff is slower than every diff with a time, so it goes into the last
+  # bucket. Without it, a step with very late diffs keeps only its fast diffs and can pass.
+  def handle_discarded(_event, %{count: count}, %{origin: :remote, reason: :stale}, state) do
+    add(state.notify, state, @notify_buckets, @notify_buckets - 1, count)
+  end
+
+  def handle_discarded(_event, _measurements, _metadata, _state), do: :ok
+
+  # Adds `count` to a bucket of a histogram, in the stage that records now.
+  defp add(histogram, state, buckets, bucket, count) do
+    stage = :atomics.get(state.stage, 1)
+    :counters.add(histogram, stage * buckets + bucket + 1, count)
+  end
 
   ## Helpers
 
