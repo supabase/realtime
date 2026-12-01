@@ -217,9 +217,9 @@ defmodule PresenceScale do
 
     # The results are written after each run. A run that crashes does not discard the runs before it.
     result =
-      for run <- settings.runs, backend <- settings.backends, reduce: result do
+      for run <- settings.runs, steps = steps(run, settings), backend <- settings.backends, reduce: result do
         result ->
-          result = %{result | runs: result.runs ++ [run(run, backend, settings)]}
+          result = %{result | runs: result.runs ++ [run(run, backend, steps, settings)]}
           write(result, settings)
           result
       end
@@ -306,13 +306,17 @@ defmodule PresenceScale do
   end
 
   # The exponent sets how the plan groups the entries, and it is hard to read. The figure of the
-  # step is what the grouping does to the load: the subscribers that get a change, on average.
+  # step is what the grouping does to the load: the subscribers that get a change, on average. The
+  # figure comes from the plan, so the step keeps its plan and each backend uses it.
   defp steps(:larger_topics, s) do
     steps =
       for exponent <- s.topic_exponents do
-        shape = s |> Map.take(@shape_keys) |> Map.put(:topic_exponent, exponent)
-        subscribers = Float.round(Plan.build(shape).facts.subscribers_for_each_change, 1)
-        step(s, %{topic_exponent: exponent}, subscribers, "subscribers for each change")
+        plan = Plan.build(s |> Map.take(@shape_keys) |> Map.put(:topic_exponent, exponent))
+        subscribers = Float.round(plan.facts.subscribers_for_each_change, 1)
+
+        s
+        |> step(%{topic_exponent: exponent}, subscribers, "subscribers for each change")
+        |> Map.put(:plan, plan)
       end
 
     Enum.sort_by(steps, & &1.x)
@@ -357,12 +361,11 @@ defmodule PresenceScale do
 
   # The steps of one run on one backend. Steps that follow each other with the same plan share a
   # cluster.
-  defp run(run, backend, settings) do
+  defp run(run, backend, steps, settings) do
     step("Run #{dashed(run)} on #{backend}")
 
     steps =
-      run
-      |> steps(settings)
+      steps
       |> Enum.filter(&(&1.shape.entries <= settings.max_entries))
       |> Enum.chunk_by(& &1.shape)
       |> Enum.reduce_while([], fn chunk, done ->
@@ -409,7 +412,7 @@ defmodule PresenceScale do
 
   defp run_chunk(chunk, backend, settings) do
     shape = hd(chunk).shape
-    plan = Plan.build(shape)
+    plan = hd(chunk)[:plan] || Plan.build(shape)
     facts = plan.facts
 
     step(
