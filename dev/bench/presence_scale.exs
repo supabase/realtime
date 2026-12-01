@@ -879,15 +879,22 @@ defmodule PresenceScale do
   end
 
   # Runs `fun` for each item, a few at a time, and gives each call the next node. A node has a small
-  # pool of database connections, so the calls go to all the nodes.
+  # pool of database connections, so the calls go to all the nodes. The first call that fails ends
+  # the work, and the function raises its failure in the caller. See `parallel/2`.
   defp spread(nodes, items, fun) do
-    items
-    |> Stream.zip(Stream.cycle(nodes))
-    |> Task.async_stream(fn {item, node} -> fun.(node, item) end,
-      timeout: :infinity,
-      max_concurrency: length(nodes) * 2
-    )
-    |> Stream.run()
+    failure =
+      items
+      |> Stream.zip(Stream.cycle(nodes))
+      |> Task.async_stream(fn {item, node} -> guarded(&fun.(node, &1), item) end,
+        timeout: :infinity,
+        max_concurrency: length(nodes) * 2
+      )
+      |> Enum.find_value(fn
+        {:ok, {:failed, message}} -> message
+        {:ok, {:ok, _result}} -> nil
+      end)
+
+    if failure, do: raise(failure), else: :ok
   end
 
   ## Machine
