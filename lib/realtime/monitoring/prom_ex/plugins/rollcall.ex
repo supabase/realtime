@@ -38,6 +38,9 @@ defmodule Realtime.PromEx.Plugins.Rollcall do
       in bytes. A value above 100 MB counts in the `+Inf` bucket only.
     * `realtime_rollcall_tracker_ets_bytes` - a distribution of the memory of the view table of a
       tracker, in bytes. A value above 100 MB counts in the `+Inf` bucket only.
+    * `realtime_rollcall_tracker_publisher_bytes` - a distribution of the memory of the publisher
+      process of a tracker, in bytes, with the changes that wait in its mailbox. A value above
+      100 MB counts in the `+Inf` bucket only.
     * `realtime_rollcall_tracker_reductions` - a distribution of the reductions that a tracker process
       used since its previous tick.
     * `realtime_rollcall_request_sent` - requests for a snapshot that trackers sent to a peer that was
@@ -226,6 +229,14 @@ defmodule Realtime.PromEx.Plugins.Rollcall do
         event_name: Rollcall.Metrics.tracker_usage(),
         measurement: :ets_bytes,
         description: "The memory of the view table of a Rollcall tracker, in bytes, counted at each tick.",
+        reporter_options: [peep_bucket_calculator: Bytes.Buckets]
+      ),
+      distribution(
+        [:realtime, :rollcall, :tracker, :publisher, :bytes],
+        event_name: Rollcall.Metrics.tracker_usage(),
+        measurement: :publisher_bytes,
+        description:
+          "The memory of the publisher process of a Rollcall tracker, in bytes, counted at each tick. It includes the changes that wait in its mailbox.",
         reporter_options: [peep_bucket_calculator: Bytes.Buckets]
       ),
       distribution(

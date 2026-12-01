@@ -32,6 +32,7 @@ defmodule Realtime.PromEx.Plugins.RollcallTest do
   @tracker_entries "realtime_rollcall_tracker_entries"
   @tracker_process_bytes "realtime_rollcall_tracker_process_bytes"
   @tracker_ets_bytes "realtime_rollcall_tracker_ets_bytes"
+  @tracker_publisher_bytes "realtime_rollcall_tracker_publisher_bytes"
   @tracker_reductions "realtime_rollcall_tracker_reductions"
   @request_sent "realtime_rollcall_request_sent"
   @reply_duration "realtime_rollcall_reply_send_duration"
@@ -240,6 +241,18 @@ defmodule Realtime.PromEx.Plugins.RollcallTest do
       assert (metric_value(@tracker_ets_bytes <> "_bucket", le: "1.0e3") || 0) == le_1k_before
     end
 
+    test "records the memory of the publisher in bytes" do
+      count_before = metric_value(@tracker_publisher_bytes <> "_count") || 0
+      le_10k_before = metric_value(@tracker_publisher_bytes <> "_bucket", le: "1.0e4") || 0
+      le_50k_before = metric_value(@tracker_publisher_bytes <> "_bucket", le: "5.0e4") || 0
+
+      usage(publisher_bytes: 20_000)
+
+      assert metric_value(@tracker_publisher_bytes <> "_count") == count_before + 1
+      assert metric_value(@tracker_publisher_bytes <> "_bucket", le: "5.0e4") == le_50k_before + 1
+      assert (metric_value(@tracker_publisher_bytes <> "_bucket", le: "1.0e4") || 0) == le_10k_before
+    end
+
     test "records the reductions of each tick in a distribution" do
       count_before = metric_value(@tracker_reductions <> "_count") || 0
       le_1k_before = metric_value(@tracker_reductions <> "_bucket", le: "1.0e3") || 0
@@ -385,6 +398,7 @@ defmodule Realtime.PromEx.Plugins.RollcallTest do
       @tracker_entries <> "_count",
       @tracker_process_bytes <> "_count",
       @tracker_ets_bytes <> "_count",
+      @tracker_publisher_bytes <> "_count",
       @tracker_reductions <> "_count",
       @started,
       @stopped,
@@ -413,7 +427,7 @@ defmodule Realtime.PromEx.Plugins.RollcallTest do
   end
 
   defp usage(measurements, scope \\ "tenant-a") do
-    defaults = %{entries: 1, process_bytes: 20_000, ets_bytes: 2_000, reductions: 1_000}
+    defaults = %{entries: 1, process_bytes: 20_000, ets_bytes: 2_000, publisher_bytes: 5_000, reductions: 1_000}
 
     :telemetry.execute(Metrics.tracker_usage(), Map.merge(defaults, Map.new(measurements)), %{scope: scope})
   end
