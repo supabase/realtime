@@ -151,8 +151,10 @@
 # Set PRESENCE_POOL_SIZE for the number of Phoenix shards on each node.
 #
 # Set TENANT_CACHE_EXPIRATION_IN_MS for the life of an entry in the tenant cache. The default of the
-# script is 5 minutes. All the tenants go into the cache during the join, so they all expire at the
-# same time. With the 30 second default of the app, each step has two such refreshes.
+# script is 1 hour. All the tenants go into the cache when the script creates them, so they all
+# expire at the same time. A refresh of thousands of tenants at once overloads the database pool,
+# and the lookups that fail stop the processes that made them. The creation and the join of a large
+# step take more than 5 minutes, so the expiry must be longer than one step.
 #
 # The script creates tenants named presencescale-N in the dev database and deletes them afterwards.
 # It also adds the two presence feature flags, switched off, if the database lacks them.
@@ -169,7 +171,7 @@ defmodule PresenceScale do
   @gen_rpc_base 5490
   @rpc_timeout 600_000
   @phoenix_shards 150
-  @tenant_cache_ms 300_000
+  @tenant_cache_ms 3_600_000
   @runs [:more_tenants, :larger_tenants, :larger_topics, :more_changes, :more_changes_large_topics]
   # The larger-topics run has this many times the entries of the first step.
   @topic_entries_factor 4
