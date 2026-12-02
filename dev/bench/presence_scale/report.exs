@@ -93,6 +93,7 @@ defmodule PresenceScale.Report do
     <section><h2>Results files</h2>
     <p class="note">A busy step started while the processes outside the test used more than #{trim(@busy_cores)} cores.</p>
     #{settings_warning(files)}
+    #{scheduler_warning(files)}
     <div class="card"><div class="scroll"><table>
     <thead><tr><th>Label</th><th>Lines</th><th>Code</th><th>Started (UTC)</th><th>Backends</th><th class="num">Busy steps</th></tr></thead>
     <tbody>#{rows}</tbody>
@@ -123,6 +124,22 @@ defmodule PresenceScale.Report do
       do: "",
       else:
         ~s|<p class="warn">The files have different settings, so the comparison is not fair. #{esc(Enum.join(differ, "; "))}.</p>|
+  end
+
+  # A node with one scheduler runs one process at a time. A process that a backend adds to work in
+  # parallel then only takes turns, so the comparison of two backends is not fair.
+  defp scheduler_warning(files) do
+    single =
+      for {file, _dashed} <- files,
+          schedulers = file["machine"]["schedulers"],
+          nodes = file["settings"]["nodes"],
+          schedulers && nodes && max(div(schedulers, nodes), 1) < 2,
+          do: "#{file["label"] || "a file"}: #{nodes} nodes on #{schedulers} cores"
+
+    if single == [],
+      do: "",
+      else:
+        ~s|<p class="warn">A node has one scheduler, so it runs one process at a time and the backends cannot work in parallel. #{esc(Enum.join(single, "; "))}. Use fewer nodes.</p>|
   end
 
   defp busy?(step), do: (step["machine"]["other_cpu"] || 0) > @busy_cores

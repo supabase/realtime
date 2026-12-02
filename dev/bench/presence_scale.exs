@@ -121,7 +121,9 @@
 #
 # Settings
 #
-#   --nodes             nodes in the cluster, default 6
+#   --nodes             nodes in the cluster, default 4. Each node gets an equal share of the cores
+#                       of the machine as schedulers. A node needs at least 2, so that a backend can
+#                       run processes in parallel. Keep some cores free for the database.
 #   --tenants           tenants in the first step, default 2000
 #   --entries           entries in the first step, default 80000
 #   --changes-per-s     changes each second in the first step, across the cluster, default 800
@@ -222,7 +224,7 @@ defmodule PresenceScale do
   ]
 
   @base_settings %{
-    nodes: 6,
+    nodes: 4,
     tenants: 2000,
     entries: 80_000,
     changes_per_s: 800.0,
@@ -1000,8 +1002,9 @@ defmodule PresenceScale do
     until(deadline, ready?, "Muster is not ready on #{inspect(nodes)} after 60 s")
   end
 
+  # A node of a cluster that stopped under load can take a minute or more to exit and free its port.
   defp await_port(port) do
-    deadline = System.monotonic_time(:second) + 15
+    deadline = System.monotonic_time(:second) + 120
 
     until(
       deadline,
