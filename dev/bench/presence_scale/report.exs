@@ -21,7 +21,8 @@ defmodule PresenceScale.Report do
     {"more_tenants", "More tenants", "tenants", true},
     {"larger_tenants", "Larger tenants", "entries", true},
     {"larger_topics", "Larger topics", "subscribers that get each change, on average", false},
-    {"more_changes", "More changes", "changes each second", true}
+    {"more_changes", "More changes", "changes each second", true},
+    {"more_changes_large_topics", "More changes on large topics", "changes each second", true}
   ]
   # Rollcall is last, so its line is on top where the two lines meet.
   @backends [{"phoenix", "Phoenix", "var(--phoenix)"}, {"rollcall", "Rollcall", "var(--brand)"}]
@@ -145,6 +146,7 @@ defmodule PresenceScale.Report do
     [
       machine["cpu"],
       machine["schedulers"] && "#{machine["schedulers"]} schedulers",
+      machine["memory_bytes"] && "#{gb(machine["memory_bytes"])} memory",
       machine["otp"] && "OTP #{machine["otp"]}",
       started_at && String.slice(started_at, 0, 10)
     ]
@@ -176,12 +178,20 @@ defmodule PresenceScale.Report do
   ## Runs
 
   # The lines of a run: one for each backend in each file. A line is
-  # `%{name, color, dashed, steps}`.
+  # `%{name, color, dashed, steps, left_out}`. `left_out` has the x of each step above
+  # `--max-entries`. An older results file has no such list.
   defp lines(key, files) do
     for {backend, name, color} <- @backends,
         {file, dashed?} <- files,
         run = Enum.find(file["runs"], &(&1["run"] == key and &1["backend"] == backend)) do
-      %{name: line_name(name, file, files), color: color, dashed: dashed?, steps: run["steps"]}
+      %{
+        name: line_name(name, file, files),
+        color: color,
+        dashed: dashed?,
+        steps: run["steps"],
+        left_out: run["left_out"] || [],
+        max_entries: file["settings"]["max_entries"]
+      }
     end
   end
 
@@ -211,7 +221,7 @@ defmodule PresenceScale.Report do
       <div class="legend">#{legend(lines)}</div>
       <div class="pair">
       #{card("Track latency", track_caption(now["slos"]["track"]), chart(lines, steps, "track", now["slos"]["track"], unit))}
-      #{card("Notify latency between nodes", notify_caption(now["slos"]["notify"]), chart(lines, steps, "notify", now["slos"]["notify"], unit))}
+      #{card("Notify latency between nodes", notify_caption(now["slos"]["notify"], lines, unit), chart(lines, steps, "notify", now["slos"]["notify"], unit))}
       </div>
       #{steps_table(lines, unit)}
       </section>
@@ -232,12 +242,13 @@ defmodule PresenceScale.Report do
           number(step["x"]),
           optional(track["p999_ms"], &ms/1),
           optional(track["good_share"], &percent/1),
-          optional(notify["p99_ms"], &ms/1),
-          optional(notify["good_share"], &percent/1),
+          if(no_remote_diffs?(step), do: "no remote diffs", else: optional(notify["p99_ms"], &ms/1)),
+          if(no_remote_diffs?(step), do: "no remote diffs", else: optional(notify["good_share"], &percent/1)),
           optional(rollcall["publish_mean_us"], &us/1),
           optional(rollcall["publish_max_us"], &us/1),
           optional(rollcall["tracker_queue"], &whole/1),
           optional(rollcall["publisher_queue"], &whole/1),
+          optional(step["memory"] && step["memory"]["nodes_bytes"], &gb/1),
           optional(machine["other_cpu"], &trim/1) <> if(busy?(step), do: " busy", else: "")
         ]
 
@@ -250,10 +261,10 @@ defmodule PresenceScale.Report do
     """
     <details class="steps"><summary>The figures of each step</summary>
     <div class="card"><div class="scroll"><table>
-    <thead><tr><th>Line</th><th class="num">#{esc(unit |> String.split(" ") |> hd())}</th><th class="num">Track p99.9</th><th class="num">Track good</th><th class="num">Notify p99</th><th class="num">Notify good</th><th class="num">Publish mean</th><th class="num">Publish max</th><th class="num">Tracker mailbox</th><th class="num">Publisher mailbox</th><th class="num">Other CPU, cores</th><th>Result</th></tr></thead>
+    <thead><tr><th>Line</th><th class="num">#{esc(unit |> String.split(" ") |> hd())}</th><th class="num">Track p99.9</th><th class="num">Track good</th><th class="num">Notify p99</th><th class="num">Notify good</th><th class="num">Publish mean</th><th class="num">Publish max</th><th class="num">Tracker mailbox</th><th class="num">Publisher mailbox</th><th class="num">Memory, all nodes</th><th class="num">Other CPU, cores</th><th>Result</th></tr></thead>
     <tbody>#{Enum.join(rows)}</tbody>
     </table></div></div>
-    <p class="caption">A mailbox is the longest mailbox that a node saw in its samples, once a second. A dash is a figure that the file does not have: an older results file, a version of Rollcall with no publisher, or a step that crashed.</p>
+    <p class="caption">A mailbox is the longest mailbox that a node saw in its samples, once a second. The memory is the largest memory of each node in the same samples, added up over the nodes. A dash is a figure that the file does not have: an older results file, a version of Rollcall with no publisher, or a step that crashed.</p>
     </details>
     """
   end
@@ -281,9 +292,30 @@ defmodule PresenceScale.Report do
     "The p99.9 of the time of the track, update and untrack calls. A call of #{ms(slo["good_ms"])} or less is good, and #{ms(slo["limit_ms"])} is the limit of the SLO."
   end
 
-  defp notify_caption(slo) do
-    "The p99 of the time from a track call on one node to its diff at a subscriber on another node. A diff of #{ms(slo["good_ms"])} or less is good, and #{ms(slo["limit_ms"])} is the limit of the SLO."
+  defp notify_caption(slo, lines, unit) do
+    caption =
+      "The p99 of the time from a track call on one node to its diff at a subscriber on another node. A diff of #{ms(slo["good_ms"])} or less is good, and #{ms(slo["limit_ms"])} is the limit of the SLO."
+
+    case no_remote_diffs(lines) do
+      [] ->
+        caption
+
+      [x] ->
+        caption <>
+          " The step at #{number(x)} #{unit} has no point. Each topic of that step has its subscribers on one node, so no diff goes to another node."
+
+      xs ->
+        caption <>
+          " The steps at #{Enum.map_join(xs, ", ", &number/1)} #{unit} have no point. Each topic of those steps has its subscribers on one node, so no diff goes to another node."
+    end
   end
+
+  # The x of each step that finished with no notify sample in a line.
+  defp no_remote_diffs(lines) do
+    for line <- lines, step <- line.steps, no_remote_diffs?(step), uniq: true, do: step["x"]
+  end
+
+  defp no_remote_diffs?(step), do: match?(%{"notify" => %{"count" => 0}}, step)
 
   # What a run did, in a sentence or two. The numbers come from the steps that ran.
   defp what_happened(_key, []), do: "No step of this run finished."
@@ -296,16 +328,19 @@ defmodule PresenceScale.Report do
 
     case key do
       "more_tenants" ->
-        "The tenants double at each step, from #{fact.(first, "tenants")} to #{fact.(last, "tenants")}, with the same #{fact.(first, "entries")} entries. More tenants give more trackers, from #{fact.(first, "trackers")} to #{fact.(last, "trackers")} in the cluster, and each one is smaller. The changes stay at #{number(first["changes_per_s"])} each second."
+        "Each step has twice the copies of the tenants of the first step, so the tenant sizes stay the same. The largest tenant has #{fact.(last, "largest_tenant")} entries in each step. The tenants grow from #{fact.(first, "tenants")} to #{fact.(last, "tenants")}, and the entries from #{fact.(first, "entries")} to #{fact.(last, "entries")}. More tenants give more trackers, from #{fact.(first, "trackers")} to #{fact.(last, "trackers")} in the cluster. The changes grow with the entries, #{changes}."
 
       "larger_tenants" ->
         "The entries double at each step, in the same #{fact.(first, "tenants")} tenants. The largest tenant grows from #{fact.(first, "largest_tenant")} to #{fact.(last, "largest_tenant")} entries. The changes grow with the entries, #{changes}."
 
       "larger_topics" ->
-        "Each step groups the same #{fact.(first, "entries")} entries into larger topics, so a change goes to more subscribers. The largest topic grows from #{fact.(first, "largest_topic")} to #{fact.(last, "largest_topic")} members. The changes stay at #{number(first["changes_per_s"])} each second."
+        "Each step groups the same #{fact.(first, "entries")} entries into larger topics, so a change goes to more subscribers. A topic is never larger than its tenant, so the run has 4 times the entries of the first step. The largest tenant has #{fact.(first, "largest_tenant")} entries. The largest topic grows from #{fact.(first, "largest_topic")} to #{fact.(last, "largest_topic")} members. The changes stay at #{number(first["changes_per_s"])} each second."
 
       "more_changes" ->
         "The changes each second double at each step. The server limits the presence messages of one client, so a rate needs enough entries to make it. The entries grow in the same #{fact.(first, "tenants")} tenants when a step needs more of them, from #{fact.(first, "entries")} to #{fact.(last, "entries")}."
+
+      "more_changes_large_topics" ->
+        "The changes each second double at each step, #{changes}. The #{fact.(first, "entries")} entries are in topics that are almost as large as their tenants. The largest topic has #{fact.(first, "largest_topic")} members, and a change goes to #{number(Float.round(first["facts"]["subscribers_for_each_change"] / 1, 1))} subscribers on average. The run ends at the last rate that these entries can make."
     end
   end
 
@@ -476,7 +511,7 @@ defmodule PresenceScale.Report do
           ~s|<td class="num">#{if(passed, do: "#{number(passed["x"])} #{word}", else: "none")}</td>| <>
           ~s|<td class="num">#{if(passed && per_node?, do: whole(passed["x"] / nodes), else: "")}</td>| <>
           ~s|<td class="num">#{if(failed, do: number(failed["x"]), else: "")}</td>| <>
-          ~s|<td>#{if(failed, do: esc(Enum.join(failed["failed"], ", ")), else: "nothing")}</td></tr>|
+          ~s|<td>#{esc(what_failed(failed, line))}</td></tr>|
       end
 
     """
@@ -489,6 +524,14 @@ defmodule PresenceScale.Report do
     """
   end
 
+  # A run that failed nothing stopped at its last step, or at a step above `--max-entries`.
+  defp what_failed(%{"failed" => failed}, _line), do: Enum.join(failed, ", ")
+  defp what_failed(nil, %{left_out: []}), do: "nothing"
+
+  defp what_failed(nil, %{left_out: [next | _]} = line) do
+    "nothing. The run stopped before the step at #{number(next)}, which is above #{number(line.max_entries)} entries (--max-entries)"
+  end
+
   ## Formatting
 
   defp ms(value) when value >= 1000, do: "#{trim(value / 1000)} s"
@@ -496,6 +539,8 @@ defmodule PresenceScale.Report do
 
   defp us(value) when value >= 1000, do: ms(value / 1000)
   defp us(value), do: "#{trim(value)} µs"
+
+  defp gb(bytes), do: "#{:erlang.float_to_binary(bytes / 1_073_741_824, decimals: 1)} GB"
 
   defp percent(share), do: :erlang.float_to_binary(share * 100 / 1, decimals: 2) <> "%"
 

@@ -16,6 +16,8 @@
 #
 # The node also samples the mailboxes of the Rollcall trackers and of their publishers once a second,
 # and keeps the longest of each stage. A Rollcall version with no publisher has no publisher figure.
+# It samples the memory of the node, `:erlang.memory(:total)`, at the same time, and keeps the
+# largest of each stage.
 
 defmodule PresenceScale.Node do
   @moduledoc false
@@ -61,9 +63,22 @@ defmodule PresenceScale.Node do
   # to the owner process, which lives until the node stops. An RPC process exits at the end of the
   # call and would take them with it.
   def init(sink_count) do
+    stop_reconnector()
+
     case Agent.start(fn -> boot(sink_count) end, name: @owner) do
       {:ok, _pid} -> :ok
       {:error, {:already_started, _pid}} -> raise "the scale node is already initialised"
+    end
+  end
+
+  # Every 5 minutes the reconnector starts a database connection for each tenant with local users.
+  # The test gives every tenant a local user, and its tenants have no database. A step that runs
+  # longer than 5 minutes would then start thousands of connections that fail, in the middle of
+  # the measurement.
+  defp stop_reconnector do
+    case Supervisor.terminate_child(Realtime.Supervisor, Realtime.Tenants.Reconnector) do
+      :ok -> :ok
+      {:error, :not_found} -> raise "the scale node has no Realtime.Tenants.Reconnector to stop"
     end
   end
 
@@ -73,6 +88,8 @@ defmodule PresenceScale.Node do
       track: :counters.new(@max_stages * @track_buckets, [:atomics]),
       notify: :counters.new(@max_stages * @notify_buckets, [:atomics]),
       rollcall: :atomics.new(@max_stages * @rollcall_slots, signed: false),
+      memory: :atomics.new(@max_stages, signed: false),
+      sink_queue: :atomics.new(@max_stages, signed: false),
       stage: :atomics.new(1, []),
       sinks: for(_ <- 1..sink_count, do: spawn(&sink/0))
     }
@@ -257,6 +274,11 @@ defmodule PresenceScale.Node do
       end
 
     send(parent, {ref, result})
+
+    # The state from the join stays on the heap until the next garbage collection. A client makes few
+    # calls, so that can be never. A copy of the topic state in each client gives the test a memory of
+    # entries times topic size.
+    :erlang.garbage_collect()
     if match?({:ok, _, _}, result), do: client_loop(client)
   end
 
@@ -362,6 +384,8 @@ defmodule PresenceScale.Node do
   end
 
   # Everything that this node recorded for `stage`. A histogram is a list of `[milliseconds, count]`.
+  # `memory_bytes` is the largest memory of the node in its samples, once a second. `sink_messages`
+  # is the largest count of messages in the mailboxes of the sinks, added up over the sinks.
   def collect(stage) do
     state = state()
 
@@ -369,7 +393,9 @@ defmodule PresenceScale.Node do
       ops: ops(stage),
       track: histogram(state.track, stage, @track_buckets),
       notify: histogram(state.notify, stage, @notify_buckets),
-      rollcall: rollcall(stage)
+      rollcall: rollcall(stage),
+      memory_bytes: :atomics.get(state.memory, stage),
+      sink_messages: :atomics.get(state.sink_queue, stage)
     }
   end
 
@@ -388,12 +414,18 @@ defmodule PresenceScale.Node do
     }
   end
 
-  ## Mailboxes
+  ## Mailboxes and memory
 
   defp sample_loop(state) do
     Process.sleep(@sample_ms)
     stage = :atomics.get(state.stage, 1)
-    if stage > 0, do: sample(state, stage)
+
+    if stage > 0 do
+      sample(state, stage)
+      put_max(state.memory, stage, :erlang.memory(:total))
+      put_max(state.sink_queue, stage, sink_messages(state.sinks))
+    end
+
     sample_loop(state)
   end
 
@@ -496,6 +528,12 @@ defmodule PresenceScale.Node do
   end
 
   ## Helpers
+
+  defp sink_messages(sinks) do
+    for sink <- sinks, {:message_queue_len, length} <- [Process.info(sink, :message_queue_len)], reduce: 0 do
+      total -> total + length
+    end
+  end
 
   defp sink do
     receive do

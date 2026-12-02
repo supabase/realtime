@@ -40,13 +40,17 @@
 #
 # A run grows one part of the workload and holds the rest. It goes on until a step fails. A run
 # also ends after `--steps` steps, and it leaves out a step that needs more than `--max-entries`
-# entries, so that it does not exhaust the machine.
+# entries, so that it does not exhaust the machine. The results list the steps that a run left out,
+# and the report shows them in the table of the limits.
 #
-#   more-tenants     the tenants double at each step, with the same entries, up to one entry for
-#                    each tenant. More tenants give more trackers, and each tracker is smaller.
+#   more-tenants     each step has twice the copies of the tenants of the first step. The tenant
+#                    sizes stay the same, and so does the largest tenant. More tenants give more
+#                    trackers. The entries and the changes grow with the tenants.
 #   larger-tenants   the entries double at each step, in the same tenants. The changes grow with the
 #                    entries.
-#   larger-topics    each step groups the same entries into larger topics. The run makes a plan for
+#   larger-topics    each step groups the same entries into larger topics. A topic is never larger
+#                    than its tenant, so the run has 4 times the entries of the first step, in the
+#                    same tenants. The changes stay at `--changes-per-s`. The run makes a plan for
 #                    each value of `--topic-exponents`. The figure of a step is the number of
 #                    subscribers that get a change, on average, and the steps run from the lowest
 #                    figure to the highest.
@@ -54,6 +58,10 @@
 #                    the same tenants, when the step needs more of them: the server limits the
 #                    presence messages of one client, so a rate needs enough entries to make it. The
 #                    changes then land on the same trackers.
+#   more-changes-large-topics
+#                    the changes each second double at each step, with the entries of the first
+#                    step in topics of topic exponent -4.0. Almost each tenant is one topic. The run
+#                    ends at the last rate that these entries can make.
 #
 # A step whose workload differs from the previous step starts a fresh cluster and joins all its
 # channels. Steps that follow each other with the same workload share one cluster.
@@ -84,6 +92,10 @@
 #                    time and longest time, from the server event `[:rollcall, :tracker, :publish]`.
 #   mailboxes        the longest mailbox of a Rollcall tracker and of a Rollcall publisher. Each node
 #                    samples them once a second during the record.
+#   memory           the largest memory of each node during the record, from `:erlang.memory(:total)`
+#                    once a second. The step has the sum over the nodes and the largest node. The
+#                    clients run on the nodes, so the sum is the memory of the whole test. The results
+#                    also have the physical memory of the machine.
 #   machine          the load average at the start of the step, and the CPU that the processes
 #                    outside the test used at the end of the record, in cores. A step is busy when
 #                    the processes outside the test used more than three cores. An idle desktop
@@ -118,9 +130,10 @@
 #   --topic-exponents   the values for the larger-topics run, default
 #                       2.5,2.0,1.5,1.0,0.5,0.0,-0.5,-1.0,-2.0,-4.0
 #   --seed              seed of the plan, default 1
-#   --runs              a comma-separated list of the runs, default all four
+#   --runs              a comma-separated list of the runs, default all five
 #   --steps             the most steps of a run, default 12
-#   --max-entries       the most entries of a step, default 1000000
+#   --max-entries       the most entries of a step, default 1300000. A step uses about 16 KB for
+#                       each entry, so the default fits a machine with 32 GB of memory.
 #   --backends          rollcall, phoenix, or both separated by a comma. Default: both.
 #   --stage-s           seconds of the recorded part of a step, default 60
 #   --warmup-s          seconds of the warm-up of a step, default 5
@@ -157,7 +170,11 @@ defmodule PresenceScale do
   @rpc_timeout 600_000
   @phoenix_shards 150
   @tenant_cache_ms 300_000
-  @runs [:more_tenants, :larger_tenants, :larger_topics, :more_changes]
+  @runs [:more_tenants, :larger_tenants, :larger_topics, :more_changes, :more_changes_large_topics]
+  # The larger-topics run has this many times the entries of the first step.
+  @topic_entries_factor 4
+  # The topic exponent of the more-changes-large-topics run. Almost each tenant is one topic.
+  @large_topic_exponent -4.0
   @backends [:rollcall, :phoenix]
   @shape_keys [:nodes, :tenants, :entries, :tenant_exponent, :topic_exponent, :seed]
   # A node keeps the record of at most 31 steps on one cluster. See `@max_stages` in node.exs.
@@ -213,7 +230,7 @@ defmodule PresenceScale do
     seed: 1,
     runs: @runs,
     steps: 12,
-    max_entries: 1_000_000,
+    max_entries: 1_300_000,
     backends: @backends,
     stage_s: 60,
     warmup_s: 5,
@@ -370,11 +387,13 @@ defmodule PresenceScale do
 
   # The steps of a run. A step has the value that the run grows, the settings of its plan, and its
   # changes each second.
-  # The same entries in more tenants. The last step has one entry for each tenant.
+  # Copies of the tenants of the first step. The tenant sizes, and so the largest tenant, stay the
+  # same. The entries grow with the tenants.
   defp steps(:more_tenants, s) do
-    doubled = s |> factors() |> Enum.map(&(s.tenants * &1)) |> Enum.take_while(&(&1 < s.entries))
-
-    for tenants <- Enum.take(doubled ++ [s.entries], s.steps), do: step(s, %{tenants: tenants}, tenants, "tenants")
+    for factor <- factors(s) do
+      changed = %{tenants: s.tenants * factor, entries: s.entries * factor, copies: factor}
+      step(s, changed, s.tenants * factor, "tenants")
+    end
   end
 
   defp steps(:larger_tenants, s) do
@@ -384,14 +403,24 @@ defmodule PresenceScale do
   # The exponent sets how the plan groups the entries, and it is hard to read. The figure of the
   # step is what the grouping does to the load: the subscribers that get a change, on average. The
   # figure comes from the plan, so the step keeps its plan and each backend uses it.
+  #
+  # A topic is never larger than its tenant, so the run has `@topic_entries_factor` times the entries
+  # of the first step, in the same tenants. The changes stay at `--changes-per-s`.
   defp steps(:larger_topics, s) do
+    entries = s.entries * @topic_entries_factor
+
     steps =
       for exponent <- s.topic_exponents do
-        plan = Plan.build(s |> Map.take(@shape_keys) |> Map.put(:topic_exponent, exponent))
+        changed = %{entries: entries, topic_exponent: exponent}
+        plan = Plan.build(s |> Map.take(@shape_keys) |> Map.merge(changed))
         subscribers = Float.round(plan.facts.subscribers_for_each_change, 1)
 
-        s
-        |> step(%{topic_exponent: exponent}, subscribers, "subscribers for each change")
+        %{
+          step(s, changed, subscribers, "")
+          | changes_per_s: s.changes_per_s,
+            label:
+              "#{number_text(subscribers)} subscribers for each change, #{number_text(s.changes_per_s)} changes each second"
+        }
         |> Map.put(:plan, plan)
       end
 
@@ -407,6 +436,19 @@ defmodule PresenceScale do
         step(s, %{entries: entries}, changes, "")
         | changes_per_s: changes,
           label: "#{number_text(changes)} changes each second, #{entries} entries"
+      }
+    end
+  end
+
+  # The entries of the first step, in topics that are almost as large as their tenants. A rate that
+  # needs more entries than the first step is not a step of this run, because more entries give
+  # larger topics.
+  defp steps(:more_changes_large_topics, s) do
+    for factor <- factors(s), changes = s.changes_per_s * factor, entries_for(changes) <= s.entries do
+      %{
+        step(s, %{topic_exponent: @large_topic_exponent}, changes, "")
+        | changes_per_s: changes,
+          label: "#{number_text(changes)} changes each second, topic exponent #{@large_topic_exponent}"
       }
     end
   end
@@ -440,9 +482,10 @@ defmodule PresenceScale do
   defp run(run, backend, steps, settings) do
     step("Run #{dashed(run)} on #{backend}")
 
+    {steps, left_out} = Enum.split_with(steps, &(&1.shape.entries <= settings.max_entries))
+
     steps =
       steps
-      |> Enum.filter(&(&1.shape.entries <= settings.max_entries))
       |> Enum.chunk_by(& &1.shape)
       |> Enum.reduce_while([], fn chunk, done ->
         results = safe_chunk(chunk, backend, settings)
@@ -450,7 +493,7 @@ defmodule PresenceScale do
         if Enum.any?(results, &(&1.failed != [])), do: {:halt, done}, else: {:cont, done}
       end)
 
-    %{run: run, backend: backend, steps: steps}
+    %{run: run, backend: backend, steps: steps, left_out: Enum.map(left_out, & &1.x)}
   end
 
   # A chunk that raises or exits before its first step is a result too. Its first step shows as a
@@ -735,7 +778,19 @@ defmodule PresenceScale do
       sync: sync,
       load: Map.merge(ops, %{pending_at_stop: pending, drained: drained?, reached: reached?}),
       rollcall: rollcall(data),
+      memory: memory(data),
       failed: failed
+    }
+  end
+
+  # The largest memory of each node during the record, added up, and the largest of one node.
+  defp memory(data) do
+    bytes = Enum.map(data, & &1.memory_bytes)
+
+    %{
+      nodes_bytes: Enum.sum(bytes),
+      largest_node_bytes: Enum.max(bytes),
+      sink_messages: data |> Enum.map(& &1.sink_messages) |> Enum.max()
     }
   end
 
@@ -1045,6 +1100,7 @@ defmodule PresenceScale do
       elixir: System.version(),
       schedulers: :erlang.system_info(:schedulers_online),
       cpu: cmd("sysctl", ["-n", "machdep.cpu.brand_string"]),
+      memory_bytes: memory_bytes(),
       load_average_at_start: load_average()
     }
   end
@@ -1084,6 +1140,14 @@ defmodule PresenceScale do
         |> Enum.sum()
         |> Kernel./(100)
         |> Float.round(2)
+    end
+  end
+
+  # The physical memory of the machine.
+  defp memory_bytes do
+    case cmd("sysctl", ["-n", "hw.memsize"]) do
+      nil -> nil
+      text -> String.to_integer(text)
     end
   end
 
