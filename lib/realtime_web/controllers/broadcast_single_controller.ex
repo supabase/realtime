@@ -3,7 +3,8 @@ defmodule RealtimeWeb.BroadcastSingleController do
   Controller for single broadcast API endpoint.
 
   This API sends a single broadcast message using URL path parameters for topic and event.
-  Supports both JSON and binary payloads via Content-Type header.
+  Supports both JSON and binary payloads via Content-Type header. A JSON payload can be any JSON value:
+  an object, an array, a string, a number, a boolean or null.
   """
   use RealtimeWeb, :controller
   use OpenApiSpex.ControllerSpecs
@@ -77,7 +78,7 @@ defmodule RealtimeWeb.BroadcastSingleController do
       ]
     ],
     request_body: %OpenApiSpex.RequestBody{
-      description: "Broadcast message payload. Supports both JSON and binary formats.",
+      description: "Broadcast message payload. Supports both JSON (any JSON value) and binary formats.",
       required: true,
       content: %{
         "application/json" => %OpenApiSpex.MediaType{
@@ -121,14 +122,13 @@ defmodule RealtimeWeb.BroadcastSingleController do
     with :ok <- result, do: send_resp(conn, :accepted, "")
   end
 
+  # The payload can be any JSON value, the same as realtime.send(). The JSON parser keeps the decoded body
+  # in conn.private, because body_params can't tell the array `[1]` from the object `{"_json": [1]}`.
   defp payload(%{private: %{realtime_binary_body: body}}), do: {:ok, body, :binary}
-  defp payload(conn), do: json_payload(conn.body_params)
-
-  # Plug.Parsers.JSON wraps a body that isn't a JSON object as %{"_json" => value}
-  defp json_payload(%{"_json" => value} = body) when map_size(body) == 1 and not is_map(value),
-    do: {:error, :unprocessable_entity, "Payload must be a JSON object"}
-
-  defp json_payload(body), do: {:ok, body, :json}
+  defp payload(%{private: %{realtime_json_body: body}}), do: {:ok, body, :json}
+  # Plug.Parsers skips a conn whose body_params are already set, for example a Phoenix.ConnTest post
+  # with a map body. Such a body is always an object, so body_params is the payload.
+  defp payload(conn), do: {:ok, conn.body_params, :json}
 
   # The query string carries the same `persist` shape as the WebSocket frame, except that Plug decodes
   # every value as a string: `persist=true` and `persist[ttl]=3600`.

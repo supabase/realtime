@@ -14,6 +14,7 @@ defmodule Realtime.Tenants.SingleBroadcast do
   use Realtime.Logs
   import Ecto.Changeset
 
+  alias Realtime.Api.JsonPayload
   alias Realtime.Api.Tenant
   alias Realtime.FeatureFlags
   alias Realtime.GenCounter
@@ -34,7 +35,7 @@ defmodule Realtime.Tenants.SingleBroadcast do
   embedded_schema do
     field :topic, :string
     field :event, :string
-    # map for JSON, binary for binary
+    # any JSON value for JSON, binary for binary
     field :payload, :any, virtual: true
     field :private, :boolean, default: false
     # "json" or "binary"
@@ -52,7 +53,7 @@ defmodule Realtime.Tenants.SingleBroadcast do
   - `tenant` - Tenant struct
   - `topic` - Channel topic from URL (e.g., "room:123")
   - `event` - Event name from URL (e.g., "message")
-  - `payload` - Message payload (map for JSON, binary for binary)
+  - `payload` - Message payload (any decoded JSON value for JSON, binary for binary)
   - `content_type` - :json or :binary
   - `opts`
     - `:private` - Whether this is a private broadcast (requires authorization). Defaults to `false`
@@ -64,7 +65,7 @@ defmodule Realtime.Tenants.SingleBroadcast do
           Tenant.t(),
           String.t(),
           String.t(),
-          map() | binary(),
+          JsonPayload.t() | binary(),
           content_type(),
           keyword()
         ) :: {result(), RequestMetrics.outcome()}
@@ -141,10 +142,7 @@ defmodule Realtime.Tenants.SingleBroadcast do
       {:binary, nil} ->
         add_error(changeset, :payload, "can't be blank")
 
-      # JSON payloads: any value (including nil map) is acceptable if present
-      {:json, nil} ->
-        add_error(changeset, :payload, "can't be blank")
-
+      # JSON payloads: any JSON value, including null, the same as realtime.send()
       {:json, _} ->
         changeset
 
