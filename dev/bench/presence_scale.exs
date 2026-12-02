@@ -116,6 +116,12 @@
 #                       not apply the load that it reports.
 #   channels could not join   a channel did not join, or the nodes did not hold the same entries
 #                       after the joins. The step has no figures.
+#   nodes disconnected  a node lost its connection to the other nodes during the step. Under load a
+#                       node can fail to answer the distribution ticks in time. The step has no
+#                       figures.
+#   crashed             the step raised an error that has no other label. The log has the error.
+#
+# The report explains each failure in a table under the limits.
 #
 # The limits of the two SLOs are the limits of the presence SLOs of the service.
 #
@@ -528,9 +534,15 @@ defmodule PresenceScale do
       changes_per_s: step.changes_per_s,
       topic_exponent: step.shape.topic_exponent,
       facts: facts,
-      failed: ["crashed"],
+      failed: [crash_label(message)],
       error: message
     }
+  end
+
+  # A call to a node that lost its connection fails with `:noconnection`. Under load a node can miss
+  # the distribution ticks of the other nodes, and they then drop the connection.
+  defp crash_label(message) do
+    if String.contains?(message, "noconnection"), do: "nodes disconnected", else: "crashed"
   end
 
   defp run_chunk(chunk, backend, settings) do

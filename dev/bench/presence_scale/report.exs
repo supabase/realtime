@@ -30,6 +30,23 @@ defmodule PresenceScale.Report do
   # A step is busy when the processes outside the test used more than this many cores.
   @busy_cores 3.0
 
+  # Each failure that a step can have, and what it means. dev/bench/presence_scale.exs sets them.
+  @failures [
+    {"track SLO",
+     "Less than 99.9% of the track, update and untrack calls were good. A call of 250 ms or less is good, and a call of 500 ms or less is half good."},
+    {"notify SLO",
+     "Less than 99% of the diffs between nodes were good. A diff of 3 s or less is good, and a diff of 5 s or less is half good. A diff that takes more than 30 s counts as 30 s."},
+    {"load not reached",
+     "The channels did not make all the changes of the step in time. The latency figures are then for a smaller load."},
+    {"nodes not in sync",
+     "After the load stopped, the nodes that hold a tenant did not hold the same entries of it within --sync-s seconds."},
+    {"channels could not join",
+     "A channel did not join while the step set up its cluster, or the nodes did not hold the same entries after the joins. The step has no figures. Usually a track call timed out on the tracker of a large tenant."},
+    {"nodes disconnected",
+     "A node lost its connection to the other nodes during the step. Under load a node can fail to answer the distribution ticks in time. The step has no figures."},
+    {"crashed", "The step raised an error that has no other label. The log of the run has the error."}
+  ]
+
   # The settings that two results files must share for a fair comparison.
   @shared_settings ~w(nodes tenants entries changes_per_s tenant_exponent topic_exponent topic_exponents seed stage_s warmup_s drain_s sync_s notify_samples_per_s)
 
@@ -83,7 +100,7 @@ defmodule PresenceScale.Report do
         timed = Enum.count(steps, &(&1["machine"] != nil))
 
         ~s|<tr><td>#{esc(label(file))}</td><td>#{if(dashed?, do: "dashed", else: "solid")}</td>| <>
-          ~s|<td class="mono">#{esc(code_text(file["code"]))}</td>| <>
+          ~s|<td class="mono wrap">#{esc(code_text(file["code"]))}</td>| <>
           ~s|<td class="mono">#{esc(started(file["started_at"]))}</td>| <>
           ~s|<td>#{esc(file["runs"] |> Enum.map(& &1["backend"]) |> Enum.uniq() |> Enum.join(", "))}</td>| <>
           ~s|<td class="num">#{if(timed == 0, do: "-", else: "#{busy} of #{length(steps)}")}</td></tr>|
@@ -528,8 +545,13 @@ defmodule PresenceScale.Report do
           ~s|<td class="num">#{if(passed, do: "#{number(passed["x"])} #{word}", else: "none")}</td>| <>
           ~s|<td class="num">#{if(passed && per_node?, do: whole(passed["x"] / nodes), else: "")}</td>| <>
           ~s|<td class="num">#{if(failed, do: number(failed["x"]), else: "")}</td>| <>
-          ~s|<td>#{esc(what_failed(failed, line))}</td></tr>|
+          ~s|<td class="wrap">#{esc(what_failed(failed, line))}</td></tr>|
       end
+
+    failures =
+      Enum.map_join(@failures, fn {name, meaning} ->
+        ~s|<tr><td>#{esc(name)}</td><td class="wrap">#{esc(meaning)}</td></tr>|
+      end)
 
     """
     <section><h2>Limits</h2>
@@ -537,6 +559,11 @@ defmodule PresenceScale.Report do
     <div class="card"><div class="scroll"><table>
     <thead><tr><th>Run</th><th>Line</th><th class="num">Last step that passed</th><th class="num">Divided by #{nodes} nodes</th><th class="num">First step that failed</th><th>What failed</th></tr></thead>
     <tbody>#{Enum.join(rows)}</tbody>
+    </table></div></div>
+    <h3 class="sub">What each failure means</h3>
+    <div class="card"><div class="scroll"><table>
+    <thead><tr><th>Failure</th><th>Meaning</th></tr></thead>
+    <tbody>#{failures}</tbody>
     </table></div></div></section>
     """
   end
@@ -619,7 +646,7 @@ defmodule PresenceScale.Report do
     h3 { margin: 0 0 4px; font-size: 14px; font-weight: 600; color: var(--text); }
     .caption { margin: 0 0 8px; color: var(--muted); font-size: 12px; line-height: 1.45; }
     section { margin-top: 44px; }
-    .note { margin: 0 0 14px; color: var(--muted); max-width: 70ch; }
+    .note { margin: 0 0 14px; color: var(--muted); }
     .meta { margin: 8px 0 0; color: var(--muted); font: 13px var(--mono); }
     .chips { display: flex; flex-wrap: wrap; gap: 6px; }
     .chip { padding: 2px 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel-2); color: var(--muted); font: 12px var(--mono); }
@@ -633,8 +660,10 @@ defmodule PresenceScale.Report do
     .legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 0 0 12px; color: var(--muted); font-size: 12px; }
     .legend span { display: inline-flex; align-items: center; gap: 6px; }
     .key { width: 22px; height: 10px; display: inline-block; }
-    .warn { margin: 0 0 14px; padding: 10px 12px; border: 1px solid var(--phoenix); border-radius: 8px; color: var(--text); max-width: 70ch; }
+    .warn { margin: 0 0 14px; padding: 10px 12px; border: 1px solid var(--phoenix); border-radius: 8px; color: var(--text); }
     .mono { font-family: var(--mono); }
+    td.wrap { white-space: normal; min-width: 24ch; overflow-wrap: anywhere; }
+    h3.sub { margin: 22px 0 10px; }
     details.steps { margin-top: 12px; }
     details.steps summary { cursor: pointer; color: var(--muted); font-size: 13px; margin-bottom: 8px; }
     .hollow { width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--muted); display: inline-block; }
@@ -651,6 +680,7 @@ defmodule PresenceScale.Report do
     th, td { padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: left; white-space: nowrap; }
     th { color: var(--muted); font-weight: 500; }
     td.num, th.num { text-align: right; font-family: var(--mono); }
+    th, th.num { white-space: normal; font-family: var(--font); }
     footer { margin-top: 48px; color: var(--muted); font-size: 12px; }
     """
   end
