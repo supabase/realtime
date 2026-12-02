@@ -821,6 +821,23 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
       assert {:ok, [_, _, _]} = Repo.all(db_conn, messages_for(topic), Message)
     end
 
+    test "broadcast persisted without a ttl is stored with no expiry, so the retention applies", %{
+      topic: topic,
+      tenant: tenant,
+      db_conn: db_conn
+    } do
+      socket =
+        socket_fixture(tenant, topic,
+          ack_broadcast: true,
+          policies: %Policies{
+            broadcast: %BroadcastPolicies{write: true, persist: true}
+          }
+        )
+
+      assert {:ok, %{id: id}, _socket} = handle_ack(@persist_payload, db_conn, socket)
+      assert {:ok, [%Message{id: ^id, expires_at: nil}]} = Repo.all(db_conn, messages_for(topic), Message)
+    end
+
     test "broadcast without ack does not wait for the message to be persisted", %{
       topic: topic,
       tenant: tenant,

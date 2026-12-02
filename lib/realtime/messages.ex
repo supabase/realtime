@@ -68,8 +68,9 @@ defmodule Realtime.Messages do
 
   @typedoc """
   What the sender asked for, once parsed. `nil` means they did not ask to save the message.
+  `ttl: nil` means they gave no ttl, so the message is kept for the retention.
   """
-  @type persist :: %{ttl: pos_integer()} | nil
+  @type persist :: %{ttl: pos_integer() | nil} | nil
 
   @doc """
   Parses what the sender asked for into the options we honor, or refuses it.
@@ -79,6 +80,10 @@ defmodule Realtime.Messages do
 
   The options live inside the map rather than beside it, so adding one is a new key here and no
   signature downstream changes shape. `true` and `%{}` both ask for the defaults.
+
+  The default is `ttl: nil`, not the maximum. The message is then stored with no `expires_at`, and
+  replay keeps it for the retention, so a later change to retention also applies to messages already
+  stored.
 
   Seconds arrive as an integer over WebSocket and as a string on the HTTP query string, so both are
   accepted. A ttl longer than the maximum is refused rather than clamped, so a sender asking for more
@@ -95,17 +100,20 @@ defmodule Realtime.Messages do
     end
   end
 
-  def parse_persist(%{"ttl" => nil}), do: {:ok, %{ttl: @max_ttl_seconds}}
+  def parse_persist(%{"ttl" => nil}), do: {:ok, %{ttl: nil}}
   def parse_persist(%{"ttl" => _invalid}), do: {:error, :invalid_ttl}
-  def parse_persist(persist) when is_map(persist), do: {:ok, %{ttl: @max_ttl_seconds}}
-  def parse_persist(persist) when persist in [true, "true"], do: {:ok, %{ttl: @max_ttl_seconds}}
+  def parse_persist(persist) when is_map(persist), do: {:ok, %{ttl: nil}}
+  def parse_persist(persist) when persist in [true, "true"], do: {:ok, %{ttl: nil}}
   def parse_persist(persist) when persist in [nil, false, "false"], do: {:ok, nil}
   def parse_persist(_persist), do: {:error, :invalid_ttl}
 
   @doc """
   The deadline a `ttl` in seconds lands on. Stored instead of the ttl, so replay compares two timestamps.
+
+  No ttl means no deadline: the message is kept for the retention.
   """
-  @spec expires_at(pos_integer()) :: NaiveDateTime.t()
+  @spec expires_at(pos_integer() | nil) :: NaiveDateTime.t() | nil
+  def expires_at(nil), do: nil
   def expires_at(seconds), do: NaiveDateTime.utc_now() |> NaiveDateTime.add(seconds, :second)
 
   @type payload :: {:json, term()} | {:binary, binary()}
@@ -430,6 +438,9 @@ defmodule Realtime.Messages do
 
   `limit` is clamped between 1 and `BROADCAST_REPLAY_MAX_MESSAGES` (200 by default)
 
+  `since` is never earlier than 72 hours ago, so a message with no `expires_at` replays for the
+  retention and no longer
+
   Automatically uses RPC if the database connection is not in the same node
 
   Only allowed for private channels
@@ -481,6 +492,11 @@ defmodule Realtime.Messages do
   @doc false
   @spec replay_query(String.t(), NaiveDateTime.t(), NaiveDateTime.t(), pos_integer()) :: Ecto.Query.t()
   def replay_query(topic, since, now, limit) do
+    # Rows with no expires_at would otherwise replay until the janitor drops their partition, up to
+    # about 100 hours. The bound is computed here rather than in SQL, so the query keeps a plain
+    # `inserted_at` range and still uses messages_replay_index.
+    since = Enum.max([since, NaiveDateTime.add(now, -@max_ttl_seconds, :second)], NaiveDateTime)
+
     # We want to avoid searching partitions in the future as they should be empty
     # so we limit to 1 minute in the future to account for any potential drift
     now_plus_1m = NaiveDateTime.add(now, 1, :minute)
