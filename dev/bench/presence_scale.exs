@@ -10,6 +10,20 @@
 # The results go to _build/presence_scale/latest.json, or to the file of `--out`. The report goes
 # next to the results, with the extension .html.
 #
+# Comparing with a baseline
+#
+# Run the baseline on the code to compare against, with a label. Then run the change with
+# `--compare`. The report shows the runs of the baseline as dashed lines next to the runs of the
+# change. Use the same settings for both runs.
+#
+#     dev/scripts/presence-scale.sh --label main --out _build/presence_scale/main.json
+#     # change the code
+#     dev/scripts/presence-scale.sh --backends rollcall --compare _build/presence_scale/main.json
+#
+# `--report` renders the report of a results file again and runs nothing. It takes `--compare`.
+#
+#     dev/scripts/presence-scale.sh --report _build/presence_scale/latest.json --compare _build/presence_scale/main.json
+#
 # The workload
 #
 # A channel is a process that is bound to one topic. It does what a Realtime channel does. It
@@ -26,13 +40,17 @@
 #
 # A run grows one part of the workload and holds the rest. It goes on until a step fails. A run
 # also ends after `--steps` steps, and it leaves out a step that needs more than `--max-entries`
-# entries, so that it does not exhaust the machine.
+# entries, so that it does not exhaust the machine. The results list the steps that a run left out,
+# and the report shows them in the table of the limits.
 #
-#   more-tenants     the tenants double at each step, with the same entries, up to one entry for
-#                    each tenant. More tenants give more trackers, and each tracker is smaller.
+#   more-tenants     each step has twice the copies of the tenants of the first step. The tenant
+#                    sizes stay the same, and so does the largest tenant. More tenants give more
+#                    trackers. The entries and the changes grow with the tenants.
 #   larger-tenants   the entries double at each step, in the same tenants. The changes grow with the
 #                    entries.
-#   larger-topics    each step groups the same entries into larger topics. The run makes a plan for
+#   larger-topics    each step groups the same entries into larger topics. A topic is never larger
+#                    than its tenant, so the run has 4 times the entries of the first step, in the
+#                    same tenants. The changes stay at `--changes-per-s`. The run makes a plan for
 #                    each value of `--topic-exponents`. The figure of a step is the number of
 #                    subscribers that get a change, on average, and the steps run from the lowest
 #                    figure to the highest.
@@ -40,6 +58,10 @@
 #                    the same tenants, when the step needs more of them: the server limits the
 #                    presence messages of one client, so a rate needs enough entries to make it. The
 #                    changes then land on the same trackers.
+#   more-changes-large-topics
+#                    the changes each second double at each step, with the entries of the first
+#                    step in topics of topic exponent -4.0. Almost each tenant is one topic. The run
+#                    ends at the last rate that these entries can make.
 #
 # A step whose workload differs from the previous step starts a fresh cluster and joins all its
 # channels. Steps that follow each other with the same workload share one cluster.
@@ -66,6 +88,19 @@
 #                    and it stamps at least 1% of the calls. Only a topic with entries on more than
 #                    one node gives this figure. The server does not time a diff that takes more
 #                    than 30 s. Such a diff counts as a diff of 30 s.
+#   publish          the calls to the publish function of the Rollcall transport: their number, mean
+#                    time and longest time, from the server event `[:rollcall, :tracker, :publish]`.
+#   mailboxes        the longest mailbox of a Rollcall tracker and of a Rollcall publisher. Each node
+#                    samples them once a second during the record.
+#   memory           the largest memory of each node during the record, from `:erlang.memory(:total)`
+#                    once a second. The step has the sum over the nodes and the largest node. The
+#                    clients run on the nodes, so the sum is the memory of the whole test. The results
+#                    also have the physical memory of the machine.
+#   machine          the load average at the start of the step, and the CPU that the processes
+#                    outside the test used at the end of the record, in cores. A step is busy when
+#                    the processes outside the test used more than three cores. An idle desktop
+#                    uses one or two. The load average also counts the test itself, so it does not
+#                    show the other work alone.
 #
 # A step fails when one of these is true:
 #
@@ -81,12 +116,20 @@
 #                       not apply the load that it reports.
 #   channels could not join   a channel did not join, or the nodes did not hold the same entries
 #                       after the joins. The step has no figures.
+#   nodes disconnected  a node lost its connection to the other nodes during the step. Under load a
+#                       node can fail to answer the distribution ticks in time. The step has no
+#                       figures.
+#   crashed             the step raised an error that has no other label. The log has the error.
+#
+# The report explains each failure in a table under the limits.
 #
 # The limits of the two SLOs are the limits of the presence SLOs of the service.
 #
 # Settings
 #
-#   --nodes             nodes in the cluster, default 6
+#   --nodes             nodes in the cluster, default 4. Each node gets an equal share of the cores
+#                       of the machine as schedulers. A node needs at least 2, so that a backend can
+#                       run processes in parallel. Keep some cores free for the database.
 #   --tenants           tenants in the first step, default 2000
 #   --entries           entries in the first step, default 80000
 #   --changes-per-s     changes each second in the first step, across the cluster, default 800
@@ -95,9 +138,10 @@
 #   --topic-exponents   the values for the larger-topics run, default
 #                       2.5,2.0,1.5,1.0,0.5,0.0,-0.5,-1.0,-2.0,-4.0
 #   --seed              seed of the plan, default 1
-#   --runs              a comma-separated list of the runs, default all four
+#   --runs              a comma-separated list of the runs, default all five
 #   --steps             the most steps of a run, default 12
-#   --max-entries       the most entries of a step, default 1000000
+#   --max-entries       the most entries of a step, default 1300000. A step uses about 16 KB for
+#                       each entry, so the default fits a machine with 32 GB of memory.
 #   --backends          rollcall, phoenix, or both separated by a comma. Default: both.
 #   --stage-s           seconds of the recorded part of a step, default 60
 #   --warmup-s          seconds of the warm-up of a step, default 5
@@ -105,12 +149,20 @@
 #   --sync-s            seconds to wait for the nodes to hold the same entries, default 15
 #   --notify-samples-per-s  notify latency samples each second, default 5000
 #   --out               path of the results file
+#   --label             the name of this run in a report. The default is the ticket id in the name
+#                       of the branch, such as REAL-1332, or the name of the branch.
+#   --compare           path of the results file of a baseline
+#   --report            path of a results file. The script renders its report and runs nothing.
+#
+# The results record the commit, the branch and whether tracked files had changes.
 #
 # Set PRESENCE_POOL_SIZE for the number of Phoenix shards on each node.
 #
 # Set TENANT_CACHE_EXPIRATION_IN_MS for the life of an entry in the tenant cache. The default of the
-# script is 5 minutes. All the tenants go into the cache during the join, so they all expire at the
-# same time. With the 30 second default of the app, each step has two such refreshes.
+# script is 1 hour. All the tenants go into the cache when the script creates them, so they all
+# expire at the same time. A refresh of thousands of tenants at once overloads the database pool,
+# and the lookups that fail stop the processes that made them. The creation and the join of a large
+# step take more than 5 minutes, so the expiry must be longer than one step.
 #
 # The script creates tenants named presencescale-N in the dev database and deletes them afterwards.
 # It also adds the two presence feature flags, switched off, if the database lacks them.
@@ -127,8 +179,12 @@ defmodule PresenceScale do
   @gen_rpc_base 5490
   @rpc_timeout 600_000
   @phoenix_shards 150
-  @tenant_cache_ms 300_000
-  @runs [:more_tenants, :larger_tenants, :larger_topics, :more_changes]
+  @tenant_cache_ms 3_600_000
+  @runs [:more_tenants, :larger_tenants, :larger_topics, :more_changes, :more_changes_large_topics]
+  # The larger-topics run has this many times the entries of the first step.
+  @topic_entries_factor 4
+  # The topic exponent of the more-changes-large-topics run. Almost each tenant is one topic.
+  @large_topic_exponent -4.0
   @backends [:rollcall, :phoenix]
   @shape_keys [:nodes, :tenants, :entries, :tenant_exponent, :topic_exponent, :seed]
   # A node keeps the record of at most 31 steps on one cluster. See `@max_stages` in node.exs.
@@ -167,11 +223,14 @@ defmodule PresenceScale do
     drain_s: :integer,
     sync_s: :integer,
     notify_samples_per_s: :integer,
-    out: :string
+    out: :string,
+    label: :string,
+    compare: :string,
+    report: :string
   ]
 
   @base_settings %{
-    nodes: 6,
+    nodes: 4,
     tenants: 2000,
     entries: 80_000,
     changes_per_s: 800.0,
@@ -181,20 +240,37 @@ defmodule PresenceScale do
     seed: 1,
     runs: @runs,
     steps: 12,
-    max_entries: 1_000_000,
+    max_entries: 1_300_000,
     backends: @backends,
     stage_s: 60,
     warmup_s: 5,
     drain_s: 30,
     sync_s: 15,
     notify_samples_per_s: 5000,
-    out: nil
+    out: nil,
+    label: nil,
+    compare: nil,
+    report: nil
   }
 
   ## Entry point
 
   def main(argv) do
     settings = parse_settings(argv)
+    baseline = settings.compare && read_results(settings.compare)
+
+    if settings.report do
+      html = settings.report |> read_results() |> Report.render(baseline)
+      path = Path.rootname(settings.report) <> ".html"
+      File.write!(path, html)
+      step("Report written to #{path}")
+    else
+      run_all(settings, baseline)
+    end
+  end
+
+  defp run_all(settings, baseline) do
+    code = code()
 
     # The app config reads PRESENCE_POOL_SIZE, and its default is 10. The peers copy this config.
     unless System.get_env("PRESENCE_POOL_SIZE"),
@@ -206,6 +282,8 @@ defmodule PresenceScale do
 
     result = %{
       started_at: DateTime.utc_now() |> DateTime.to_iso8601(),
+      label: settings.label || label(code),
+      code: code,
       machine: machine(),
       settings: settings,
       slos: %{track: @track_slo, notify: @notify_slo},
@@ -222,24 +300,45 @@ defmodule PresenceScale do
       for run <- settings.runs, steps = steps(run, settings), backend <- settings.backends, reduce: result do
         result ->
           result = %{result | runs: result.runs ++ [run(run, backend, steps, settings)]}
-          write(result, settings)
+          write(result, settings, baseline)
           result
       end
 
-    {json, html} = write(result, settings)
+    {json, html} = write(result, settings, baseline)
     step("Results written to #{json}")
     step("Report written to #{html}")
   end
 
-  defp write(result, settings) do
+  defp write(result, settings, baseline) do
     json = settings.out || Path.join([File.cwd!(), "_build", "presence_scale", "latest.json"])
     html = Path.rootname(json) <> ".html"
     result = result |> Jason.encode!() |> Jason.decode!()
 
     File.mkdir_p!(Path.dirname(json))
     File.write!(json, Jason.encode!(result, pretty: true))
-    File.write!(html, Report.render(result))
+    File.write!(html, Report.render(result, baseline))
     {json, html}
+  end
+
+  defp read_results(path), do: path |> File.read!() |> Jason.decode!()
+
+  # The code that runs. `dirty` is true when tracked files have changes that are not committed.
+  defp code do
+    %{
+      commit: cmd("git", ["rev-parse", "HEAD"]),
+      branch: cmd("git", ["rev-parse", "--abbrev-ref", "HEAD"]),
+      dirty: cmd("git", ["status", "--porcelain", "--untracked-files=no"]) not in [nil, ""]
+    }
+  end
+
+  # The ticket id in the name of the branch, or the name of the branch.
+  defp label(%{branch: nil}), do: "this run"
+
+  defp label(%{branch: branch}) do
+    case Regex.run(~r/real-\d+/i, branch) do
+      [id] -> String.upcase(id)
+      nil -> branch
+    end
   end
 
   ## Settings
@@ -298,11 +397,13 @@ defmodule PresenceScale do
 
   # The steps of a run. A step has the value that the run grows, the settings of its plan, and its
   # changes each second.
-  # The same entries in more tenants. The last step has one entry for each tenant.
+  # Copies of the tenants of the first step. The tenant sizes, and so the largest tenant, stay the
+  # same. The entries grow with the tenants.
   defp steps(:more_tenants, s) do
-    doubled = s |> factors() |> Enum.map(&(s.tenants * &1)) |> Enum.take_while(&(&1 < s.entries))
-
-    for tenants <- Enum.take(doubled ++ [s.entries], s.steps), do: step(s, %{tenants: tenants}, tenants, "tenants")
+    for factor <- factors(s) do
+      changed = %{tenants: s.tenants * factor, entries: s.entries * factor, copies: factor}
+      step(s, changed, s.tenants * factor, "tenants")
+    end
   end
 
   defp steps(:larger_tenants, s) do
@@ -312,14 +413,24 @@ defmodule PresenceScale do
   # The exponent sets how the plan groups the entries, and it is hard to read. The figure of the
   # step is what the grouping does to the load: the subscribers that get a change, on average. The
   # figure comes from the plan, so the step keeps its plan and each backend uses it.
+  #
+  # A topic is never larger than its tenant, so the run has `@topic_entries_factor` times the entries
+  # of the first step, in the same tenants. The changes stay at `--changes-per-s`.
   defp steps(:larger_topics, s) do
+    entries = s.entries * @topic_entries_factor
+
     steps =
       for exponent <- s.topic_exponents do
-        plan = Plan.build(s |> Map.take(@shape_keys) |> Map.put(:topic_exponent, exponent))
+        changed = %{entries: entries, topic_exponent: exponent}
+        plan = Plan.build(s |> Map.take(@shape_keys) |> Map.merge(changed))
         subscribers = Float.round(plan.facts.subscribers_for_each_change, 1)
 
-        s
-        |> step(%{topic_exponent: exponent}, subscribers, "subscribers for each change")
+        %{
+          step(s, changed, subscribers, "")
+          | changes_per_s: s.changes_per_s,
+            label:
+              "#{number_text(subscribers)} subscribers for each change, #{number_text(s.changes_per_s)} changes each second"
+        }
         |> Map.put(:plan, plan)
       end
 
@@ -335,6 +446,19 @@ defmodule PresenceScale do
         step(s, %{entries: entries}, changes, "")
         | changes_per_s: changes,
           label: "#{number_text(changes)} changes each second, #{entries} entries"
+      }
+    end
+  end
+
+  # The entries of the first step, in topics that are almost as large as their tenants. A rate that
+  # needs more entries than the first step is not a step of this run, because more entries give
+  # larger topics.
+  defp steps(:more_changes_large_topics, s) do
+    for factor <- factors(s), changes = s.changes_per_s * factor, entries_for(changes) <= s.entries do
+      %{
+        step(s, %{topic_exponent: @large_topic_exponent}, changes, "")
+        | changes_per_s: changes,
+          label: "#{number_text(changes)} changes each second, topic exponent #{@large_topic_exponent}"
       }
     end
   end
@@ -368,9 +492,10 @@ defmodule PresenceScale do
   defp run(run, backend, steps, settings) do
     step("Run #{dashed(run)} on #{backend}")
 
+    {steps, left_out} = Enum.split_with(steps, &(&1.shape.entries <= settings.max_entries))
+
     steps =
       steps
-      |> Enum.filter(&(&1.shape.entries <= settings.max_entries))
       |> Enum.chunk_by(& &1.shape)
       |> Enum.reduce_while([], fn chunk, done ->
         results = safe_chunk(chunk, backend, settings)
@@ -378,7 +503,7 @@ defmodule PresenceScale do
         if Enum.any?(results, &(&1.failed != [])), do: {:halt, done}, else: {:cont, done}
       end)
 
-    %{run: run, backend: backend, steps: steps}
+    %{run: run, backend: backend, steps: steps, left_out: Enum.map(left_out, & &1.x)}
   end
 
   # A chunk that raises or exits before its first step is a result too. Its first step shows as a
@@ -409,9 +534,15 @@ defmodule PresenceScale do
       changes_per_s: step.changes_per_s,
       topic_exponent: step.shape.topic_exponent,
       facts: facts,
-      failed: ["crashed"],
+      failed: [crash_label(message)],
       error: message
     }
+  end
+
+  # A call to a node that lost its connection fails with `:noconnection`. Under load a node can miss
+  # the distribution ticks of the other nodes, and they then drop the connection.
+  defp crash_label(message) do
+    if String.contains?(message, "noconnection"), do: "nodes disconnected", else: "crashed"
   end
 
   defp run_chunk(chunk, backend, settings) do
@@ -540,6 +671,7 @@ defmodule PresenceScale do
   defp run_step(%{settings: settings, nodes: nodes, layout: layout} = ctx, step, number) do
     rate = step.changes_per_s
     step("Step #{number}: #{step.label}")
+    load = load_one()
 
     # A stamped call gives one sample for each subscriber on another node, and each sample is a
     # telemetry call in the backend. The sample rate keeps the samples near `--notify-samples-per-s`,
@@ -556,6 +688,7 @@ defmodule PresenceScale do
     Process.sleep(settings.warmup_s * 1000)
     parallel(nodes, &rpc(&1, PresenceScale.Node, :begin_stage, [number]))
     Process.sleep(settings.stage_s * 1000)
+    machine = %{load_average: load, other_cpu: other_cpu()}
     parallel(nodes, &rpc(&1, PresenceScale.Node, :stop_load, []))
 
     pending = pending(nodes, number)
@@ -565,7 +698,7 @@ defmodule PresenceScale do
     parallel(nodes, &rpc(&1, PresenceScale.Node, :end_stage, []))
     data = parallel(nodes, &rpc(&1, PresenceScale.Node, :collect, [number]))
 
-    result = summarize(ctx, step, data, pending, drained?, sync)
+    result = summarize(ctx, step, data, pending, drained?, sync) |> Map.put(:machine, machine)
     print(result)
     result
   end
@@ -660,7 +793,39 @@ defmodule PresenceScale do
       notify: notify,
       sync: sync,
       load: Map.merge(ops, %{pending_at_stop: pending, drained: drained?, reached: reached?}),
+      rollcall: rollcall(data),
+      memory: memory(data),
       failed: failed
+    }
+  end
+
+  # The largest memory of each node during the record, added up, and the largest of one node.
+  defp memory(data) do
+    bytes = Enum.map(data, & &1.memory_bytes)
+
+    %{
+      nodes_bytes: Enum.sum(bytes),
+      largest_node_bytes: Enum.max(bytes),
+      sink_messages: data |> Enum.map(& &1.sink_messages) |> Enum.max()
+    }
+  end
+
+  # The publish figures and the longest mailboxes, over the nodes.
+  defp rollcall(data) do
+    figures = Enum.map(data, & &1.rollcall)
+    count = figures |> Enum.map(& &1.publish_count) |> Enum.sum()
+    total_us = figures |> Enum.map(& &1.publish_total_us) |> Enum.sum()
+
+    longest = fn key ->
+      figures |> Enum.map(&Map.fetch!(&1, key)) |> Enum.reject(&is_nil/1) |> Enum.max(fn -> nil end)
+    end
+
+    %{
+      publish_count: count,
+      publish_mean_us: if(count == 0, do: nil, else: div(total_us, count)),
+      publish_max_us: if(count == 0, do: nil, else: longest.(:publish_max_us)),
+      tracker_queue: longest.(:tracker_queue),
+      publisher_queue: longest.(:publisher_queue)
     }
   end
 
@@ -849,8 +1014,9 @@ defmodule PresenceScale do
     until(deadline, ready?, "Muster is not ready on #{inspect(nodes)} after 60 s")
   end
 
+  # A node of a cluster that stopped under load can take a minute or more to exit and free its port.
   defp await_port(port) do
-    deadline = System.monotonic_time(:second) + 15
+    deadline = System.monotonic_time(:second) + 120
 
     until(
       deadline,
@@ -951,6 +1117,7 @@ defmodule PresenceScale do
       elixir: System.version(),
       schedulers: :erlang.system_info(:schedulers_online),
       cpu: cmd("sysctl", ["-n", "machdep.cpu.brand_string"]),
+      memory_bytes: memory_bytes(),
       load_average_at_start: load_average()
     }
   end
@@ -959,6 +1126,45 @@ defmodule PresenceScale do
     case cmd("uptime", []) do
       nil -> nil
       text -> text |> String.split("load average", parts: 2) |> List.last() |> String.trim_leading("s: ")
+    end
+  end
+
+  # The load average of the last minute.
+  defp load_one do
+    with text when is_binary(text) <- cmd("sysctl", ["-n", "vm.loadavg"]),
+         [one | _] <- text |> String.trim("{ ") |> String.split(),
+         {value, _} <- Float.parse(one) do
+      value
+    else
+      _ -> nil
+    end
+  end
+
+  # The CPU of the processes outside the test, in cores. `ps` gives the share of one core that each
+  # process used over the last minute or so. The nodes of the test and the coordinator have the
+  # names `pscale<N>@127.0.0.1` and `scale@127.0.0.1`.
+  defp other_cpu do
+    case cmd("ps", ["-A", "-o", "%cpu=,command="]) do
+      nil ->
+        nil
+
+      text ->
+        text
+        |> String.split("\n", trim: true)
+        |> Enum.reject(&(&1 =~ ~r/\bp?scale\d*@127\.0\.0\.1/ or &1 =~ ~r/\sps -A -o/))
+        |> Enum.map(fn line -> line |> String.split(" ", trim: true) |> hd() |> Float.parse() end)
+        |> Enum.map(fn {value, _} -> value end)
+        |> Enum.sum()
+        |> Kernel./(100)
+        |> Float.round(2)
+    end
+  end
+
+  # The physical memory of the machine.
+  defp memory_bytes do
+    case cmd("sysctl", ["-n", "hw.memsize"]) do
+      nil -> nil
+      text -> String.to_integer(text)
     end
   end
 
