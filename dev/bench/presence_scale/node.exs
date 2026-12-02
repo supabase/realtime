@@ -440,6 +440,24 @@ defmodule PresenceScale.Node do
     end
   end
 
+  # The longest mailbox of a Rollcall tracker or publisher on this node now. 0 in the Phoenix mode.
+  def queues do
+    pids =
+      for tracker <- trackers(),
+          {:links, links} <- [Process.info(tracker, :links)],
+          pid <- [tracker | links],
+          is_pid(pid),
+          pid == tracker or match?({:rollcall_publisher, _}, :proc_lib.get_label(pid)),
+          do: pid
+
+    Enum.reduce(pids, 0, fn pid, longest ->
+      case Process.info(pid, :message_queue_len) do
+        {:message_queue_len, length} -> max(length, longest)
+        nil -> longest
+      end
+    end)
+  end
+
   defp trackers do
     Registry.select(@rollcall, [{{:_, :"$1", :_}, [], [:"$1"]}])
   rescue
