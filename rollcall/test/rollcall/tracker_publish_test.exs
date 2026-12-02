@@ -7,71 +7,14 @@ defmodule Rollcall.TrackerPublishTest do
 
   alias Rollcall.Tracker
   alias Rollcall.Transport.PublishProbe
+  alias Rollcall.Transport.ScriptedPublish
 
   @node_a :a@host
   @probe :probe@host
 
-  # A transport that waits in `publish/3` and then sends `{:published, partition, diff}` to the
-  # `:to` pid. Diffs wait for the transport while the tracker commits more changes.
-  defmodule SlowPublish do
-    @moduledoc false
-    @behaviour Rollcall.Transport
-
-    alias Rollcall.Transport.PassThrough
-
-    @impl true
-    def init(_scope, opts), do: {:ok, %{to: Keyword.fetch!(opts, :to), delay_ms: Keyword.fetch!(opts, :delay_ms)}}
-
-    @impl true
-    def heartbeat(_state, _message), do: :ok
-
-    @impl true
-    def send_to(_state, _node, _message), do: :ok
-
-    @impl true
-    def publish(%{to: to, delay_ms: delay_ms}, partition, diff) do
-      Process.sleep(delay_ms)
-      send(to, {:published, partition, diff})
-      :ok
-    end
-
-    @impl true
-    defdelegate unwrap(state, raw), to: PassThrough
-  end
-
-  # A transport whose `publish/3` returns `:error`.
-  defmodule FailingPublish do
-    @moduledoc false
-    @behaviour Rollcall.Transport
-
-    alias Rollcall.Transport.PassThrough
-
-    @impl true
-    def init(_scope, _opts), do: {:ok, nil}
-
-    @impl true
-    def heartbeat(_state, _message), do: :ok
-
-    @impl true
-    def send_to(_state, _node, _message), do: :ok
-
-    @impl true
-    def publish(_state, _partition, _diff), do: :error
-
-    @impl true
-    defdelegate unwrap(state, raw), to: PassThrough
-  end
-
-  setup %{scope: scope} do
-    network = start_network()
-    tracker = start_node(scope, network, @node_a, silence_threshold: 2)
-    :ok = subscribe(network, scope, @node_a, "p1")
-    :ok = subscribe(network, scope, @node_a, "p2")
-
-    {:ok, network: network, tracker: tracker}
-  end
-
   describe "a local change" do
+    setup :start_subscribed_node
+
     test "a track publishes a diff with the join", %{tracker: tracker} do
       ref = track(tracker, start_client(), "p1", "key", %{n: 1})
 
@@ -110,6 +53,8 @@ defmodule Rollcall.TrackerPublishTest do
   end
 
   describe "a change from a peer" do
+    setup :start_subscribed_node
+
     setup %{scope: scope, network: network} do
       {:ok, probe: join_probe(network, scope, @probe)}
     end
@@ -163,6 +108,8 @@ defmodule Rollcall.TrackerPublishTest do
   end
 
   describe "a change that does nothing" do
+    setup :start_subscribed_node
+
     test "publishes no diff", %{tracker: tracker, scope: scope, network: network} do
       probe = join_probe(network, scope, @probe)
       send_from_probe(probe, snapshot(self(), stamp(1, 1), [wire_entry("p1", "a", "k1", %{})]))
@@ -175,30 +122,23 @@ defmodule Rollcall.TrackerPublishTest do
       refute_receive {:rollcall_diff, _, _, _}, 100
     end
 
-    test "sends nothing to the publisher", %{tracker: tracker, scope: scope, network: network} do
-      probe = join_probe(network, scope, @probe)
+    # The tracker commits no change for a change from a peer that does nothing either. Each source
+    # goes through the same check, so one source covers them.
+    test "sends nothing to the publisher", %{tracker: tracker, scope: scope} do
       publisher = publisher(scope)
+      # The test process gets a trace message for each message that reaches the publisher.
       :erlang.trace(publisher, true, [:receive])
 
-      # A peer with no entry, then its purge. A node that only has subscribers sends such heartbeats.
-      send_from_probe(probe, snapshot(self(), stamp(1, 1), []))
       untrack(tracker, start_client(), "p1", "missing")
-      assert peer(tracker, @probe) != nil
-      tick(tracker, 2)
-      assert peer(tracker, @probe) == nil
 
       refute_receive {:trace, ^publisher, :receive, _message}, 100
     end
   end
 
-  describe "the order" do
-    test "the view holds the change when the tracker publishes the diff", %{scope: scope, rollcall: rollcall} do
-      tracker =
-        start_supervised!(
-          {Tracker,
-           {scope,
-            name: rollcall, heartbeat_period_in_ms: :manual, transport: {PublishProbe, to: self(), rollcall: rollcall}}}
-        )
+  # The tests in this describe start a tracker with a transport of the test, and no network.
+  describe "a tracker with a transport of the test" do
+    test "the view holds the change when the publisher publishes the diff", %{scope: scope, rollcall: rollcall} do
+      tracker = start_tracker(scope, rollcall, {PublishProbe, to: self(), rollcall: rollcall})
 
       {:ok, ref} = Rollcall.track(rollcall, self(), scope, "p1", "key", %{})
       assert_receive {:published, "p1", {[{^ref, "key", %{}}], []}, [{^ref, "key", %{}}]}
@@ -211,59 +151,57 @@ defmodule Rollcall.TrackerPublishTest do
       assert_receive {:published, "p1", {[{"a", "k", %{}}], []}, [{"a", "k", %{}}]}
     end
 
-    test "the transport gets the diffs in the order of the changes while earlier diffs wait", %{
+    # The changes come from each source: calls, a message from a peer and the exit of a client.
+    # Each publish waits 20 ms, so the two tracks keep the publisher busy for 40 ms. A diff that does
+    # not go through the publisher gets to the transport after 20 ms, before the second track.
+    test "the transport gets the diffs in the order of the changes", %{scope: scope, rollcall: rollcall} do
+      tracker = start_tracker(scope, rollcall, {ScriptedPublish, to: self(), delay_ms: 20})
+      peer = remote_pid(@probe, 1)
+      client = start_client()
+
+      ref_1 = track(tracker, client, "p1", "key_1")
+      ref_2 = track(tracker, start_client(), "p1", "key_2")
+      send(tracker, {:deliver, scope, snapshot(peer, stamp(1, 1), [wire_entry("p1", "peer_ref", "peer_key", %{})])})
+      Process.exit(client, :kill)
+
+      assert receive_published("p1") == {[{ref_1, "key_1", %{}}], []}
+      assert receive_published("p1") == {[{ref_2, "key_2", %{}}], []}
+      assert receive_published("p1") == {[{"peer_ref", "peer_key", %{}}], []}
+      assert receive_published("p1") == {[], [{ref_1, "key_1", %{}}]}
+    end
+
+    @tag :capture_log
+    test "a publish that does not return :ok stops the publisher, and the link stops the tracker", %{
       scope: scope,
       rollcall: rollcall
     } do
-      tracker =
-        start_supervised!(
-          {Tracker,
-           {scope, name: rollcall, heartbeat_period_in_ms: :manual, transport: {SlowPublish, to: self(), delay_ms: 20}}}
-        )
-
-      origin = remote_pid(@node_a, 1)
+      tracker = start_tracker(scope, rollcall, {ScriptedPublish, result: :error})
+      publisher = publisher(scope)
+      publisher_monitor = Process.monitor(publisher)
+      tracker_monitor = Process.monitor(tracker)
       client = start_client()
-      other = start_client()
 
-      r1 = track(tracker, client, "p1", "key", %{n: 1})
-      send(tracker, {:deliver, scope, snapshot(origin, stamp(1, 1), [wire_entry("p1", "a", "peer_key", %{})])})
-      r2 = track(tracker, client, "p1", "key", %{n: 2})
-      send(tracker, {:deliver, scope, diff(origin, stamp(1, 2), 1, [], ["a"])})
-      untrack(tracker, client, "p1", "key")
-      r3 = track(tracker, other, "p1", "other_key", %{})
-      # The exit is the last change. Its `:DOWN` message has no defined order against a later
-      # message from the test.
-      Process.exit(other, :kill)
+      # The tracker stops during the call, so the call runs in its own process.
+      spawn(fn -> track(tracker, client, "p1", "key") end)
 
-      assert [
-               {[{^r1, "key", %{n: 1}}], []},
-               {[{"a", "peer_key", %{}}], []},
-               {[{^r2, "key", %{n: 2}}], [{^r1, "key", %{n: 1}}]},
-               {[], [{"a", "peer_key", %{}}]},
-               {[], [{^r2, "key", %{n: 2}}]},
-               {[{^r3, "other_key", %{}}], []},
-               {[], [{^r3, "other_key", %{}}]}
-             ] = for(_ <- 1..7, do: receive_published("p1"))
+      assert_receive {:DOWN, ^publisher_monitor, :process, ^publisher, {{:badmatch, :error}, _stack}}
+      assert_receive {:DOWN, ^tracker_monitor, :process, ^tracker, {{:badmatch, :error}, _stack}}
     end
   end
 
-  describe "a publish that does not return :ok" do
-    @tag :capture_log
-    test "stops the tracker", %{scope: scope, rollcall: rollcall} do
-      tracker =
-        start_supervised!(
-          {Tracker, {scope, name: rollcall, heartbeat_period_in_ms: :manual, transport: {FailingPublish, []}}}
-        )
+  # Starts a tracker on the node `@node_a` of a new network, and subscribes the test process to the
+  # partitions "p1" and "p2" on that node. A peer is silent for 2 ticks before the tracker purges it.
+  defp start_subscribed_node(%{scope: scope}) do
+    network = start_network()
+    tracker = start_node(scope, network, @node_a, silence_threshold: 2)
+    :ok = subscribe(network, scope, @node_a, "p1")
+    :ok = subscribe(network, scope, @node_a, "p2")
 
-      monitor = Process.monitor(tracker)
-      client = start_client()
+    {:ok, network: network, tracker: tracker}
+  end
 
-      # The call can exit when the tracker stops, so it runs in its own process.
-      spawn(fn -> track(tracker, client, "p1", "key") end)
-
-      assert_receive {:DOWN, ^monitor, :process, ^tracker, reason}
-      refute reason == :normal
-    end
+  defp start_tracker(scope, rollcall, transport) do
+    start_supervised!({Tracker, {scope, name: rollcall, heartbeat_period_in_ms: :manual, transport: transport}})
   end
 
   # Each test has its own scope, so one process has the label.
