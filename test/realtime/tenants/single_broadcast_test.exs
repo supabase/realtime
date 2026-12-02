@@ -269,12 +269,19 @@ defmodule Realtime.Tenants.SingleBroadcastTest do
       assert {:error, %Ecto.Changeset{valid?: false}} = result
     end
 
-    test "returns changeset error when JSON payload is nil", %{tenant: tenant} do
+    test "JSON payload can be null", %{tenant: tenant} do
+      broadcast_events_key = Tenants.events_per_second_key(tenant)
       topic = random_string()
-      reject(&TenantBroadcaster.pubsub_broadcast/5)
 
-      result = broadcast(%Authorization{}, tenant, topic, "event", nil, :json)
-      assert {:error, %Ecto.Changeset{valid?: false}} = result
+      expect(GenCounter, :add, fn ^broadcast_events_key -> :ok end)
+
+      expect(TenantBroadcaster, :pubsub_broadcast, fn _, _, broadcast, _, _ ->
+        assert %UserBroadcast{user_payload: json, user_payload_encoding: :json} = broadcast
+        assert IO.iodata_to_binary(json) == "null"
+        :ok
+      end)
+
+      assert :ok = broadcast(%Authorization{}, tenant, topic, "event", nil, :json)
     end
 
     test "returns changeset error when binary payload is nil", %{tenant: tenant} do

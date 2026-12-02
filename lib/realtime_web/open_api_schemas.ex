@@ -60,8 +60,8 @@ defmodule RealtimeWeb.OpenApiSchemas do
     require OpenApiSpex
 
     OpenApiSpex.schema(%{
-      type: :object,
-      description: "JSON payload - any valid JSON object",
+      nullable: true,
+      description: "JSON payload - any JSON value: object, array, string, number, boolean or null",
       example: %{"text" => "hello world", "user" => "alice"}
     })
   end
