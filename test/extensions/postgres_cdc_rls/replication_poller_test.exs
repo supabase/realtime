@@ -93,7 +93,7 @@ defmodule Extensions.PostgresCdcRls.ReplicationPollerTest do
                        :telemetry,
                        [:realtime, :replication, :poller, :query, :stop],
                        %{duration: _},
-                       %{tenant: ^tenant_id}
+                       %{tenant: ^tenant_id, tenant_region: "us-east-1"}
                      },
                      2000
     end
@@ -168,7 +168,7 @@ defmodule Extensions.PostgresCdcRls.ReplicationPollerTest do
       send(pid, :poll)
 
       assert_receive {:telemetry, [:realtime, :replication, :poller, :stop], %{duration: _},
-                      %{tenant: ^tenant_id, reason: {:shutdown, :max_retries_reached}}},
+                      %{tenant: ^tenant_id, tenant_region: "us-east-1", reason: {:shutdown, :max_retries_reached}}},
                      1000
 
       assert_receive {:DOWN, ^ref, :process, ^pid, {:shutdown, :max_retries_reached}}, 1000
@@ -218,7 +218,7 @@ defmodule Extensions.PostgresCdcRls.ReplicationPollerTest do
       reject(&TenantBroadcaster.pubsub_direct_broadcast/6)
 
       # Broadcast to the whole cluster due to missing node information
-      expect(TenantBroadcaster, :pubsub_broadcast, fn ^tenant_id,
+      expect(TenantBroadcaster, :pubsub_broadcast, fn %{tenant: ^tenant_id, tenant_region: "us-east-1"},
                                                       "realtime:postgres:" <> ^tenant_id,
                                                       {"INSERT", change_json, _sub_ids},
                                                       MessageDispatcher,
@@ -265,7 +265,7 @@ defmodule Extensions.PostgresCdcRls.ReplicationPollerTest do
       reject(&TenantBroadcaster.pubsub_direct_broadcast/6)
 
       # Broadcast to the whole cluster due to missing node information
-      expect(TenantBroadcaster, :pubsub_broadcast, fn ^tenant_id,
+      expect(TenantBroadcaster, :pubsub_broadcast, fn %{tenant: ^tenant_id, tenant_region: "us-east-1"},
                                                       "realtime:postgres:" <> ^tenant_id,
                                                       {"INSERT", change_json, _sub_ids},
                                                       MessageDispatcher,
@@ -314,7 +314,7 @@ defmodule Extensions.PostgresCdcRls.ReplicationPollerTest do
       reject(&TenantBroadcaster.pubsub_direct_broadcast/6)
 
       # Broadcast to the whole cluster due to missing node information
-      expect(TenantBroadcaster, :pubsub_broadcast, fn ^tenant_id,
+      expect(TenantBroadcaster, :pubsub_broadcast, fn %{tenant: ^tenant_id, tenant_region: "us-east-1"},
                                                       "realtime:postgres:" <> ^tenant_id,
                                                       {"INSERT", change_json, _sub_ids},
                                                       MessageDispatcher,
@@ -370,7 +370,12 @@ defmodule Extensions.PostgresCdcRls.ReplicationPollerTest do
 
       # # Broadcast to the exact nodes only
       expect(TenantBroadcaster, :pubsub_direct_broadcast, 2, fn
-        _node, ^tenant_id, ^topic, {"INSERT", change_json, _sub_ids}, MessageDispatcher, :postgres_changes ->
+        _node,
+        %{tenant: ^tenant_id, tenant_region: "us-east-1"},
+        ^topic,
+        {"INSERT", change_json, _sub_ids},
+        MessageDispatcher,
+        :postgres_changes ->
           assert Jason.decode!(change_json) == Jason.decode!(@change_json)
           :ok
       end)

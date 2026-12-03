@@ -64,7 +64,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandler do
       } = socket
 
       # Broadcast first to prioritize throughput.
-      send_message(tenant_id, self_broadcast, tenant_topic, payload)
+      send_message(Realtime.Telemetry.tenant_metadata(socket.assigns), self_broadcast, tenant_topic, payload)
 
       result =
         maybe_persist(
@@ -102,15 +102,9 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandler do
     socket = increment_rate_counter(socket)
 
     with :ok <- check_payload_size(socket, payload) do
-      %{
-        assigns: %{
-          tenant_topic: tenant_topic,
-          self_broadcast: self_broadcast,
-          tenant: tenant_id
-        }
-      } = socket
+      %{assigns: %{tenant_topic: tenant_topic, self_broadcast: self_broadcast}} = socket
 
-      send_message(tenant_id, self_broadcast, tenant_topic, payload)
+      send_message(Realtime.Telemetry.tenant_metadata(socket.assigns), self_broadcast, tenant_topic, payload)
       reply_success(socket, :ok)
     else
       {:error, code, socket} -> maybe_reply_error(socket, code)
@@ -198,12 +192,12 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandler do
 
   defp reply_success(socket, _result), do: {{:noreply, socket}, :success}
 
-  defp send_message(tenant_id, self_broadcast, tenant_topic, payload) do
+  defp send_message(tenant_metadata, self_broadcast, tenant_topic, payload) do
     broadcast = build_broadcast(tenant_topic, payload)
 
     if self_broadcast do
       TenantBroadcaster.pubsub_broadcast(
-        tenant_id,
+        tenant_metadata,
         tenant_topic,
         broadcast,
         RealtimeChannel.MessageDispatcher,
@@ -211,7 +205,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandler do
       )
     else
       TenantBroadcaster.pubsub_broadcast_from(
-        tenant_id,
+        tenant_metadata,
         self(),
         tenant_topic,
         broadcast,

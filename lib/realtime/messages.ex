@@ -433,10 +433,13 @@ defmodule Realtime.Messages do
   Automatically uses RPC if the database connection is not in the same node
 
   Only allowed for private channels
+
+  `tenant_metadata` is the value of `Realtime.Telemetry.tenant_metadata/1`: the tenant id with the
+  region of its database, for the metadata of the replay event.
   """
-  @spec replay(pid, String.t(), String.t(), non_neg_integer, non_neg_integer) ::
+  @spec replay(pid, Telemetry.tenant_metadata(), String.t(), non_neg_integer, non_neg_integer) ::
           {:ok, Message.t(), [String.t()]} | {:error, term} | {:error, :rpc_error, term}
-  def replay(conn, tenant_id, topic, since, limit)
+  def replay(conn, tenant_metadata, topic, since, limit)
       when node(conn) == node() and is_integer(since) and is_integer(limit) do
     limit =
       limit
@@ -444,7 +447,7 @@ defmodule Realtime.Messages do
       |> max(1)
 
     with {:ok, since} <- DateTime.from_unix(since, :millisecond),
-         {:ok, messages} <- messages(conn, tenant_id, topic, since, limit) do
+         {:ok, messages} <- messages(conn, tenant_metadata, topic, since, limit) do
       {:ok, Enum.reverse(messages), MapSet.new(messages, & &1.id)}
     else
       {:error, :postgrex_exception} -> {:error, :failed_to_replay_messages}
@@ -453,24 +456,26 @@ defmodule Realtime.Messages do
     end
   end
 
-  def replay(conn, tenant_id, topic, since, limit) when is_integer(since) and is_integer(limit) do
-    Realtime.GenRpc.call(node(conn), __MODULE__, :replay, [conn, tenant_id, topic, since, limit],
+  def replay(conn, tenant_metadata, topic, since, limit) when is_integer(since) and is_integer(limit) do
+    Realtime.GenRpc.call(node(conn), __MODULE__, :replay, [conn, tenant_metadata, topic, since, limit],
       key: topic,
-      tenant_id: tenant_id
+      tenant_id: tenant_metadata.tenant
     )
   end
 
   def replay(_, _, _, _, _), do: {:error, :invalid_replay_params}
 
-  defp messages(conn, tenant_id, topic, since, limit) do
+  defp messages(conn, %{tenant: _, tenant_region: _} = tenant_metadata, topic, since, limit) do
     query = replay_query(topic, DateTime.to_naive(since), NaiveDateTime.utc_now(), limit)
 
     {latency, value} =
       :timer.tc(Realtime.Tenants.Repo, :all, [conn, query, Message, [timeout: @default_timeout]], :millisecond)
 
-    :telemetry.execute([:realtime, :broadcast, :replay], %{latency: latency, messages: replayed_count(value)}, %{
-      tenant: tenant_id
-    })
+    :telemetry.execute(
+      [:realtime, :broadcast, :replay],
+      %{latency: latency, messages: replayed_count(value)},
+      tenant_metadata
+    )
 
     value
   end

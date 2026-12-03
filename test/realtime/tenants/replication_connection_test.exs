@@ -1194,7 +1194,7 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
 
       assert_receive {[:realtime, :tenants, :broadcast_from_database],
                       %{latency_committed_at: latency_committed_at, latency_inserted_at: latency_inserted_at},
-                      %{tenant: ^external_id}}
+                      %{tenant: ^external_id, tenant_region: "us-east-1"}}
 
       assert latency_committed_at
       assert latency_inserted_at

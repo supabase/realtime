@@ -333,11 +333,11 @@ defmodule Realtime.DatabaseTest do
     test "with telemetry event defined, emits telemetry event with tenant_id", %{db_conn: db_conn} do
       event = [:realtime, :database, :transaction]
       tenant_id = random_string()
-      opts = [telemetry: event, tenant_id: tenant_id]
+      opts = [telemetry: event, tenant_id: tenant_id, tenant_region: "us-east-1"]
 
       Database.transaction(db_conn, fn conn -> Postgrex.query!(conn, "SELECT pg_sleep(0.1)", []) end, opts)
 
-      assert_receive {^event, %{latency: latency}, %{tenant: ^tenant_id}}
+      assert_receive {^event, %{latency: latency}, %{tenant: ^tenant_id, tenant_region: "us-east-1"}}
       assert latency > 100
     end
   end

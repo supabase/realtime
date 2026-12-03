@@ -1604,7 +1604,9 @@ defmodule RealtimeWeb.RealtimeChannelTest do
       Server.socket(socket.channel_pid)
 
       assert {:ok, %RateCounter{sum: 100, limit: %{value: 1_000, triggered: false}}} =
-               RateCounterHelper.tick!(Tenants.events_per_second_rate(tenant.external_id, 1_000))
+               RateCounterHelper.tick!(
+                 Tenants.events_per_second_rate(Realtime.Telemetry.tenant_metadata(tenant), 1_000)
+               )
 
       send(socket.channel_pid, :ensure_rate_counter)
       :sys.get_state(socket.channel_pid)
@@ -1712,7 +1714,10 @@ defmodule RealtimeWeb.RealtimeChannelTest do
                subscribe_and_join(socket, "realtime:test", %{})
 
       tenant_id = tenant.external_id
-      assert_receive {@channel_error_event, ^ref, %{count: 1}, %{code: "JoinsRateLimitReached", tenant: ^tenant_id}}
+
+      assert_receive {@channel_error_event, ^ref, %{count: 1},
+                      %{code: "JoinsRateLimitReached", tenant: ^tenant_id, tenant_region: "us-east-1"}}
+
       refute_received %Phoenix.Socket.Broadcast{event: "disconnect"}
     end
 

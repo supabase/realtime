@@ -59,7 +59,7 @@ scrape_configs:
 
 Metrics are classified by their scope to help you understand what they measure:
 
-- **Per-Tenant**: Metrics tagged with a `tenant` label measure activity scoped to individual tenants. Exposed on `/tenant-metrics`.
+- **Per-Tenant**: Metrics tagged with a `tenant` label measure activity scoped to individual tenants. Each of them also has a `tenant_region` label: the region of the tenant database. If the tenant has no region, the value is `unknown`. Exposed on `/tenant-metrics`.
 - **Global Aggregate**: Metrics prefixed with `realtime_channel_global_*` or `realtime_connections_global_*` aggregate tenant data without the `tenant` label, suitable for cluster-wide dashboards. Exposed on `/metrics`.
 - **Per-Node**: Metrics measure activity on the current Realtime node. Without explicit per-node indication, assume metrics apply to the local node.
 - **BEAM/Erlang VM**: Metrics prefixed with `beam_*` and `phoenix_*` expose Erlang runtime internals. Exposed on `/metrics`.

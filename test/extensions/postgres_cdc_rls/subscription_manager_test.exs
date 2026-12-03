@@ -570,6 +570,8 @@ defmodule Extensions.PostgresCdcRls.SubscriptionManagerTest do
   end
 
   describe "pop_not_alive_pids/4" do
+    @tenant_metadata %{tenant: "id", tenant_region: "us-east-1"}
+
     test "one subscription per channel" do
       subscribers_pids_table = :ets.new(:table, [:public, :bag])
       subscribers_nodes_table = :ets.new(:table, [:public, :set])
@@ -596,7 +598,12 @@ defmodule Extensions.PostgresCdcRls.SubscriptionManagerTest do
 
       not_alive =
         Enum.sort(
-          SubscriptionManager.pop_not_alive_pids([:pid1], subscribers_pids_table, subscribers_nodes_table, "id")
+          SubscriptionManager.pop_not_alive_pids(
+            [:pid1],
+            subscribers_pids_table,
+            subscribers_nodes_table,
+            @tenant_metadata
+          )
         )
 
       expected = Enum.sort([string_to_binary!(uuid1), string_to_binary!(uuid2)])
@@ -627,7 +634,12 @@ defmodule Extensions.PostgresCdcRls.SubscriptionManagerTest do
 
       :ets.insert(subscribers_nodes_table, nodes_test_data)
 
-      assert SubscriptionManager.pop_not_alive_pids([:pid1], subscribers_pids_table, subscribers_nodes_table, "id") == [
+      assert SubscriptionManager.pop_not_alive_pids(
+               [:pid1],
+               subscribers_pids_table,
+               subscribers_nodes_table,
+               @tenant_metadata
+             ) == [
                string_to_binary!(uuid1)
              ]
 
@@ -643,7 +655,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionManagerTest do
                [:nonexistent_pid],
                subscribers_pids_table,
                subscribers_nodes_table,
-               "tenant_id"
+               @tenant_metadata
              ) == []
     end
   end
