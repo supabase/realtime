@@ -425,9 +425,7 @@ defmodule Realtime.Tenants.ReplicationConnection do
          {:ok, private} <- get_or_error(to_broadcast, "private", :private_missing),
          {:ok, encoding, body} <- pick_payload(to_broadcast),
          %Tenant{} = tenant <- Cache.get_tenant_by_external_id(tenant_id),
-         :ok <- Tenants.validate_payload_size(tenant, body),
-         events_per_second_rate = Tenants.events_per_second_rate(tenant),
-         :ok <- check_rate_limit(events_per_second_rate) do
+         :ok <- Tenants.validate_payload_size(tenant, body) do
       tenant_topic = Tenants.tenant_topic(tenant, topic, not private)
 
       broadcast = %UserBroadcast{
@@ -438,6 +436,9 @@ defmodule Realtime.Tenants.ReplicationConnection do
         metadata: %{"id" => id}
       }
 
+      # RateCounter.get/1 starts the RateCounter if it is not running, so the telemetry is emitted.
+      events_per_second_rate = Tenants.events_per_second_rate(tenant)
+      RateCounter.get(events_per_second_rate)
       GenCounter.add(events_per_second_rate.id)
 
       TenantBroadcaster.pubsub_broadcast(
@@ -553,13 +554,6 @@ defmodule Realtime.Tenants.ReplicationConnection do
       {value, %{name: name, type: "bool"}} -> {name, value}
       {value, %{name: name}} -> {name, value}
     end)
-  end
-
-  defp check_rate_limit(events_per_second_rate) do
-    case RateCounter.get(events_per_second_rate) do
-      {:ok, %{limit: %{triggered: true}}} -> {:error, :too_many_requests}
-      _ -> :ok
-    end
   end
 
   defp check_should_broadcast(%{"skip_broadcast" => true}), do: {:error, :skip_broadcast}

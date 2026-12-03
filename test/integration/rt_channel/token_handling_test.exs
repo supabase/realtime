@@ -12,7 +12,7 @@ defmodule Realtime.Integration.RtChannel.TokenHandlingTest do
 
   @moduletag :capture_log
 
-  setup [:checkout_tenant_and_connect]
+  setup [:checkout_tenant]
 
   describe "token validation" do
     setup [:rls_context]
@@ -73,7 +73,8 @@ defmodule Realtime.Integration.RtChannel.TokenHandlingTest do
           assert_receive %Message{event: "phx_reply", payload: %{"status" => "ok"}}, 500
         end)
 
-      refute log =~ "MalformedJWT: The token provided is not a valid JWT"
+      # capture_log also collects logs from concurrent tests, so only match this test's tenant.
+      refute log =~ ~r/project=#{tenant.external_id}.*MalformedJWT: The token provided is not a valid JWT/
     end
 
     test "missing claims close connection", %{tenant: tenant, topic: topic, serializer: serializer} do
@@ -259,6 +260,75 @@ defmodule Realtime.Integration.RtChannel.TokenHandlingTest do
         end)
 
       assert log =~ "ChannelShutdown: Token has expired"
+    end
+
+    test "on access_token signed with another secret the socket sends an error message", %{
+      tenant: tenant,
+      topic: topic,
+      serializer: serializer
+    } do
+      {socket, access_token} = get_connection(tenant, serializer, role: "authenticated")
+
+      config = %{broadcast: %{self: true}, private: false}
+      realtime_topic = "realtime:#{topic}"
+
+      WebsocketClient.join(socket, realtime_topic, %{config: config, access_token: access_token})
+
+      assert_receive %Message{event: "phx_reply", payload: %{"status" => "ok"}}, 500
+
+      token =
+        generate_jwt_token(random_string(), %{role: "authenticated", exp: System.system_time(:second) + 100_000})
+
+      log =
+        capture_log(fn ->
+          WebsocketClient.send_event(socket, realtime_topic, "access_token", %{"access_token" => token})
+
+          assert_receive %Message{
+            topic: ^realtime_topic,
+            event: "system",
+            payload: %{
+              "extension" => "system",
+              "message" => "Failed to validate JWT signature",
+              "status" => "error"
+            }
+          }
+
+          assert_receive %Message{event: "phx_close", topic: ^realtime_topic}
+        end)
+
+      assert log =~ "JwtSignatureError: Failed to validate JWT signature"
+    end
+
+    test "on access_token with an invalid claim the socket sends an error message", %{
+      tenant: tenant,
+      topic: topic,
+      serializer: serializer
+    } do
+      {socket, access_token} = get_connection(tenant, serializer, role: "authenticated")
+
+      config = %{broadcast: %{self: true}, private: false}
+      realtime_topic = "realtime:#{topic}"
+
+      WebsocketClient.join(socket, realtime_topic, %{config: config, access_token: access_token})
+
+      assert_receive %Message{event: "phx_reply", payload: %{"status" => "ok"}}, 500
+
+      {:ok, token} = generate_token(tenant, %{role: "authenticated", iat: "yesterday"})
+
+      log =
+        capture_log(fn ->
+          WebsocketClient.send_event(socket, realtime_topic, "access_token", %{"access_token" => token})
+
+          assert_receive %Message{
+            topic: ^realtime_topic,
+            event: "system",
+            payload: %{"extension" => "system", "message" => "JWT claim `iat` is invalid", "status" => "error"}
+          }
+
+          assert_receive %Message{event: "phx_close", topic: ^realtime_topic}
+        end)
+
+      assert log =~ "ChannelShutdown: JWT claim `iat` is invalid"
     end
 
     test "ChannelShutdown include sub if available in jwt claims", %{

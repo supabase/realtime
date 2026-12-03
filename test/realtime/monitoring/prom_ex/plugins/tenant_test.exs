@@ -257,6 +257,24 @@ defmodule Realtime.PromEx.Plugins.TenantTest do
       assert metric_value("realtime_tenants_replay_bucket", tenant: external_id, le: "250.0") > 0
     end
 
+    test "global replay messages sum adds the replayed message count", %{tenant: %{external_id: external_id}} do
+      metric = "realtime_broadcast_global_replay_messages"
+      metric_value = metric_value(metric) || 0
+
+      :telemetry.execute([:realtime, :broadcast, :replay], %{latency: 1, messages: 3}, %{tenant: external_id})
+
+      assert_eventually metric_value(metric) >= metric_value + 3
+    end
+
+    test "per-tenant replay messages sum adds the replayed message count", %{tenant: %{external_id: external_id}} do
+      metric = "realtime_broadcast_replay_messages"
+      metric_value = metric_value(metric, tenant: external_id) || 0
+
+      :telemetry.execute([:realtime, :broadcast, :replay], %{latency: 1, messages: 3}, %{tenant: external_id})
+
+      assert_eventually metric_value(metric, tenant: external_id) == metric_value + 3
+    end
+
     test "metric realtime_tenants_broadcast_from_database_latency_committed_at exists after check", context do
       external_id = context.tenant.external_id
       metric = "realtime_tenants_broadcast_from_database_latency_committed_at_count"
@@ -322,6 +340,30 @@ defmodule Realtime.PromEx.Plugins.TenantTest do
       })
 
       assert_eventually metric_value(metric, hit: false) >= metric_value + 1
+    end
+
+    test "global broadcast persistence metrics", %{tenant: %{external_id: external_id}} do
+      dropped = metric_value("realtime_persistence_global_dropped", reason: "persistence_rate_limit") || 0
+      inserted = metric_value("realtime_persistence_global_inserted") || 0
+      inserts = metric_value("realtime_persistence_global_insert_duration_count") || 0
+
+      :telemetry.execute([:realtime, :tenants, :persist, :dropped], %{count: 3}, %{
+        tenant: external_id,
+        reason: :persistence_rate_limit
+      })
+
+      :telemetry.execute(
+        [:realtime, :tenants, :persist, :flush],
+        %{count: 5, inserted: 4, bytes: 10, duration: System.convert_time_unit(20, :millisecond, :native)},
+        %{tenant: external_id}
+      )
+
+      assert_eventually metric_value("realtime_persistence_global_dropped", reason: "persistence_rate_limit") >=
+                          dropped + 3
+
+      assert metric_value("realtime_persistence_global_inserted") >= inserted + 4
+      assert metric_value("realtime_persistence_global_insert_duration_count") >= inserts + 1
+      assert metric_value("realtime_persistence_global_insert_duration_bucket", le: "25.0") >= 1
     end
 
     test "channel input bytes", context do
@@ -404,15 +446,6 @@ defmodule Realtime.PromEx.Plugins.TenantTest do
       })
 
       assert metric_value("realtime_replication_poller_changes_dispatch", tenant: external_id) == 5
-    end
-
-    test "changes skip sum increments by skipped count tagged by reason", %{tenant: %{external_id: external_id}} do
-      Realtime.Telemetry.execute([:realtime, :replication, :poller, :changes, :skip], %{count: 3}, %{
-        tenant: external_id,
-        reason: :rate_limited
-      })
-
-      assert metric_value("realtime_replication_poller_changes_skip", tenant: external_id, reason: "rate_limited") == 3
     end
 
     test "dead pid sum increments tagged by phantom reason", %{tenant: %{external_id: external_id}} do

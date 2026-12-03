@@ -19,7 +19,7 @@ defmodule Realtime.MessagesTest do
 
     :telemetry.attach(
       __MODULE__,
-      [:realtime, :tenants, :replay],
+      [:realtime, :broadcast, :replay],
       &__MODULE__.handle_telemetry/4,
       pid: self()
     )
@@ -27,11 +27,11 @@ defmodule Realtime.MessagesTest do
     %{conn: conn, tenant: tenant, date_start: date_start, date_end: date_end}
   end
 
-  describe "persist/4" do
+  describe "persist/6" do
     test "inserts a message marked as already broadcast", %{conn: conn, tenant: tenant} do
       topic = random_string()
 
-      assert {:ok, id} = Messages.persist(conn, tenant.id, topic, "test", %{"a" => "b"})
+      assert {:ok, id} = persist_and_wait(conn, tenant.id, topic, "test", {:json, %{"a" => "b"}})
 
       assert {:ok,
               [
@@ -45,16 +45,48 @@ defmodule Realtime.MessagesTest do
               ]} = Repo.all(conn, Message, Message)
     end
 
+    test "binary is stored as binary even when it is valid JSON", %{conn: conn, tenant: tenant} do
+      topic = random_string()
+      binary = ~s({"a":"b"})
+
+      assert {:ok, id} = persist_and_wait(conn, tenant.id, topic, "test", {:binary, binary})
+
+      assert {:ok, [%Message{id: ^id, payload: nil, binary_payload: ^binary}]} = Repo.all(conn, Message, Message)
+    end
+
     test "distributed store", %{conn: conn, tenant: tenant} do
       topic = random_string()
 
       {:ok, node} = Clustered.start()
 
       # Call remote node passing the database connection that is local to this node
-      assert {:ok, id} =
-               :erpc.call(node, Messages, :persist, [conn, tenant.id, topic, "test", %{"a" => "b"}])
+      ref = make_ref()
+      args = [conn, tenant.id, topic, "test", {:json, %{"a" => "b"}}, [reply_to: {self(), ref}]]
+      assert :ok = :erpc.call(node, Messages, :persist, args)
+      assert_receive {^ref, {:ok, id}}, 5_000
 
       assert {:ok, [%Message{id: ^id, topic: ^topic}]} = Repo.all(conn, Message, Message)
+    end
+
+    test "distributed store without reply_to", %{conn: conn, tenant: tenant} do
+      topic = random_string()
+
+      {:ok, node} = Clustered.start()
+
+      args = [conn, tenant.id, topic, "test", {:json, %{"a" => "b"}}, []]
+      assert :ok = :erpc.call(node, Messages, :persist, args)
+
+      assert_eventually {:ok, [%Message{topic: ^topic}]} = Repo.all(conn, Message, Message)
+    end
+
+    test "distributed store fails when the node of the database connection is not connected", %{tenant: tenant} do
+      {:ok, peer, _node} = Clustered.start_disconnected()
+      conn = :peer.call(peer, :erlang, :self, [])
+      ref = make_ref()
+
+      assert :ok = Messages.persist(conn, tenant.id, "t", "test", {:json, %{}}, reply_to: {self(), ref})
+      assert_receive {^ref, {:error, :persistence_unavailable}}
+      assert Messages.persist(conn, tenant.id, "t", "test", {:json, %{}}) == {:error, :persistence_unavailable}
     end
   end
 
@@ -72,6 +104,48 @@ defmodule Realtime.MessagesTest do
 
     test "empty replay", %{conn: conn} do
       assert Messages.replay(conn, "tenant_id", "test", 0, 10) == {:ok, [], MapSet.new()}
+    end
+
+    test "an expired message is not replayed", %{conn: conn, tenant: tenant} do
+      message_fixture(tenant, %{
+        "inserted_at" => NaiveDateTime.utc_now() |> NaiveDateTime.add(-2, :minute),
+        "expires_at" => NaiveDateTime.utc_now() |> NaiveDateTime.add(-1, :minute),
+        "event" => "gone",
+        "extension" => "broadcast",
+        "topic" => "ttl",
+        "private" => true,
+        "payload" => %{"value" => "gone"}
+      })
+
+      kept =
+        message_fixture(tenant, %{
+          "inserted_at" => NaiveDateTime.utc_now() |> NaiveDateTime.add(-2, :minute),
+          "expires_at" => NaiveDateTime.utc_now() |> NaiveDateTime.add(1, :hour),
+          "event" => "kept",
+          "extension" => "broadcast",
+          "topic" => "ttl",
+          "private" => true,
+          "payload" => %{"value" => "kept"}
+        })
+
+      assert {:ok, [replayed], ids} = Messages.replay(conn, tenant.external_id, "ttl", 0, 10)
+      assert replayed.id == kept.id
+      assert ids == MapSet.new([kept.id])
+    end
+
+    test "a message with no expiry is replayed", %{conn: conn, tenant: tenant} do
+      forever =
+        message_fixture(tenant, %{
+          "inserted_at" => NaiveDateTime.utc_now() |> NaiveDateTime.add(-2, :minute),
+          "event" => "forever",
+          "extension" => "broadcast",
+          "topic" => "no-ttl",
+          "private" => true,
+          "payload" => %{"value" => "forever"}
+        })
+
+      assert {:ok, [replayed], _ids} = Messages.replay(conn, tenant.external_id, "no-ttl", 0, 10)
+      assert replayed.id == forever.id
     end
 
     test "replay respects limit", %{conn: conn, tenant: tenant} do
@@ -100,10 +174,30 @@ defmodule Realtime.MessagesTest do
 
       assert_receive {
         :telemetry,
-        [:realtime, :tenants, :replay],
-        %{latency: _},
+        [:realtime, :broadcast, :replay],
+        %{latency: _, messages: 1},
         %{tenant: ^external_id}
       }
+    end
+
+    test "replay telemetry counts every replayed message", %{conn: conn, tenant: tenant} do
+      external_id = tenant.external_id
+
+      for i <- 1..3 do
+        message_fixture(tenant, %{
+          "inserted_at" => NaiveDateTime.utc_now() |> NaiveDateTime.add(-i, :minute),
+          "event" => "event_#{i}",
+          "extension" => "broadcast",
+          "topic" => "test",
+          "private" => true,
+          "payload" => %{"value" => i}
+        })
+      end
+
+      assert {:ok, messages, _} = Messages.replay(conn, external_id, "test", 0, 10)
+      assert length(messages) == 3
+
+      assert_receive {:telemetry, [:realtime, :broadcast, :replay], %{messages: 3}, %{tenant: ^external_id}}
     end
 
     test "replay private topic only", %{conn: conn, tenant: tenant} do
@@ -220,6 +314,25 @@ defmodule Realtime.MessagesTest do
       assert updated_at == Enum.sort(updated_at, NaiveDateTime)
     end
 
+    test "replay payloads that aren't objects in the order they were sent", %{conn: conn, tenant: tenant} do
+      values = [[1, 2, 3], "hello", 42, true, false, 0, "", [], nil, 1.5]
+
+      {:ok, _} =
+        Postgrex.transaction(conn, fn conn ->
+          for value <- values do
+            Postgrex.query!(
+              conn,
+              "SELECT realtime.send($1::text::jsonb, 'event', 'test', TRUE::bool)",
+              [Jason.encode!(value)]
+            )
+          end
+        end)
+
+      assert {:ok, messages, ids} = Messages.replay(conn, tenant.external_id, "test", 0, 25)
+      assert Enum.map(messages, & &1.payload) == values
+      assert MapSet.size(ids) == length(values)
+    end
+
     test "replay messages sent from a session that is not in UTC", %{conn: conn, tenant: tenant} do
       {:ok, _} =
         Postgrex.transaction(conn, fn conn ->
@@ -274,7 +387,9 @@ defmodule Realtime.MessagesTest do
       assert Messages.replay(conn, tenant.external_id, "test", since, 10) == {:ok, [m1, m2], MapSet.new([m1.id, m2.id])}
     end
 
-    test "replay respects hard max limit of 25", %{conn: conn, tenant: tenant} do
+    test "replay returns more than 25 messages with the default max of 200", %{conn: conn, tenant: tenant} do
+      assert Application.get_env(:realtime, :broadcast_replay_max_messages) == 200
+
       for _i <- 1..30 do
         message_fixture(tenant, %{
           "inserted_at" => NaiveDateTime.utc_now(),
@@ -287,8 +402,29 @@ defmodule Realtime.MessagesTest do
       end
 
       assert {:ok, messages, set} = Messages.replay(conn, tenant.external_id, "test", 0, 30)
-      assert length(messages) == 25
-      assert MapSet.size(set) == 25
+      assert length(messages) == 30
+      assert MapSet.size(set) == 30
+    end
+
+    test "replay caps limit at broadcast_replay_max_messages", %{conn: conn, tenant: tenant} do
+      previous = Application.get_env(:realtime, :broadcast_replay_max_messages)
+      Application.put_env(:realtime, :broadcast_replay_max_messages, 5)
+      on_exit(fn -> Application.put_env(:realtime, :broadcast_replay_max_messages, previous) end)
+
+      for _i <- 1..8 do
+        message_fixture(tenant, %{
+          "inserted_at" => NaiveDateTime.utc_now(),
+          "event" => "event",
+          "extension" => "broadcast",
+          "topic" => "test",
+          "private" => true,
+          "payload" => %{"value" => "message"}
+        })
+      end
+
+      assert {:ok, messages, set} = Messages.replay(conn, tenant.external_id, "test", 0, 30)
+      assert length(messages) == 5
+      assert MapSet.size(set) == 5
     end
 
     test "replay respects hard min limit of 1", %{conn: conn, tenant: tenant} do
@@ -341,6 +477,47 @@ defmodule Realtime.MessagesTest do
 
       assert :erpc.call(node, Messages, :replay, [pid, tenant.external_id, "test", 0, 30]) ==
                {:error, :failed_to_replay_messages}
+
+      external_id = tenant.external_id
+      assert_receive {:telemetry, [:realtime, :broadcast, :replay], %{messages: 0}, %{tenant: ^external_id}}
+    end
+  end
+
+  describe "replay_query/4" do
+    test "use the replay index", %{tenant: tenant} do
+      now = NaiveDateTime.utc_now()
+      query = Messages.replay_query("topic", NaiveDateTime.add(now, -72, :hour), now, 25)
+      {:ok, settings} = Database.from_tenant(tenant, "realtime_test", :stop)
+
+      config = [
+        hostname: settings.hostname,
+        port: settings.port,
+        database: settings.database,
+        username: settings.username,
+        password: settings.password,
+        pool: DBConnection.ConnectionPool
+      ]
+
+      {:ok, {:ok, [%{"Plan" => plan}]}} =
+        Realtime.Repo.with_dynamic_repo(config, fn _repo ->
+          Realtime.Repo.transaction(fn ->
+            Realtime.Repo.query!("SET LOCAL enable_seqscan = off")
+            Realtime.Repo.query!("SET LOCAL enable_bitmapscan = off")
+            Realtime.Repo.explain(:all, query, format: :map, wrap_in_transaction: false)
+          end)
+        end)
+
+      scans = plan |> plan_nodes() |> Enum.filter(&(&1["Node Type"] =~ "Scan"))
+
+      assert scans != []
+
+      for scan <- scans do
+        assert "Index Scan" in [scan["Node Type"], scan["Custom Scan Subtype"]]
+        assert %{"Index Cond" => index_cond} = scan
+        assert index_cond =~ "topic ="
+        assert index_cond =~ "COALESCE(expires_at"
+        refute Map.has_key?(scan, "Filter")
+      end
     end
   end
 
@@ -375,5 +552,66 @@ defmodule Realtime.MessagesTest do
     end
   end
 
+  describe "parse_persist/1" do
+    @max Messages.max_ttl_seconds()
+
+    test "asking to save without a ttl means the maximum" do
+      assert {:ok, %{ttl: @max}} = Messages.parse_persist(true)
+      assert {:ok, %{ttl: @max}} = Messages.parse_persist("true")
+      assert {:ok, %{ttl: @max}} = Messages.parse_persist(%{})
+      assert {:ok, %{ttl: @max}} = Messages.parse_persist(%{"ttl" => nil})
+    end
+
+    test "not asking to save means nil" do
+      assert {:ok, nil} = Messages.parse_persist(nil)
+      assert {:ok, nil} = Messages.parse_persist(false)
+      assert {:ok, nil} = Messages.parse_persist("false")
+    end
+
+    test "a whole number of seconds is taken" do
+      assert {:ok, %{ttl: 3600}} = Messages.parse_persist(%{"ttl" => 3600})
+      assert {:ok, %{ttl: 1}} = Messages.parse_persist(%{"ttl" => 1})
+    end
+
+    test "the query string sends seconds as a string" do
+      assert {:ok, %{ttl: 3600}} = Messages.parse_persist(%{"ttl" => "3600"})
+      assert {:ok, %{ttl: @max}} = Messages.parse_persist(%{"ttl" => to_string(@max)})
+    end
+
+    test "the maximum is accepted and anything past it is not" do
+      assert {:ok, %{ttl: @max}} = Messages.parse_persist(%{"ttl" => @max})
+      assert {:error, :invalid_ttl} = Messages.parse_persist(%{"ttl" => @max + 1})
+      assert {:error, :invalid_ttl} = Messages.parse_persist(%{"ttl" => to_string(@max + 1)})
+    end
+
+    test "zero, negative, and anything that is not a whole number of seconds are refused" do
+      for bad <- [0, -1, "0", "-1", "1h", "3600s", "", 3.5, :not_a_number, []] do
+        assert {:error, :invalid_ttl} = Messages.parse_persist(%{"ttl" => bad}),
+               "expected ttl #{inspect(bad)} to be refused"
+      end
+    end
+
+    test "a persist value that is neither a flag nor a map is refused" do
+      for bad <- [1, "yes", :persist, []] do
+        assert {:error, :invalid_ttl} = Messages.parse_persist(bad), "expected persist #{inspect(bad)} to be refused"
+      end
+    end
+
+    test "the parsed map keys are atoms, so nothing downstream handles string keys" do
+      assert {:ok, persist} = Messages.parse_persist(%{"ttl" => "3600"})
+      assert Map.keys(persist) == [:ttl]
+    end
+  end
+
   def handle_telemetry(event, measures, metadata, pid: pid), do: send(pid, {:telemetry, event, measures, metadata})
+
+  defp persist_and_wait(conn, tenant_id, topic, event, payload) do
+    ref = make_ref()
+    :ok = Messages.persist(conn, tenant_id, topic, event, payload, reply_to: {self(), ref})
+    assert_receive {^ref, result}, 5_000
+    result
+  end
+
+  defp plan_nodes(%{"Plans" => children} = plan), do: [plan | Enum.flat_map(children, &plan_nodes/1)]
+  defp plan_nodes(plan), do: [plan]
 end

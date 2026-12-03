@@ -2,17 +2,17 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandler do
   @moduledoc """
   Handles the Presence feature for Realtime.
 
-  This module provides functions for all client facing entry points into 
+  This module provides functions for all client facing entry points into
   Realtime's Presence feature. These entry points include:
 
   * Joining - When a channel joins, at this point it may or may not be part of
               a presence topic depending on its join config.
-  * Syncing - using the `sync/1` function. This will send the full state of the 
+  * Syncing - using the `sync/1` function. This will send the full state of the
               presence topic back to the client socket, assuming they have access to it.
-  * Tracking and Untracking - via `handle/2`, this will add, update, or remove the client's 
+  * Tracking and Untracking - via `handle/2`, this will add, update, or remove the client's
               presence state from the topic.
 
-  All presence tracking uses `RealtimeWeb.Presence`, which is Realtime's instantiation of 
+  All presence tracking uses `RealtimeWeb.Presence`, which is Realtime's instantiation of
   `Phoenix.Presence`.
   """
   use Realtime.Logs
@@ -21,15 +21,16 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandler do
   import Phoenix.Channel, only: [push: 3]
 
   alias Phoenix.Socket
-  alias Phoenix.Tracker.Shard
   alias Realtime.Api.Tenant
   alias Realtime.GenCounter
+  alias Realtime.Presence.Metrics
   alias Realtime.RateCounter
   alias Realtime.Tenants
   alias Realtime.Tenants.Connect
   alias Realtime.Tenants.Authorization
+  alias Realtime.TokenBucket
   alias RealtimeWeb.Channels.Payloads
-  alias RealtimeWeb.Presence
+  alias Realtime.Presence
   alias RealtimeWeb.RealtimeChannel.Logging
 
   defguard is_private?(socket) when socket.assigns.private?
@@ -55,33 +56,30 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandler do
   end
 
   @doc """
-  Computes presence rate-limiting assigns. 
+  Computes presence rate-limiting assigns.
 
   Only call this once a join has fully succeeded, otherwise we unnecessarily create a RateCounter.
+
+  `presence_client_bucket` limits the presence messages of this channel. It is a `Realtime.TokenBucket` that holds
+  `max_calls` messages and refills them over `window_ms`, one message every `window_ms / max_calls`. The tenant's
+  `max_client_presence_events_per_window` and `client_presence_window_ms` override the `:client_presence_rate_limit`
+  environment defaults. The values are read here, so a changed tenant applies to channels that join afterwards.
   """
   @spec join_rate_limits(Tenant.t()) :: %{
           presence_rate_counter: RateCounter.Args.t(),
-          presence_client_rate_limit: %{
-            :counter => 0,
-            :max_calls => pos_integer(),
-            :reset_at => nil,
-            :window_ms => pos_integer()
-          }
+          presence_client_bucket: TokenBucket.t()
         }
   def join_rate_limits(tenant) do
     config = Application.get_env(:realtime, :client_presence_rate_limit, max_calls: 5, window_ms: 30_000)
     rate_counter = Tenants.presence_events_per_second_rate(tenant)
+    max_calls = positive_integer_or(tenant.max_client_presence_events_per_window, config[:max_calls])
+    window_ms = positive_integer_or(tenant.client_presence_window_ms, config[:window_ms])
 
     RateCounter.new(rate_counter)
 
     %{
       presence_rate_counter: rate_counter,
-      presence_client_rate_limit: %{
-        max_calls: positive_integer_or(tenant.max_client_presence_events_per_window, config[:max_calls]),
-        window_ms: positive_integer_or(tenant.client_presence_window_ms, config[:window_ms]),
-        counter: 0,
-        reset_at: nil
-      }
+      presence_client_bucket: TokenBucket.per_window(max_calls, window_ms, :millisecond)
     }
   end
 
@@ -105,18 +103,17 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandler do
   join-latency metric and clears the timer. A later resync - triggered by a track flipping
   presence on - finds no timer and records nothing, so it's never misattributed as join latency.
   """
-  @spec sync(Socket.t()) :: {:ok, Socket.t()} | {:error, :rate_limit_exceeded}
+  @spec sync(Socket.t()) :: {:ok, Socket.t()}
   def sync(%{assigns: %{presence_enabled?: false}} = socket), do: {:ok, socket}
 
   def sync(socket) when not is_private?(socket) do
     %{assigns: %{tenant_topic: topic}} = socket
 
-    with :ok <- limit_presence_event(socket) do
-      socket = push_presence_state(socket, topic)
-      Logging.maybe_log_info(socket, :sync_presence)
+    count_presence_event(socket)
+    socket = push_presence_state(socket, topic)
+    Logging.maybe_log_info(socket, :sync_presence)
 
-      {:ok, socket}
-    end
+    {:ok, socket}
   end
 
   def sync(socket) when not can_read_presence?(socket), do: {:ok, socket}
@@ -124,16 +121,16 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandler do
   def sync(socket) when can_read_presence?(socket) do
     %{tenant_topic: topic} = socket.assigns
 
-    with :ok <- limit_presence_event(socket) do
-      socket = push_presence_state(socket, topic)
-      Logging.maybe_log_info(socket, :sync_presence)
+    count_presence_event(socket)
+    socket = push_presence_state(socket, topic)
+    Logging.maybe_log_info(socket, :sync_presence)
 
-      {:ok, socket}
-    end
+    {:ok, socket}
   end
 
   defp push_presence_state(socket, topic) do
-    state = presence_dirty_list(topic)
+    Presence.watch(socket.assigns.tenant)
+    state = Presence.list(socket.assigns.tenant, topic)
     push(socket, "presence_state", state)
     maybe_record_join_latency(socket, state)
   end
@@ -141,7 +138,7 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandler do
   defp maybe_record_join_latency(%{assigns: %{presence_join_started_at: started_at}} = socket, state)
        when not is_nil(started_at) do
     tracker_state = if map_size(state) == 0, do: :cold, else: :warm
-    Presence.Metrics.record_join(started_at, socket.assigns.tenant, tracker_state)
+    Metrics.record_join(started_at, socket.assigns.tenant, tracker_state)
     assign(socket, :presence_join_started_at, nil)
   end
 
@@ -155,15 +152,15 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandler do
   * track - used to store or update a client's state in the presence topic.
   * untrack - used to leave, and remove state from the presence topic.
 
-  This function will apply rate limits and authorization to ensure that 
-  the client has access to the topic, and if so the event will be passed on 
+  This function will apply rate limits and authorization to ensure that
+  the client has access to the topic, and if so the event will be passed on
   to the presence system.
 
   When successful, returns `{:ok, socket, :resync | :no_resync}`.
 
   The third element of the tuple can be used to determine whether the client
-  should get a full update of the current presence sync. At this point that is 
-  only set if a track call caused presence to flip from disabled to enabled for 
+  should get a full update of the current presence sync. At this point that is
+  only set if a track call caused presence to flip from disabled to enabled for
   the channel.
 
   """
@@ -177,7 +174,6 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandler do
              | :tenant_database_unavailable
              | :unable_to_set_policies
              | :increase_connection_pool
-             | :rate_limit_exceeded
              | :client_rate_limit_exceeded
              | :unable_to_track_presence
              | :payload_size_exceeded
@@ -187,10 +183,8 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandler do
   def handle(%{"event" => event} = payload, socket) do
     event = String.downcase(event, :ascii)
 
-    with {:ok, socket} <- limit_client_presence_event(socket) do
+    with :ok <- limit_client_presence_event(socket) do
       handle_presence_event(event, payload, socket)
-    else
-      {:error, :client_rate_limit_exceeded} = error -> error
     end
   end
 
@@ -247,8 +241,8 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandler do
   end
 
   defp handle_presence_event("untrack", _, socket) do
-    %{assigns: %{presence_key: presence_key, tenant_topic: tenant_topic}} = socket
-    :ok = Presence.untrack(self(), tenant_topic, presence_key)
+    %{assigns: %{presence_key: presence_key, tenant_topic: tenant_topic, tenant: tenant}} = socket
+    :ok = Presence.untrack(self(), tenant, tenant_topic, presence_key)
     {:ok, assign(socket, :presence_track_payload, nil), :no_resync}
   end
 
@@ -276,21 +270,16 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandler do
   end
 
   defp track(socket, payload) do
-    %{assigns: %{presence_key: presence_key, tenant_topic: tenant_topic, tenant: tenant}} = socket
+    %{assigns: %{presence_key: presence_key, tenant_topic: tenant_topic}} = socket
 
     payload = Map.get(payload, "payload", %{})
-
-    # We use a separate copy of the payload, that may be stamped for timing measurements.
-    # The separate copy is what we pass to Presence for distribution, but we want to raw payload
-    # for limit checking and storing on the socket.
-    stamped_payload = Presence.Metrics.stamp(payload, tenant)
 
     with :ok <- check_track_payload(socket.assigns, payload),
          tenant <- Tenants.Cache.get_tenant_by_external_id(socket.assigns.tenant),
          :ok <- validate_payload_size(tenant, payload),
          _ <- RealtimeWeb.TenantBroadcaster.collect_payload_size(socket.assigns.tenant, payload, :presence),
-         :ok <- limit_presence_event(socket),
-         {action, {:ok, _}} <- track_or_update(tenant_topic, presence_key, stamped_payload) do
+         _ <- count_presence_event(socket),
+         {:ok, action, _} <- Presence.track(self(), socket.assigns.tenant, tenant_topic, presence_key, payload) do
       case action do
         :track ->
           resync =
@@ -315,28 +304,17 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandler do
         # no-op if payload hasn't changed
         {:ok, socket, :no_resync}
 
-      {_action, {:error, error}} ->
+      {:error, _action, error} ->
         log_error("UnableToTrackPresence", error)
         {:error, :unable_to_track_presence}
 
-      {:error, reason} when reason in [:invalid_payload, :rate_limit_exceeded, :payload_size_exceeded] ->
+      {:error, reason} when reason in [:invalid_payload, :payload_size_exceeded] ->
         {:error, reason}
 
       {:error, error} ->
         log_error("UnableToTrackPresence", error)
         {:error, :unable_to_track_presence}
     end
-  end
-
-  # Tracks the client, or updates its existing presence if it is already tracked. Both are
-  # GenServer calls on the presence shard, measured together as the cost of the client's request.
-  defp track_or_update(tenant_topic, presence_key, payload) do
-    Presence.Metrics.measure_tracker_call(fn ->
-      case Presence.track(self(), tenant_topic, presence_key, payload) do
-        {:error, {:already_tracked, pid, _, _}} -> {:update, Presence.update(pid, tenant_topic, presence_key, payload)}
-        result -> {:track, result}
-      end
-    end)
   end
 
   # presence.read is left unevaluated (nil) at join when presence is disabled. Authorize it now that
@@ -351,50 +329,16 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandler do
   defp check_track_payload(%{presence_track_payload: payload}, payload), do: {:error, :no_payload_change}
   defp check_track_payload(_assigns, _payload), do: :ok
 
-  defp presence_dirty_list(topic) do
-    [{:pool_size, size}] = :ets.lookup(Presence, :pool_size)
-
-    Presence
-    |> Shard.name_for_topic(topic, size)
-    |> Shard.dirty_list(topic)
-    |> Phoenix.Presence.group()
-    |> Presence.Metrics.strip_state()
+  defp count_presence_event(%{assigns: %{presence_rate_counter: presence_counter}}) do
+    {:ok, _} = RateCounter.get(presence_counter)
+    GenCounter.add(presence_counter.id)
   end
 
-  defp limit_presence_event(socket) do
-    %{assigns: %{presence_rate_counter: presence_counter, tenant: _tenant_id}} = socket
-    {:ok, rate_counter} = RateCounter.get(presence_counter)
-    tenant = Tenants.Cache.get_tenant_by_external_id(socket.assigns.tenant)
-
-    if rate_counter.avg > tenant.max_presence_events_per_second do
-      {:error, :rate_limit_exceeded}
-    else
-      GenCounter.add(presence_counter.id)
-      :ok
-    end
-  end
-
-  defp limit_client_presence_event(socket) do
-    %{assigns: %{presence_client_rate_limit: limit_config}} = socket
-
-    current_time = System.monotonic_time(:millisecond)
-
-    # Check if we need to reset the window
-    cond do
-      is_nil(limit_config.reset_at) or current_time > limit_config.reset_at ->
-        # Start new window or reset expired window
-        updated_limit_config = %{limit_config | counter: 1, reset_at: current_time + limit_config.window_ms}
-        updated_socket = assign(socket, :presence_client_rate_limit, updated_limit_config)
-        {:ok, updated_socket}
-
-      limit_config.counter >= limit_config.max_calls ->
-        {:error, :client_rate_limit_exceeded}
-
-      true ->
-        # Increment counter
-        updated_limit_config = %{limit_config | counter: limit_config.counter + 1}
-        updated_socket = assign(socket, :presence_client_rate_limit, updated_limit_config)
-        {:ok, updated_socket}
+  # The bucket is an atomic, so taking a token needs no change to the socket
+  defp limit_client_presence_event(%{assigns: %{presence_client_bucket: bucket}}) do
+    case TokenBucket.take(bucket) do
+      :ok -> :ok
+      :error -> {:error, :client_rate_limit_exceeded}
     end
   end
 

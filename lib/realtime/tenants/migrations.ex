@@ -107,10 +107,16 @@ defmodule Realtime.Tenants.Migrations do
     {20_260_925_120_000, Migrations.RestoreMessagesBaseGrants},
     {20_260_928_120_000, Migrations.AddListChangesSync},
     {20_261_002_120_000, Migrations.AddAuthorizeFunction},
+    {20_261_007_120_000, Migrations.AddExpiresAtToMessages},
     {20_261_008_120_000, Migrations.AuthorizeReadProbesSinglePartition},
     {20_261_009_120_000, Migrations.MessagesClockTimestampDefaults},
+    {20_261_022_120_000, Migrations.MessagesReplayIndex},
     {20_261_027_120_000, Migrations.HashSubscriptionFiltersIndex},
-    {20_261_028_120_000, Migrations.FixApplyRlsVisibilityRescan}
+    {20_261_029_120_000, Migrations.RevokeSchemaMigrationsGrants},
+    {20_261_103_130_000, Migrations.FilterOnRawWalValues},
+    {20_261_107_120_000, Migrations.BroadcastSendNonObjectPayloads},
+    {20_261_111_120_000, Migrations.AuthorizeWritesSkipSelect},
+    {20_261_203_120_000, Migrations.FixApplyRlsVisibilityRescan}
   ]
 
   defstruct [:tenant_external_id, :settings, migrations_ran: 0]
@@ -125,11 +131,11 @@ defmodule Realtime.Tenants.Migrations do
   """
   @spec run_migrations?(Tenant.t() | integer()) :: boolean()
   def run_migrations?(%Tenant{} = tenant) do
-    tenant.migrations_ran < Enum.count(migrations())
+    tenant.migrations_ran < migrations_count()
   end
 
   def run_migrations?(migrations_ran) when is_integer(migrations_ran),
-    do: migrations_ran < Enum.count(migrations())
+    do: migrations_ran < migrations_count()
 
   @doc """
   Run migrations for the given tenant, blocking until they complete.
@@ -276,7 +282,7 @@ defmodule Realtime.Tenants.Migrations do
 
   defp load_db_dump(repo) do
     with {:ok, _} <- do_load_dump(repo) do
-      {:ok, Enum.count(migrations())}
+      {:ok, migrations_count()}
     else
       {:error, reason} = e ->
         log_error("TenantMigrationsDumpSkipped", reason)
@@ -287,7 +293,7 @@ defmodule Realtime.Tenants.Migrations do
   defp run_pending_migrations(repo) do
     opts = [all: true, prefix: "realtime", dynamic_repo: repo]
     result = Ecto.Migrator.run(Repo, migrations(), :up, opts)
-    {Enum.count(migrations()), length(result), :migrator}
+    {migrations_count(), length(result), :migrator}
   end
 
   # Best-effort checking to find if it should load the DB dump or fallback to sequential migrations.
@@ -348,6 +354,14 @@ defmodule Realtime.Tenants.Migrations do
   """
   @spec migrations() :: [{pos_integer(), module()}]
   def migrations, do: @migrations
+
+  @migrations_count length(@migrations)
+
+  @doc """
+  Returns the number of migrations to run.
+  """
+  @spec migrations_count() :: pos_integer()
+  def migrations_count, do: @migrations_count
 
   @doc """
   `after_connect` for the connection these migrations run on.

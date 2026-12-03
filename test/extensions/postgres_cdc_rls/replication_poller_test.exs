@@ -44,8 +44,7 @@ defmodule Extensions.PostgresCdcRls.ReplicationPollerTest do
           [:realtime, :replication, :poller, :prepare, :exception],
           [:realtime, :replication, :poller, :stop],
           [:realtime, :replication, :poller, :exception],
-          [:realtime, :replication, :poller, :changes, :dispatch],
-          [:realtime, :replication, :poller, :changes, :skip]
+          [:realtime, :replication, :poller, :changes, :dispatch]
         ],
         &__MODULE__.handle_telemetry/4,
         pid: self()

@@ -11,9 +11,7 @@ defmodule Realtime.Integration.RtChannel.BroadcastTest do
 
   alias Phoenix.Socket.Message
   alias Postgrex
-  alias Realtime.Api
   alias Realtime.Database
-  alias Realtime.FeatureFlags
   alias Realtime.Integration.WebsocketClient
   alias Realtime.Tenants.Connect
   alias Realtime.Tenants.ReplicationConnection
@@ -22,7 +20,7 @@ defmodule Realtime.Integration.RtChannel.BroadcastTest do
 
   @fanout_event [:realtime, :broadcast, :fanout, :node_delivery]
 
-  setup [:checkout_tenant_and_connect]
+  setup [:checkout_tenant]
 
   describe "public broadcast" do
     setup [:rls_context]
@@ -67,6 +65,36 @@ defmodule Realtime.Integration.RtChannel.BroadcastTest do
                        payload: %{"event" => "evt", "payload" => %{"a" => 1}, "type" => "broadcast"}
                      },
                      1000
+    end
+
+    test "the broadcast API takes the topic without the realtime: prefix", %{tenant: tenant, serializer: serializer} do
+      {socket, _} = get_connection(tenant, serializer)
+      topic = "realtime:room1"
+      WebsocketClient.join(socket, topic, %{config: %{broadcast: %{self: false}, private: false}})
+
+      assert_receive %Message{event: "phx_reply", payload: %{"status" => "ok"}, topic: ^topic}, 300
+
+      api_broadcast = fn api_topic, payload ->
+        now = System.system_time(:second)
+        token = generate_jwt_token(tenant, %{role: "test", iat: now, exp: now + 100})
+
+        build_conn()
+        |> put_req_header("authorization", "Bearer #{token}")
+        |> then(&%{&1 | host: "#{tenant.external_id}.supabase.com"})
+        |> post(~p"/api/broadcast", %{"messages" => [%{"topic" => api_topic, "event" => "e", "payload" => payload}]})
+      end
+
+      assert api_broadcast.("realtime:room1", %{"n" => 1}).status == 202
+      refute_receive %Message{event: "broadcast"}, 500
+
+      assert api_broadcast.("room1", %{"n" => 2}).status == 202
+
+      assert_receive %Message{
+                       event: "broadcast",
+                       topic: ^topic,
+                       payload: %{"event" => "e", "payload" => %{"n" => 2}, "type" => "broadcast"}
+                     },
+                     500
     end
 
     test "broadcast to another tenant does not get mixed up", %{tenant: tenant, serializer: serializer} do
@@ -315,11 +343,6 @@ defmodule Realtime.Integration.RtChannel.BroadcastTest do
   describe "broadcast persistence" do
     setup [:rls_context]
 
-    setup %{tenant: tenant} do
-      enable_broadcast_persistence_flag!(tenant)
-      :ok
-    end
-
     test "public broadcast is delivered but not stored", %{
       tenant: tenant,
       topic: topic,
@@ -341,7 +364,48 @@ defmodule Realtime.Integration.RtChannel.BroadcastTest do
                Postgrex.query(db_conn, "SELECT id FROM realtime.messages WHERE topic = $1", [topic])
     end
 
-    test "a broadcast on a topic matching the persistence policy is delivered and stored", %{
+    @tag serializer: RealtimeWeb.Socket.V2Serializer
+    test "a broadcast asking to persist is delivered and stored", %{
+      tenant: tenant,
+      db_conn: db_conn,
+      serializer: RealtimeWeb.Socket.V2Serializer = serializer
+    } do
+      allow_broadcast(db_conn)
+      allow_persistence(db_conn, "realtime.topic() LIKE 'stored:%'")
+
+      topic = "stored:#{random_string()}"
+      full_topic = "realtime:#{topic}"
+      event = "TEST"
+      user_payload = %{"msg" => 1}
+
+      {socket, _} = get_connection(tenant, serializer, role: "authenticated")
+      WebsocketClient.join(socket, full_topic, %{config: %{broadcast: %{self: true, ack: true}, private: true}})
+      assert_receive %Message{event: "phx_reply", payload: %{"status" => "ok"}, topic: ^full_topic}, 300
+
+      WebsocketClient.send_user_broadcast(socket, full_topic, event, Jason.encode!(user_payload),
+        encoding: :json,
+        metadata: %{"persist" => %{}}
+      )
+
+      assert_receive %Message{
+                       event: "phx_reply",
+                       payload: %{"status" => "ok", "response" => %{"id" => id}},
+                       topic: ^full_topic
+                     },
+                     500
+
+      assert_receive %Message{
+                       event: "broadcast",
+                       topic: ^full_topic,
+                       payload: %{"event" => ^event, "payload" => ^user_payload}
+                     },
+                     500
+
+      assert {:ok, %Postgrex.Result{rows: [[^id, ^topic]]}} =
+               Postgrex.query(db_conn, "SELECT id::text, topic FROM realtime.messages WHERE topic = $1", [topic])
+    end
+
+    test "a broadcast that does not ask to persist is delivered and not stored", %{
       tenant: tenant,
       db_conn: db_conn,
       serializer: serializer
@@ -357,19 +421,12 @@ defmodule Realtime.Integration.RtChannel.BroadcastTest do
       WebsocketClient.join(socket, full_topic, %{config: %{broadcast: %{self: true, ack: true}, private: true}})
       assert_receive %Message{event: "phx_reply", payload: %{"status" => "ok"}, topic: ^full_topic}, 300
 
+      # No metadata, so no intent, even though the policy would allow it.
       WebsocketClient.send_event(socket, full_topic, "broadcast", payload)
-
-      assert_receive %Message{
-                       event: "phx_reply",
-                       payload: %{"status" => "ok", "response" => %{"id" => id}},
-                       topic: ^full_topic
-                     },
-                     500
-
       assert_receive %Message{event: "broadcast", payload: ^payload, topic: ^full_topic}, 500
 
-      assert {:ok, %Postgrex.Result{rows: [[^id, ^topic]]}} =
-               Postgrex.query(db_conn, "SELECT id::text, topic FROM realtime.messages WHERE topic = $1", [topic])
+      assert {:ok, %Postgrex.Result{rows: []}} =
+               Postgrex.query(db_conn, "SELECT id FROM realtime.messages WHERE topic = $1", [topic])
     end
 
     @tag serializer: RealtimeWeb.Socket.V2Serializer
@@ -390,7 +447,10 @@ defmodule Realtime.Integration.RtChannel.BroadcastTest do
       WebsocketClient.join(sender, full_topic, %{config: %{broadcast: %{self: true, ack: true}, private: true}})
       assert_receive %Message{event: "phx_reply", payload: %{"status" => "ok"}, topic: ^full_topic}, 300
 
-      WebsocketClient.send_user_broadcast(sender, full_topic, event, binary, encoding: :binary)
+      WebsocketClient.send_user_broadcast(sender, full_topic, event, binary,
+        encoding: :binary,
+        metadata: %{"persist" => %{}}
+      )
 
       assert_receive %Message{
                        event: "phx_reply",
@@ -425,10 +485,11 @@ defmodule Realtime.Integration.RtChannel.BroadcastTest do
                      1_000
     end
 
+    @tag serializer: RealtimeWeb.Socket.V2Serializer
     test "a stored broadcast is replayed to a client joining later", %{
       tenant: tenant,
       db_conn: db_conn,
-      serializer: serializer
+      serializer: RealtimeWeb.Socket.V2Serializer = serializer
     } do
       allow_broadcast(db_conn)
       allow_persistence(db_conn, "realtime.topic() LIKE 'stored:%'")
@@ -437,13 +498,15 @@ defmodule Realtime.Integration.RtChannel.BroadcastTest do
       full_topic = "realtime:#{topic}"
       event = "TEST"
       user_payload = %{"msg" => 1}
-      payload = %{"event" => event, "payload" => user_payload, "type" => "broadcast"}
 
       {sender, _} = get_connection(tenant, serializer, role: "authenticated")
       WebsocketClient.join(sender, full_topic, %{config: %{broadcast: %{self: true, ack: true}, private: true}})
       assert_receive %Message{event: "phx_reply", payload: %{"status" => "ok"}, topic: ^full_topic}, 300
 
-      WebsocketClient.send_event(sender, full_topic, "broadcast", payload)
+      WebsocketClient.send_user_broadcast(sender, full_topic, event, Jason.encode!(user_payload),
+        encoding: :json,
+        metadata: %{"persist" => %{}}
+      )
 
       assert_receive %Message{
                        event: "phx_reply",
@@ -452,7 +515,12 @@ defmodule Realtime.Integration.RtChannel.BroadcastTest do
                      },
                      500
 
-      assert_receive %Message{event: "broadcast", payload: ^payload, topic: ^full_topic}, 500
+      assert_receive %Message{
+                       event: "broadcast",
+                       topic: ^full_topic,
+                       payload: %{"event" => ^event, "payload" => ^user_payload}
+                     },
+                     500
 
       {joiner, _} = get_connection(tenant, serializer, role: "authenticated")
 
@@ -475,60 +543,125 @@ defmodule Realtime.Integration.RtChannel.BroadcastTest do
                      1_000
     end
 
-    test "a broadcast on a topic not matching the persistence policy is delivered but not stored", %{
+    @tag serializer: RealtimeWeb.Socket.V2Serializer
+    test "asking to persist on a topic the policy denies is delivered, not stored, and acks the error", %{
       tenant: tenant,
       db_conn: db_conn,
-      serializer: serializer
+      serializer: RealtimeWeb.Socket.V2Serializer = serializer
     } do
       allow_broadcast(db_conn)
       allow_persistence(db_conn, "realtime.topic() LIKE 'stored:%'")
 
       topic = "other:#{random_string()}"
       full_topic = "realtime:#{topic}"
-      payload = %{"event" => "TEST", "payload" => %{"msg" => 1}, "type" => "broadcast"}
+      event = "TEST"
+      user_payload = %{"msg" => 1}
 
       {socket, _} = get_connection(tenant, serializer, role: "authenticated")
       WebsocketClient.join(socket, full_topic, %{config: %{broadcast: %{self: true, ack: true}, private: true}})
       assert_receive %Message{event: "phx_reply", payload: %{"status" => "ok"}, topic: ^full_topic}, 300
 
-      WebsocketClient.send_event(socket, full_topic, "broadcast", payload)
-      assert_receive %Message{event: "broadcast", payload: ^payload, topic: ^full_topic}, 500
+      WebsocketClient.send_user_broadcast(socket, full_topic, event, Jason.encode!(user_payload),
+        encoding: :json,
+        metadata: %{"persist" => %{}}
+      )
+
+      assert_receive %Message{
+                       event: "broadcast",
+                       topic: ^full_topic,
+                       payload: %{"event" => ^event, "payload" => ^user_payload}
+                     },
+                     500
+
+      assert_receive %Message{
+                       event: "phx_reply",
+                       payload: %{"status" => "error", "response" => %{"error" => "persistence_unauthorized"}}
+                     },
+                     500
 
       assert {:ok, %Postgrex.Result{rows: []}} =
                Postgrex.query(db_conn, "SELECT id FROM realtime.messages WHERE topic = $1", [topic])
     end
 
-    test "dropping the persistence policy stops new broadcasts from being stored", %{
+    @tag serializer: RealtimeWeb.Socket.V2Serializer
+    test "intent is per message, so two sends on one socket can differ", %{
       tenant: tenant,
       db_conn: db_conn,
-      serializer: serializer
+      serializer: RealtimeWeb.Socket.V2Serializer = serializer
     } do
       allow_broadcast(db_conn)
       allow_persistence(db_conn, "realtime.topic() LIKE 'stored:%'")
 
       topic = "stored:#{random_string()}"
       full_topic = "realtime:#{topic}"
-      payload = %{"event" => "TEST", "payload" => %{"msg" => 1}, "type" => "broadcast"}
 
       {socket, _} = get_connection(tenant, serializer, role: "authenticated")
       WebsocketClient.join(socket, full_topic, %{config: %{broadcast: %{self: true, ack: true}, private: true}})
       assert_receive %Message{event: "phx_reply", payload: %{"status" => "ok"}, topic: ^full_topic}, 300
 
-      WebsocketClient.send_event(socket, full_topic, "broadcast", payload)
+      WebsocketClient.send_user_broadcast(socket, full_topic, "kept", Jason.encode!(%{"n" => 1}),
+        encoding: :json,
+        metadata: %{"persist" => %{}}
+      )
+
+      assert_receive %Message{event: "phx_reply", payload: %{"status" => "ok", "response" => %{"id" => id}}}, 500
+
+      WebsocketClient.send_user_broadcast(socket, full_topic, "dropped", Jason.encode!(%{"n" => 2}),
+        encoding: :json,
+        metadata: %{}
+      )
+
+      assert_receive %Message{event: "phx_reply", payload: %{"status" => "ok"}}, 500
+
+      assert {:ok, %Postgrex.Result{rows: [[^id, "kept"]]}} =
+               Postgrex.query(db_conn, "SELECT id::text, event FROM realtime.messages WHERE topic = $1", [topic])
+    end
+
+    @tag serializer: RealtimeWeb.Socket.V2Serializer
+    test "dropping the persistence policy stops new broadcasts from being stored", %{
+      tenant: tenant,
+      db_conn: db_conn,
+      serializer: RealtimeWeb.Socket.V2Serializer = serializer
+    } do
+      allow_broadcast(db_conn)
+      allow_persistence(db_conn, "realtime.topic() LIKE 'stored:%'")
+
+      topic = "stored:#{random_string()}"
+      full_topic = "realtime:#{topic}"
+      event = "TEST"
+      body = Jason.encode!(%{"msg" => 1})
+
+      {socket, _} = get_connection(tenant, serializer, role: "authenticated")
+      WebsocketClient.join(socket, full_topic, %{config: %{broadcast: %{self: true, ack: true}, private: true}})
+      assert_receive %Message{event: "phx_reply", payload: %{"status" => "ok"}, topic: ^full_topic}, 300
+
+      WebsocketClient.send_user_broadcast(socket, full_topic, event, body,
+        encoding: :json,
+        metadata: %{"persist" => %{}}
+      )
+
       assert_receive %Message{event: "phx_reply", payload: %{"status" => "ok", "response" => %{"id" => _id}}}, 500
-      assert_receive %Message{event: "broadcast", payload: ^payload, topic: ^full_topic}, 500
 
       assert {:ok, %Postgrex.Result{rows: [[1]]}} =
                Postgrex.query(db_conn, "SELECT count(*)::int FROM realtime.messages WHERE topic = $1", [topic])
 
       Postgrex.query!(db_conn, "DROP POLICY persist_store ON realtime.messages", [])
 
+      # A fresh socket re-probes, so it picks up the dropped policy.
       {socket2, _} = get_connection(tenant, serializer, role: "authenticated")
       WebsocketClient.join(socket2, full_topic, %{config: %{broadcast: %{self: true, ack: true}, private: true}})
       assert_receive %Message{event: "phx_reply", payload: %{"status" => "ok"}, topic: ^full_topic}, 300
 
-      WebsocketClient.send_event(socket2, full_topic, "broadcast", payload)
-      assert_receive %Message{event: "broadcast", payload: ^payload, topic: ^full_topic}, 500
+      WebsocketClient.send_user_broadcast(socket2, full_topic, event, body,
+        encoding: :json,
+        metadata: %{"persist" => %{}}
+      )
+
+      assert_receive %Message{
+                       event: "phx_reply",
+                       payload: %{"status" => "error", "response" => %{"error" => "persistence_unauthorized"}}
+                     },
+                     500
 
       assert {:ok, %Postgrex.Result{rows: [[1]]}} =
                Postgrex.query(db_conn, "SELECT count(*)::int FROM realtime.messages WHERE topic = $1", [topic])
@@ -571,6 +704,47 @@ defmodule Realtime.Integration.RtChannel.BroadcastTest do
         end
 
       assert replayed == [1, 2, 3, 4, 5]
+    end
+
+    @tag policies: [:authenticated_read_broadcast_and_presence]
+    test "replays a payload that isn't an object", %{
+      tenant: tenant,
+      topic: topic,
+      db_conn: db_conn,
+      serializer: serializer
+    } do
+      values = [[1, 2, 3], "hello", 42, true, nil, false, 0, "", [], 1.5]
+
+      for value <- values do
+        Postgrex.query!(db_conn, "SELECT realtime.send($1::text::jsonb, 'event', $2::text, TRUE::bool)", [
+          Jason.encode!(value),
+          topic
+        ])
+      end
+
+      {socket, _} = get_connection(tenant, serializer, role: "authenticated")
+      topic = "realtime:#{topic}"
+
+      WebsocketClient.join(socket, topic, %{
+        config: %{private: true, broadcast: %{replay: %{limit: length(values), since: 0}}}
+      })
+
+      assert_receive %Message{event: "phx_reply", payload: %{"status" => "ok"}, topic: ^topic}, 500
+
+      replayed =
+        for _ <- values do
+          assert_receive %Message{
+                           event: "broadcast",
+                           topic: ^topic,
+                           payload: %{"payload" => payload, "meta" => %{"id" => id, "replayed" => true}}
+                         },
+                         1000
+
+          assert is_binary(id)
+          payload
+        end
+
+      assert replayed == values
     end
 
     @tag policies: [:authenticated_read_broadcast_and_presence], serializer: RealtimeWeb.Socket.V2Serializer
@@ -729,7 +903,7 @@ defmodule Realtime.Integration.RtChannel.BroadcastTest do
   describe "broadcast fan-out telemetry" do
     setup [:rls_context, :attach_fanout_telemetry]
 
-    test "a broadcast sent by a connected client is measured locally with hit=true", %{
+    test "a broadcast sent by a connected client is not measured on the sending node", %{
       tenant: tenant,
       serializer: serializer,
       fanout_ref: ref
@@ -747,22 +921,23 @@ defmodule Realtime.Integration.RtChannel.BroadcastTest do
 
       assert_receive %Message{event: "broadcast", payload: ^payload, topic: ^topic}, 500
 
-      # The sending node dispatches locally without going through the Worker, but must still
-      # emit the fan-out metric. hit=true because the node holds the client's connection.
-      assert_receive {@fanout_event, ^ref, %{local_tenant_users: count}, %{tenant: ^external_id, hit: true}}, 500
-      assert count >= 1
+      # The sending node dispatches to its own subscribers without a cross-node hop, so it
+      # emits no fan-out metric even though it holds the client's connection.
+      refute_receive {@fanout_event, ^ref, _, %{tenant: ^external_id}}
     end
 
-    test "a broadcast with no local subscribers is measured locally with hit=false", %{
+    test "a database broadcast is not measured on the publishing node", %{
       tenant: tenant,
       topic: topic,
       db_conn: db_conn,
       fanout_ref: ref
     } do
       external_id = tenant.external_id
+      db_ref = :telemetry_test.attach_event_handlers(self(), [[:realtime, :tenants, :broadcast_from_database]])
+      # No join starts Connect here, and realtime.send needs its replication connection.
+      {:ok, _} = Connect.lookup_or_start_connection(external_id)
       assert ReplicationConnection.ready?(external_id)
 
-      # No socket is connected for this tenant, so the publishing node holds no connection -> hit=false.
       value = random_string()
       event = random_string()
 
@@ -772,7 +947,10 @@ defmodule Realtime.Integration.RtChannel.BroadcastTest do
         [value, event, topic]
       )
 
-      assert_receive {@fanout_event, ^ref, %{local_tenant_users: 0}, %{tenant: ^external_id, hit: false}}, 2000
+      # The replication connection emits this event right after pubsub_broadcast returns. A fan-out
+      # event from inside that call would come from the same process, so it would arrive first.
+      assert_receive {[:realtime, :tenants, :broadcast_from_database], ^db_ref, _, %{tenant: ^external_id}}, 2000
+      refute_received {@fanout_event, ^ref, _, %{tenant: ^external_id}}
     end
   end
 
@@ -1033,6 +1211,42 @@ defmodule Realtime.Integration.RtChannel.BroadcastTest do
                      },
                      1000
     end
+
+    test "broadcast event when function 'send' is called with a payload that isn't an object", %{
+      tenant: tenant,
+      topic: topic,
+      db_conn: db_conn,
+      serializer: serializer
+    } do
+      {socket, _} = get_connection(tenant, serializer, role: "authenticated")
+      full_topic = "realtime:#{topic}"
+
+      WebsocketClient.join(socket, full_topic, %{config: %{broadcast: %{self: true}, private: false}})
+
+      assert_receive %Message{event: "phx_reply", payload: %{"status" => "ok"}}, 500
+      assert ReplicationConnection.ready?(tenant.external_id)
+
+      for value <- [[1, 2, 3], "hello", 42, true, nil, false, 0, "", [], 1.5] do
+        Postgrex.query!(db_conn, "SELECT realtime.send($1::text::jsonb, 'event', $2, FALSE)", [
+          Jason.encode!(value),
+          topic
+        ])
+
+        assert_receive %Message{
+                         event: "broadcast",
+                         payload: %{
+                           "event" => "event",
+                           "payload" => ^value,
+                           "type" => "broadcast",
+                           "meta" => %{"id" => id}
+                         },
+                         topic: ^full_topic
+                       },
+                       1000
+
+        assert is_binary(id)
+      end
+    end
   end
 
   defp attach_fanout_telemetry(_context) do
@@ -1103,16 +1317,5 @@ defmodule Realtime.Integration.RtChannel.BroadcastTest do
 
   defp create_message_policy(db_conn, name, definition) do
     Postgrex.query!(db_conn, "CREATE POLICY #{name} ON realtime.messages #{definition}", [])
-  end
-
-  # Enables the `broadcast_persistence` flag for real: the flag is created and pushed into the local
-  # FeatureFlags cache so the channel and replication connection processes read it synchronously, and
-  # torn down afterwards so it does not leak into other tests via the shared in-memory cache.
-  defp enable_broadcast_persistence_flag!(tenant) do
-    {:ok, flag} = Api.upsert_feature_flag(%{name: "broadcast_persistence", enabled: false})
-    FeatureFlags.Cache.update_cache(flag)
-    {:ok, tenant} = FeatureFlags.set_tenant_flag("broadcast_persistence", tenant.external_id, true)
-    Realtime.Tenants.Cache.update_cache(tenant)
-    on_exit(fn -> FeatureFlags.Cache.invalidate_cache("broadcast_persistence") end)
   end
 end

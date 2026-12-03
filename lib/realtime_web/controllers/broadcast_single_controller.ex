@@ -3,11 +3,13 @@ defmodule RealtimeWeb.BroadcastSingleController do
   Controller for single broadcast API endpoint.
 
   This API sends a single broadcast message using URL path parameters for topic and event.
-  Supports both JSON and binary payloads via Content-Type header.
+  Supports both JSON and binary payloads via Content-Type header. A JSON payload can be any JSON value:
+  an object, an array, a string, a number, a boolean or null.
   """
   use RealtimeWeb, :controller
   use OpenApiSpex.ControllerSpecs
 
+  alias Realtime.Messages
   alias Realtime.Tenants.Authorization
   alias Realtime.Tenants.SingleBroadcast
   alias RealtimeWeb.OpenApiSchemas.EmptyResponse
@@ -15,6 +17,7 @@ defmodule RealtimeWeb.BroadcastSingleController do
   alias RealtimeWeb.OpenApiSchemas.BroadcastSingleBinaryParams
   alias RealtimeWeb.OpenApiSchemas.TooManyRequestsResponse
   alias RealtimeWeb.OpenApiSchemas.UnprocessableEntityResponse
+  alias RealtimeWeb.RequestMetrics
 
   action_fallback(RealtimeWeb.FallbackController)
 
@@ -51,21 +54,31 @@ defmodule RealtimeWeb.BroadcastSingleController do
         required: false,
         example: false,
         description: "Whether this is a private broadcast (requires RLS authorization). Defaults to false."
+      ],
+      persist: [
+        in: :query,
+        name: "persist",
+        schema: %OpenApiSpex.Schema{type: :boolean, default: false},
+        required: false,
+        example: true,
+        description:
+          "Store the broadcast in realtime.messages for #{Messages.max_ttl_seconds()} seconds " <>
+            "(requires private and RLS authorization). Defaults to false."
+      ],
+      "persist[ttl]": [
+        in: :query,
+        name: "persist[ttl]",
+        schema: %OpenApiSpex.Schema{type: :integer, minimum: 1, maximum: Messages.max_ttl_seconds()},
+        required: false,
+        example: 3600,
+        description:
+          "Seconds to keep the broadcast in realtime.messages, from 1 to #{Messages.max_ttl_seconds()}. " <>
+            "Setting it persists the broadcast, so `persist=true` isn't needed. Values outside the range return 422. " <>
+            "If both `persist` and `persist[ttl]` are sent, the one that comes last in the query string wins."
       ]
-      # TODO: uncomment when broadcast persistence is public and ready
-      # persist: [
-      #   in: :query,
-      #   name: "persist",
-      #   schema: %OpenApiSpex.Schema{type: :boolean},
-      #   required: false,
-      #   example: false,
-      #   description:
-      #     "Whether to store the broadcast in realtime.messages (requires private and RLS authorization).
-      # Defaults to false."
-      # ]
     ],
     request_body: %OpenApiSpex.RequestBody{
-      description: "Broadcast message payload. Supports both JSON and binary formats.",
+      description: "Broadcast message payload. Supports both JSON (any JSON value) and binary formats.",
       required: true,
       content: %{
         "application/json" => %OpenApiSpex.MediaType{
@@ -90,27 +103,45 @@ defmodule RealtimeWeb.BroadcastSingleController do
     # Read from the query string only: Plug merges JSON body keys into params, so a payload
     # with a "private" or "persist" key would otherwise change how it is broadcast
     private = parse_boolean(conn.query_params["private"])
-    persist = parse_boolean(conn.query_params["persist"])
     auth_params = build_auth_params(conn, tenant)
 
-    with {:ok, payload, content_type} <- payload(conn),
-         :ok <-
-           SingleBroadcast.broadcast(auth_params, tenant, topic, event, payload, content_type,
-             private: private,
-             persist: persist
-           ) do
-      send_resp(conn, :accepted, "")
-    end
+    result =
+      RequestMetrics.track(:broadcast, :http, tenant.external_id, fn ->
+        with {:ok, persist} <- parse_persist(conn.query_params),
+             {:ok, payload, content_type} <- payload(conn) do
+          SingleBroadcast.broadcast(auth_params, tenant, topic, event, payload, content_type,
+            private: private,
+            persist: persist
+          )
+        else
+          {:error, :unprocessable_entity, _} = error ->
+            {error, RequestMetrics.classify_broadcast_error(:invalid_request)}
+        end
+      end)
+
+    with :ok <- result, do: send_resp(conn, :accepted, "")
   end
 
+  # The payload can be any JSON value, the same as realtime.send(). The JSON parser keeps the decoded body
+  # in conn.private, because body_params can't tell the array `[1]` from the object `{"_json": [1]}`.
   defp payload(%{private: %{realtime_binary_body: body}}), do: {:ok, body, :binary}
-  defp payload(conn), do: json_payload(conn.body_params)
+  defp payload(%{private: %{realtime_json_body: body}}), do: {:ok, body, :json}
+  # Plug.Parsers skips a conn whose body_params are already set, for example a Phoenix.ConnTest post
+  # with a map body. Such a body is always an object, so body_params is the payload.
+  defp payload(conn), do: {:ok, conn.body_params, :json}
 
-  # Plug.Parsers.JSON wraps a body that isn't a JSON object as %{"_json" => value}
-  defp json_payload(%{"_json" => value} = body) when map_size(body) == 1 and not is_map(value),
-    do: {:error, :unprocessable_entity, "Payload must be a JSON object"}
+  # The query string carries the same `persist` shape as the WebSocket frame, except that Plug decodes
+  # every value as a string: `persist=true` and `persist[ttl]=3600`.
+  defp parse_persist(params) do
+    case Messages.parse_persist(params["persist"]) do
+      {:error, :invalid_ttl} ->
+        {:error, :unprocessable_entity,
+         "persist ttl must be a positive integer of seconds from 1 to #{Messages.max_ttl_seconds()}"}
 
-  defp json_payload(body), do: {:ok, body, :json}
+      persist ->
+        persist
+    end
+  end
 
   defp build_auth_params(conn, tenant) do
     Authorization.build_authorization_params(%{

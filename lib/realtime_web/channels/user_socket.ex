@@ -8,7 +8,10 @@ defmodule RealtimeWeb.UserSocket do
 
   alias Realtime.Api.Tenant
   alias Realtime.Database
+  alias Realtime.GenRpc
   alias Realtime.Tenants
+  alias Realtime.TokenBucket
+  alias Realtime.UsersCounter
 
   alias RealtimeWeb.TenantRateLimiters
   alias RealtimeWeb.ChannelsAuthorization
@@ -44,7 +47,7 @@ defmodule RealtimeWeb.UserSocket do
       # An already empty socket keeps its running timer, so rejected joins can't extend it.
       {:reply, :error, reply, {%{channels: channels} = state, socket}}
       when channels == %{} and previous_channels != %{} ->
-        {:reply, :error, reply, {state, start_no_channels_timer(socket, no_channel_timeout_in_ms())}}
+        {:reply, :error, reply, {state, left_last_channel(socket, no_channel_timeout_in_ms())}}
 
       result ->
         result
@@ -123,7 +126,7 @@ defmodule RealtimeWeb.UserSocket do
           } = tenant} <- Tenants.Cache.fetch_tenant_by_external_id(external_id),
          {:ok, token} <- validate_token(token),
          jwt_secret_dec <- Tenant.decrypt_jwt_secret(jwt_secret),
-         {:ok, claims} <- ChannelsAuthorization.authorize_conn(token, jwt_secret_dec, jwt_jwks),
+         {:ok, claims} <- ChannelsAuthorization.authorize_conn(token, jwt_secret_dec, jwt_jwks, external_id),
          :ok <- TenantRateLimiters.check_tenant(tenant) do
       assigns = %RealtimeChannel.Assigns{
         claims: claims,
@@ -137,7 +140,7 @@ defmodule RealtimeWeb.UserSocket do
 
       assigns = Map.from_struct(assigns)
 
-      {:ok, assign(socket, assigns)}
+      {:ok, socket |> assign(assigns) |> put_join_bucket(tenant) |> put_broadcast_bucket() |> put_persist_bucket()}
     else
       {:error, :tenant_not_found} ->
         log_error("TenantNotFound", "Tenant not found: #{external_id}")
@@ -169,10 +172,11 @@ defmodule RealtimeWeb.UserSocket do
         Logging.log_error(socket, "ConnectionRateLimitReached", msg)
         connect_error(:too_many_connections)
 
-      {:error, :too_many_joins} ->
+      # Same code and log throttle as the joins RealtimeChannel refuses for this budget
+      {:error, :too_many_node_joins} ->
         msg = "Too many joins per second"
-        Logging.log_error(socket, "JoinsRateLimitReached", msg)
-        connect_error(:too_many_joins)
+        Logging.maybe_log_error(socket, "JoinsRateLimitReached", msg, throttle: {1, 10_000})
+        connect_error(:too_many_node_joins)
 
       error ->
         log_error("ErrorConnectingToWebsocket", error)
@@ -200,7 +204,10 @@ defmodule RealtimeWeb.UserSocket do
   defp error_response(:missing_claims), do: {401, "Fields `role` and `exp` are required in JWT"}
   defp error_response(:token_malformed), do: {401, "The token provided is not a valid JWT"}
   defp error_response(:invalid_token), do: {401, "The token provided is not a valid JWT"}
+  defp error_response(:expected_header_map), do: {401, "The token provided is not a valid JWT"}
+  defp error_response(:expected_claims_map), do: {401, "The token provided is not a valid JWT"}
   defp error_response(:signature_error), do: {401, "Failed to validate JWT signature"}
+  defp error_response(message: _, claim: claim, claim_val: _), do: {401, "JWT claim `#{claim}` is invalid"}
 
   defp error_response(:error_generating_signer),
     do: {401, "Failed to generate JWT signer, check your JWT secret or JWKS configuration"}
@@ -214,7 +221,7 @@ defmodule RealtimeWeb.UserSocket do
   defp error_response(:tenant_not_found), do: {404, "Tenant not found"}
 
   defp error_response(:too_many_connections), do: {429, "Too many connected users"}
-  defp error_response(:too_many_joins), do: {429, "Too many joins per second"}
+  defp error_response(:too_many_node_joins), do: {429, "Too many joins per second"}
 
   defp error_response(_reason), do: {500, "Error connecting to Realtime"}
 
@@ -237,6 +244,32 @@ defmodule RealtimeWeb.UserSocket do
   defp validate_token(token) when is_binary(token), do: {:ok, token}
   defp validate_token(_), do: {:error, :missing_api_key}
 
+  # While the `socket_join_limit` flag is on, every channel joined through this socket takes a token
+  # from this bucket, see `RealtimeChannel.join/3`. The burst is the tenant's channel cap, so a socket can
+  # join every channel it is allowed to hold at once, and only joins past that are limited.
+  # The cap is read here, so a changed cap applies to sockets connected afterwards.
+  defp put_join_bucket(socket, %Tenant{max_channels_per_client: max_channels}) do
+    per_second = Application.fetch_env!(:realtime, :client_join_rate_limit)[:per_second]
+    # A cap below 1 already refuses every join in `RealtimeChannel`, but a bucket needs a burst of at least 1
+    bucket = TokenBucket.per_second(max(max_channels, 1), per_second)
+
+    %{socket | private: Map.put(socket.private, :join_bucket, bucket)}
+  end
+
+  defp put_broadcast_bucket(socket) do
+    config = Application.fetch_env!(:realtime, :client_broadcast_rate_limit)
+    bucket = TokenBucket.per_second(config[:burst], config[:per_second])
+
+    %{socket | private: Map.put(socket.private, :broadcast_bucket, bucket)}
+  end
+
+  defp put_persist_bucket(socket) do
+    config = Application.fetch_env!(:realtime, :client_persist_rate_limit)
+    bucket = TokenBucket.per_second(config[:burst], config[:per_second])
+
+    %{socket | private: Map.put(socket.private, :persist_bucket, bucket)}
+  end
+
   defp connect_error(reason) do
     Process.sleep(connect_error_backoff_ms())
     {:error, reason}
@@ -246,6 +279,15 @@ defmodule RealtimeWeb.UserSocket do
 
   defp measure_traffic_interval_in_ms, do: :persistent_term.get({__MODULE__, :measure_traffic_interval_in_ms})
   defp no_channel_timeout_in_ms, do: :persistent_term.get({__MODULE__, :no_channel_timeout_in_ms})
+
+  # A socket without channels is no longer a connected user, so it frees its
+  # `max_concurrent_users` slot now instead of when the timer disconnects it. This process waits
+  # for every join to return, and `RealtimeChannel.join/3` counts the socket before it returns, so
+  # a join can't land between the empty check and the removal.
+  defp left_last_channel(socket, timeout) do
+    if tenant = socket.assigns[:tenant], do: UsersCounter.remove(socket.transport_pid, tenant)
+    start_no_channels_timer(socket, timeout)
+  end
 
   # The timer runs from the moment a socket is left without channels.
   defp start_no_channels_timer(socket, timeout) do
@@ -260,7 +302,7 @@ defmodule RealtimeWeb.UserSocket do
   defp restart_if_no_channels(result, _timeout), do: result
 
   defp restart({%{channels: channels} = state, socket}, timeout) when channels == %{},
-    do: {state, start_no_channels_timer(socket, timeout)}
+    do: {state, left_last_channel(socket, timeout)}
 
   defp restart(state, _timeout), do: state
 
@@ -308,26 +350,78 @@ defmodule RealtimeWeb.UserSocket do
   @spec subscribers_id(String.t()) :: String.t()
   def subscribers_id(tenant), do: "user_socket:" <> tenant
 
+  @disconnect_msg %Phoenix.Socket.Broadcast{
+    event: "system",
+    payload: %{extension: "system", status: "ok", message: "Server requested disconnect"}
+  }
+
   @spec disconnect(binary()) :: :ok
   def disconnect(tenant_external_id) do
-    Logger.warning("Disconnecting all sockets for tenant #{tenant_external_id}",
-      external_id: tenant_external_id,
-      project: tenant_external_id
-    )
-
-    disconnect_msg = %Phoenix.Socket.Broadcast{
-      event: "system",
-      payload: %{extension: "system", status: "ok", message: "Server requested disconnect"}
-    }
+    log_disconnect(tenant_external_id)
 
     Phoenix.PubSub.broadcast!(
       Realtime.PubSub,
       "realtime:operations:" <> tenant_external_id,
-      disconnect_msg,
+      @disconnect_msg,
       MessageDispatcher
     )
 
     Phoenix.PubSub.broadcast(Realtime.PubSub, subscribers_id(tenant_external_id), :socket_drain)
     :ok
+  end
+
+  @doc """
+  Disconnects all sockets of a tenant like `disconnect/1`, then kills the ones still connected once the
+  `:socket_kill_delay_ms` grace period (`SOCKET_KILL_DELAY_MS`) is over.
+
+  A single cast to every node: each one drains its own sockets and kills the leftovers on its own timer. The kill is a
+  backstop for the drain, which a transport only acts on once it gets through its mailbox, and which a socket that
+  connected just before the tenant change landed never sees.
+  """
+  @spec disconnect_and_kill(binary()) :: :ok
+  def disconnect_and_kill(tenant_external_id) do
+    log_disconnect(tenant_external_id)
+    delay = Application.fetch_env!(:realtime, :socket_kill_delay_ms)
+    GenRpc.multicast(__MODULE__, :disconnect_and_kill_local, [tenant_external_id, delay])
+  end
+
+  @doc false
+  @spec disconnect_and_kill_local(binary(), non_neg_integer()) :: :ok
+  def disconnect_and_kill_local(tenant_external_id, delay) do
+    Phoenix.PubSub.local_broadcast(
+      Realtime.PubSub,
+      "realtime:operations:" <> tenant_external_id,
+      @disconnect_msg,
+      MessageDispatcher
+    )
+
+    Phoenix.PubSub.local_broadcast(Realtime.PubSub, subscribers_id(tenant_external_id), :socket_drain)
+    {:ok, _} = :timer.apply_after(delay, __MODULE__, :kill_local, [tenant_external_id])
+    :ok
+  end
+
+  @doc "Kills the sockets of a tenant connected to this node."
+  @spec kill_local(binary()) :: :ok
+  def kill_local(tenant_external_id) do
+    # Every transport subscribes to its socket id on init, so this also finds sockets without channels
+    pids = for {pid, _} <- Registry.lookup(Realtime.PubSub, subscribers_id(tenant_external_id)), do: pid
+
+    if pids != [] do
+      Logger.warning("Killing #{length(pids)} sockets still connected for tenant #{tenant_external_id}",
+        external_id: tenant_external_id,
+        project: tenant_external_id
+      )
+
+      Enum.each(pids, &Process.exit(&1, :kill))
+    end
+
+    :ok
+  end
+
+  defp log_disconnect(tenant_external_id) do
+    Logger.warning("Disconnecting all sockets for tenant #{tenant_external_id}",
+      external_id: tenant_external_id,
+      project: tenant_external_id
+    )
   end
 end

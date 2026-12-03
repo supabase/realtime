@@ -1,6 +1,6 @@
 defmodule Realtime.Tenants.AuthorizationTest do
   # Every check runs against both implementations: the realtime.authorize function and the
-  # transaction it replaces.
+  # transaction fallback, forced by dropping realtime.authorize.
   use RealtimeWeb.ConnCase,
     async: true,
     parameterize: [%{authorize_function: false}, %{authorize_function: true}]
@@ -13,14 +13,13 @@ defmodule Realtime.Tenants.AuthorizationTest do
 
   alias Realtime.Api.Message
   alias Realtime.Database
-  alias Realtime.FeatureFlags
   alias Realtime.Tenants.Repo
   alias Realtime.Tenants.Authorization
   alias Realtime.Tenants.Authorization.Policies
   alias Realtime.Tenants.Authorization.Policies.BroadcastPolicies
   alias Realtime.Tenants.Authorization.Policies.PresencePolicies
 
-  setup [:checkout_tenant_and_connect, :rls_context, :use_authorize_function]
+  setup [:checkout_tenant, :rls_context, :use_authorize_function]
 
   describe "get_authorizations/3" do
     @tag role: "authenticated",
@@ -111,6 +110,134 @@ defmodule Realtime.Tenants.AuthorizationTest do
       # The persistence policy lands on broadcast.persist, leaving broadcast.write unevaluated.
       assert %Policies{
                broadcast: %BroadcastPolicies{read: nil, write: nil, persist: true},
+               presence: %PresencePolicies{read: nil, write: nil}
+             } == policies
+    end
+
+    @tag role: "authenticated",
+         sub: "11111111-1111-1111-1111-111111111111",
+         policies: [:authenticated_write_broadcast, :authenticated_write_persistence_via_jwt]
+    test "a persistence policy can authorize from auth.jwt()", context do
+      {:ok, policies} =
+        Authorization.get_write_authorizations(
+          %Policies{},
+          context.db_conn,
+          context.authorization_context,
+          :persistence
+        )
+
+      assert %Policies{broadcast: %BroadcastPolicies{persist: true}} = policies
+    end
+
+    @tag role: "authenticated",
+         sub: "11111111-1111-1111-1111-111111111111",
+         policies: [:authenticated_write_broadcast, :authenticated_write_persistence_via_jwt]
+    test "that policy denies a different sub", context do
+      # Same policy, a token for somebody else. `auth.jwt()` has to read the live claims for this
+      # to come back denied.
+      other =
+        Authorization.build_authorization_params(%{
+          tenant_id: context.authorization_context.tenant_id,
+          topic: context.topic,
+          headers: [{"header-1", "value-1"}],
+          claims: %{sub: "22222222-2222-2222-2222-222222222222", role: "authenticated"},
+          role: "authenticated",
+          sub: "22222222-2222-2222-2222-222222222222"
+        })
+
+      {:ok, policies} =
+        Authorization.get_write_authorizations(%Policies{}, context.db_conn, other, :persistence)
+
+      assert %Policies{broadcast: %BroadcastPolicies{persist: false}} = policies
+    end
+
+    @tag role: "anon", policies: [:anon_write_persistence]
+    test "a to anon policy authorizes persistence for the anon role", context do
+      {:ok, policies} =
+        Authorization.get_write_authorizations(
+          %Policies{},
+          context.db_conn,
+          context.authorization_context,
+          :persistence
+        )
+
+      assert %Policies{broadcast: %BroadcastPolicies{persist: true}} = policies
+    end
+
+    @tag role: "authenticated", policies: [:anon_write_persistence]
+    test "a to anon policy does not authorize an authenticated user", context do
+      {:ok, policies} =
+        Authorization.get_write_authorizations(
+          %Policies{},
+          context.db_conn,
+          context.authorization_context,
+          :persistence
+        )
+
+      assert %Policies{broadcast: %BroadcastPolicies{persist: false}} = policies
+    end
+
+    @tag role: "authenticated", policies: [:permanent_write_persistence]
+    test "a permanent user is authorized when is_anonymous is absent", context do
+      {:ok, policies} =
+        Authorization.get_write_authorizations(
+          %Policies{},
+          context.db_conn,
+          context.authorization_context,
+          :persistence
+        )
+
+      assert %Policies{broadcast: %BroadcastPolicies{persist: true}} = policies
+    end
+
+    @tag role: "authenticated", policies: [:permanent_write_persistence]
+    test "an anonymous user is refused by the same policy", context do
+      # Anonymous sign-in is still the `authenticated` role. Only the claim tells them apart.
+      guest =
+        Authorization.build_authorization_params(%{
+          tenant_id: context.authorization_context.tenant_id,
+          topic: context.topic,
+          headers: [{"header-1", "value-1"}],
+          claims: %{sub: context.sub, role: "authenticated", is_anonymous: true},
+          role: "authenticated",
+          sub: context.sub
+        })
+
+      {:ok, policies} =
+        Authorization.get_write_authorizations(%Policies{}, context.db_conn, guest, :persistence)
+
+      assert %Policies{broadcast: %BroadcastPolicies{persist: false}} = policies
+    end
+
+    @tag role: "authenticated", policies: [:authenticated_write_broadcast, :authenticated_write_persistence]
+    test "probes several extensions in one call", context do
+      {:ok, policies} =
+        Authorization.get_write_authorizations(
+          %Policies{},
+          context.db_conn,
+          context.authorization_context,
+          [:broadcast, :persistence]
+        )
+
+      assert %Policies{
+               broadcast: %BroadcastPolicies{read: nil, write: true, persist: true},
+               presence: %PresencePolicies{read: nil, write: nil}
+             } == policies
+    end
+
+    @tag role: "authenticated", policies: [:authenticated_write_broadcast]
+    test "a denial in a batch does not stop the remaining extensions", context do
+      {:ok, policies} =
+        Authorization.get_write_authorizations(
+          %Policies{},
+          context.db_conn,
+          context.authorization_context,
+          [:persistence, :broadcast]
+        )
+
+      # The persistence probe is denied first, and the broadcast probe after it still answers.
+      assert %Policies{
+               broadcast: %BroadcastPolicies{read: nil, write: true, persist: false},
                presence: %PresencePolicies{read: nil, write: nil}
              } == policies
     end
@@ -224,6 +351,65 @@ defmodule Realtime.Tenants.AuthorizationTest do
     end
   end
 
+  describe "get_write_authorizations/4 extension validation" do
+    test "an unknown extension is refused", context do
+      assert_raise ArgumentError, ~r/unknown write extensions \[:bogus\]/, fn ->
+        write_authorizations(context, [:bogus])
+      end
+    end
+
+    test "a known extension alongside an unknown one names only the unknown", context do
+      assert_raise ArgumentError, ~r/unknown write extensions \[:bogus\]/, fn ->
+        write_authorizations(context, [:broadcast, :bogus])
+      end
+    end
+
+    test "a string is not an extension", context do
+      assert_raise ArgumentError, ~r/unknown write extensions \["broadcast"\]/, fn ->
+        write_authorizations(context, ["broadcast"])
+      end
+    end
+
+    test "an empty list probes nothing, so it is refused", context do
+      assert_raise ArgumentError, ~r/expected at least one of/, fn ->
+        write_authorizations(context, [])
+      end
+    end
+
+    test "a single unknown extension matches no clause", context do
+      assert_raise FunctionClauseError, fn ->
+        write_authorizations(context, :bogus)
+      end
+    end
+  end
+
+  # Only the INSERT policies decide a write. realtime.authorize reads probes back only for reads, so
+  # a write plans no SELECT as the user's role, as on the transaction path.
+  describe "a write does not depend on the SELECT policies" do
+    @tag role: "authenticated", policies: [:authenticated_write_broadcast]
+    test "a role without SELECT on realtime.messages can write", context do
+      Postgrex.query!(context.db_conn, "REVOKE SELECT ON realtime.messages FROM authenticated", [])
+
+      assert {:ok, %Policies{broadcast: %BroadcastPolicies{write: true}}} = write_authorizations(context, :broadcast)
+    end
+
+    @tag role: "authenticated", policies: [:authenticated_write_broadcast]
+    test "a SELECT policy that raises when planned does not fail a write", context do
+      # Postgres folds the constant 1 / 0 when it plans a query that this policy applies to.
+      Postgrex.query!(
+        context.db_conn,
+        ~s[CREATE POLICY "authenticated_read_divides_by_zero" ON realtime.messages FOR SELECT TO authenticated USING (1 / 0 = 1)],
+        []
+      )
+
+      assert {:ok, %Policies{broadcast: %BroadcastPolicies{write: true}}} = write_authorizations(context, :broadcast)
+
+      # A read still plans it.
+      assert {:error, :rls_policy_error, %Postgrex.Error{postgres: %{code: :division_by_zero}}} =
+               Authorization.get_read_authorizations(%Policies{}, context.db_conn, context.authorization_context)
+    end
+  end
+
   describe "database error" do
     @tag role: "authenticated",
          policies: [
@@ -234,6 +420,9 @@ defmodule Realtime.Tenants.AuthorizationTest do
     test "handles small pool size", context do
       db_conn = saturable_conn(context.tenant)
       TestHelpers.hold_connections!(db_conn)
+
+      # The pool times out on the realtime.authorize query, so assert that no check reaches the transaction fallback.
+      reject(&Database.transaction/4)
 
       log =
         capture_log(fn ->
@@ -265,10 +454,8 @@ defmodule Realtime.Tenants.AuthorizationTest do
 
       external_id = context.tenant.external_id
 
-      # A transaction logs the checkout failure; a single query returns it as an error.
-      unless context.authorize_function do
-        assert log =~ "project=#{external_id} external_id=#{external_id} [error] ErrorExecutingTransaction"
-      end
+      # async test, make sure it's our log entry
+      refute log =~ ~r/external_id=#{external_id}.*ErrorExecutingTransaction/
 
       assert log =~
                "project=#{external_id} external_id=#{external_id} [critical] IncreaseConnectionPool: Too many database timeouts"
@@ -483,12 +670,19 @@ defmodule Realtime.Tenants.AuthorizationTest do
     end
   end
 
-  defp use_authorize_function(%{authorize_function: enabled?}) do
-    stub(FeatureFlags, :enabled?, fn
-      "use_authorize_function", _tenant_id -> enabled?
-      name, tenant_id -> call_original(FeatureFlags, :enabled?, [name, tenant_id])
-    end)
+  defp write_authorizations(context, extensions) do
+    Authorization.get_write_authorizations(
+      %Policies{},
+      context.db_conn,
+      context.authorization_context,
+      extensions
+    )
+  end
 
+  defp use_authorize_function(%{authorize_function: true}), do: :ok
+
+  defp use_authorize_function(%{authorize_function: false, db_conn: db_conn}) do
+    Postgrex.query!(db_conn, "DROP FUNCTION realtime.authorize", [])
     :ok
   end
 

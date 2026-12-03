@@ -160,14 +160,6 @@ defmodule Realtime.PromEx.Plugins.Tenant do
           measurement: :count,
           description: "Number of Postgres Changes rows the poller broadcast to subscribers.",
           tags: [:tenant]
-        ),
-        sum(
-          [:realtime, :replication, :poller, :changes, :skip],
-          event_name: [:realtime, :replication, :poller, :changes, :skip],
-          measurement: :count,
-          description:
-            "Number of Postgres Changes rows skipped without broadcasting, tagged by reason. reason=rate_limited means the tenant's db events-per-second limit was triggered.",
-          tags: [:tenant, :reason]
         )
       ]
     )
@@ -210,8 +202,8 @@ defmodule Realtime.PromEx.Plugins.Tenant do
         ),
         sum(
           [:realtime, :channel, :joins],
-          event_name: [:realtime, :rate_counter, :channel, :joins],
-          measurement: :sum,
+          event_name: [:realtime, :channel, :joins],
+          measurement: :count,
           description: "Sum of Realtime Channel joins.",
           tags: [:tenant]
         ),
@@ -267,12 +259,19 @@ defmodule Realtime.PromEx.Plugins.Tenant do
         ),
         distribution(
           [:realtime, :tenants, :replay],
-          event_name: [:realtime, :tenants, :replay],
+          event_name: [:realtime, :broadcast, :replay],
           measurement: :latency,
           unit: :millisecond,
           description: "Latency of broadcast replay",
           tags: [:tenant],
           reporter_options: [peep_bucket_calculator: Latency.Buckets]
+        ),
+        sum(
+          [:realtime, :broadcast, :replay, :messages],
+          event_name: [:realtime, :broadcast, :replay],
+          measurement: :messages,
+          description: "Sum of broadcast messages read from realtime.messages to replay on private channel joins.",
+          tags: [:tenant]
         )
       ]
     )

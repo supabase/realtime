@@ -173,6 +173,7 @@ defmodule TestTenantDb do
 
         case probe(port) do
           :ok ->
+            report_if_killed(worker, port)
             {:ok, port}
 
           {:error, reason} ->
@@ -256,6 +257,43 @@ defmodule TestTenantDb do
     report
   end
 
+  # A test whose database connection dies is killed, not failed: Postgrex pools started with
+  # `backoff_type: :stop` give up, `DBConnection.Watcher` kills the pool and the `:killed`
+  # travels the link to the test process. ExUnit then reports a bare
+  # `** (EXIT from #PID<...>) killed`, and the captured log dies with the test process.
+  #
+  # So capture the database's side of the story while the container still exists. The on_exit
+  # is registered after the one releasing the worker, so it runs first.
+  defp report_if_killed(worker, port) do
+    test_pid = self()
+
+    watcher =
+      spawn(fn ->
+        ref = Process.monitor(test_pid)
+
+        receive do
+          {:DOWN, ^ref, :process, ^test_pid, :killed} -> report_killed(test_pid, worker, port)
+          {:DOWN, ^ref, :process, ^test_pid, _reason} -> :ok
+        end
+      end)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      ref = Process.monitor(watcher)
+      receive do: ({:DOWN, ^ref, :process, ^watcher, _reason} -> :ok)
+    end)
+  end
+
+  defp report_killed(test_pid, worker, port) do
+    {label, details} = Backend.current().diagnose(worker)
+    at = DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()
+
+    IO.puts(:stderr, """
+    [TestTenantDb] test process #{inspect(test_pid)} was killed at #{at} while holding tenant database #{label} (port #{port}).
+    If it was not an ExUnit timeout, a database pool linked to it most likely lost its connection.
+    #{details}
+    """)
+  end
+
   defp probe(port, attempts \\ @probe_attempts) do
     case Probe.check_port(port) do
       :ok ->
@@ -312,26 +350,30 @@ defmodule TestTenantDb do
           end
         end)
 
-        if run_migrations? do
-          case run_migrations(tenant) do
-            {:ok, count} ->
-              :ok = Realtime.Tenants.create_messages_partitions(conn)
+        tenant =
+          if run_migrations? do
+            case run_migrations(tenant) do
+              {:ok, count} ->
+                :ok = Realtime.Tenants.create_messages_partitions(conn)
 
-              {:ok, tenant} =
-                repo_run(mode, fn ->
-                  Realtime.Api.update_tenant_by_external_id(tenant.external_id, %{migrations_ran: count})
-                end)
+                {:ok, tenant} =
+                  repo_run(mode, fn ->
+                    Realtime.Api.update_tenant_by_external_id(tenant.external_id, %{migrations_ran: count})
+                  end)
 
-              if mode == :sandbox, do: Realtime.Tenants.Cache.invalidate_tenant_cache(tenant.external_id)
+                tenant
 
-              tenant
-
-            error ->
-              raise "Failed to run migrations: #{inspect(error)}"
+              error ->
+                raise "Failed to run migrations: #{inspect(error)}"
+            end
+          else
+            tenant
           end
-        else
-          tenant
-        end
+
+        # In async tests only the test process can read the sandboxed tenant row, so sockets, channels
+        # and Connect rely on this entry. Api's own cache updates are casts that can land late.
+        Realtime.Tenants.Cache.update_cache(tenant)
+        tenant
       after
         GenServer.stop(conn)
       end

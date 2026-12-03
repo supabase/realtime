@@ -14,6 +14,7 @@ defmodule RealtimeWeb.RealtimeChannelTest do
   alias Realtime.Tenants.Connect
   alias Realtime.RateCounter
   alias Realtime.Tenants
+  alias Realtime.TokenBucket
   alias RealtimeWeb.UserSocket
 
   setup do
@@ -21,7 +22,6 @@ defmodule RealtimeWeb.RealtimeChannelTest do
     {:ok, db_conn} = Realtime.Database.connect(tenant, "realtime_test", :stop)
     Integrations.setup_postgres_changes(db_conn)
     GenServer.stop(db_conn)
-    Realtime.Tenants.Cache.update_cache(tenant)
     {:ok, tenant: tenant}
   end
 
@@ -394,6 +394,30 @@ defmodule RealtimeWeb.RealtimeChannelTest do
 
   describe "broadcast" do
     @describetag policies: [:authenticated_all_topic_read]
+
+    test "send-only broadcasts restart an idle events rate counter", %{tenant: tenant} do
+      jwt = Generators.generate_jwt_token(tenant)
+      {:ok, socket} = connect(UserSocket, %{}, conn_opts(tenant, jwt))
+      config = %{"broadcast" => %{"ack" => true, "self" => false}}
+      assert {:ok, _, socket} = subscribe_and_join(socket, "realtime:test", %{"config" => config})
+
+      args = Tenants.events_per_second_rate(tenant)
+      [{pid, _}] = Registry.lookup(Realtime.Registry.Unique, {RateCounter, :rate_counter, args.id})
+      assert {:ok, %RateCounter{sum: 0}} = RateCounterHelper.tick!(args)
+      monitor = Process.monitor(pid)
+      send(pid, :idle_shutdown)
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
+      assert_eventually RateCounter.find(args.id) == {:error, :not_found}, timeout: 3_000
+
+      for value <- 1..3 do
+        ref = push(socket, "broadcast", %{"event" => "message", "payload" => %{"value" => value}})
+        assert_reply ref, :ok, %{}
+      end
+
+      Server.socket(socket.channel_pid)
+      assert {:ok, %RateCounter{}} = RateCounter.find(args.id)
+      assert {:ok, %RateCounter{sum: 3}} = RateCounterHelper.tick!(args)
+    end
 
     test "broadcast map payload", %{tenant: tenant} do
       jwt = Generators.generate_jwt_token(tenant)
@@ -1193,6 +1217,370 @@ defmodule RealtimeWeb.RealtimeChannelTest do
     end
   end
 
+  describe "joins per socket" do
+    setup %{tenant: tenant} do
+      # Starts the tenant database connection so the joins below don't wait for it
+      jwt = Generators.generate_jwt_token(tenant)
+      {:ok, %Socket{} = socket} = connect(UserSocket, %{}, conn_opts(tenant, jwt))
+      assert {:ok, _, %Socket{}} = subscribe_and_join(socket, "realtime:warmup", %{})
+
+      stub_socket_join_limit_flag(true)
+      :ok
+    end
+
+    test "the bucket refills at the configured rate and holds the tenant's channel cap", %{tenant: tenant} do
+      Realtime.Tenants.Cache.update_cache(%{tenant | max_channels_per_client: 4})
+      jwt = Generators.generate_jwt_token(tenant)
+      {:ok, %Socket{} = socket} = connect(UserSocket, %{}, conn_opts(tenant, jwt))
+
+      interval = div(1_000_000, Application.fetch_env!(:realtime, :client_join_rate_limit)[:per_second])
+      tolerance = 3 * interval
+
+      assert %TokenBucket{interval: ^interval, tolerance: ^tolerance} = socket.private.join_bucket
+    end
+
+    test "the bucket holds at least one join when the tenant's channel cap is below 1", %{tenant: tenant} do
+      Realtime.Tenants.Cache.update_cache(%{tenant | max_channels_per_client: 0})
+      jwt = Generators.generate_jwt_token(tenant)
+      {:ok, %Socket{} = socket} = connect(UserSocket, %{}, conn_opts(tenant, jwt))
+
+      assert %TokenBucket{tolerance: 0} = socket.private.join_bucket
+    end
+
+    test "rejects joins once the socket used its burst and keeps the socket connected", %{tenant: tenant} do
+      jwt = Generators.generate_jwt_token(tenant)
+      {:ok, %Socket{} = socket} = connect(UserSocket, %{"log_level" => "error"}, conn_opts(tenant, jwt))
+      socket = put_join_bucket(socket, 1, 2)
+
+      assert {:ok, _, %Socket{channel_pid: channel_pid}} = subscribe_and_join(socket, "realtime:test1", %{})
+      assert {:ok, _, %Socket{}} = subscribe_and_join(socket, "realtime:test2", %{})
+
+      # Nothing past the bucket runs for a rejected join
+      reject(&Realtime.Tenants.Cache.fetch_tenant_by_external_id/1)
+
+      log =
+        capture_log(fn ->
+          assert {:error, %{reason: "SocketJoinRateLimitReached: Too many joins on this socket"}} =
+                   subscribe_and_join(socket, "realtime:test3", %{})
+        end)
+
+      assert log =~ "SocketJoinRateLimitReached"
+      assert Process.alive?(channel_pid)
+      refute_received %Phoenix.Socket.Broadcast{event: "disconnect"}
+    end
+
+    test "joins rejected for other reasons still take a token", %{tenant: tenant} do
+      jwt = Generators.generate_jwt_token(tenant)
+      {:ok, %Socket{} = socket} = connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, jwt))
+      socket = put_join_bucket(socket, 1, 1)
+
+      Realtime.Tenants.Cache.update_cache(%{tenant | private_only: true})
+      capture_log(fn -> assert {:error, _} = subscribe_and_join(socket, "realtime:test1", %{}) end)
+      Realtime.Tenants.Cache.update_cache(tenant)
+
+      assert {:error, %{reason: "SocketJoinRateLimitReached: Too many joins on this socket"}} =
+               subscribe_and_join(socket, "realtime:test2", %{})
+    end
+
+    test "each socket has its own bucket", %{tenant: tenant} do
+      jwt = Generators.generate_jwt_token(tenant)
+      {:ok, %Socket{} = socket_1} = connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, jwt))
+      {:ok, %Socket{} = socket_2} = connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, jwt))
+
+      drain_join_bucket(socket_1)
+
+      assert {:error, %{reason: "SocketJoinRateLimitReached: " <> _}} =
+               subscribe_and_join(socket_1, "realtime:test1", %{})
+
+      assert {:ok, _, %Socket{}} = subscribe_and_join(socket_2, "realtime:test1", %{})
+    end
+
+    test "joins are allowed again as the bucket refills", %{tenant: tenant} do
+      jwt = Generators.generate_jwt_token(tenant)
+      {:ok, %Socket{} = socket} = connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, jwt))
+      socket = put_join_bucket(socket, 20, 1)
+
+      assert {:ok, _, %Socket{}} = subscribe_and_join(socket, "realtime:test1", %{})
+
+      # A join can take longer than the 50ms refill interval, so take whatever refilled meanwhile
+      drain_join_bucket(socket)
+
+      assert {:error, %{reason: "SocketJoinRateLimitReached: " <> _}} =
+               subscribe_and_join(socket, "realtime:test2", %{})
+
+      Process.sleep(100)
+
+      assert {:ok, _, %Socket{}} = subscribe_and_join(socket, "realtime:test2", %{})
+    end
+
+    test "does not limit joins while the flag is off", %{tenant: tenant} do
+      stub_socket_join_limit_flag(false)
+      jwt = Generators.generate_jwt_token(tenant)
+      {:ok, %Socket{} = socket} = connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, jwt))
+      socket = put_join_bucket(socket, 1, 1)
+
+      assert {:ok, _, %Socket{}} = subscribe_and_join(socket, "realtime:test1", %{})
+      assert {:ok, _, %Socket{}} = subscribe_and_join(socket, "realtime:test2", %{})
+      assert :ok = TokenBucket.take(socket.private.join_bucket)
+    end
+
+    test "switching the flag off lets the next join through", %{tenant: tenant} do
+      jwt = Generators.generate_jwt_token(tenant)
+      {:ok, %Socket{} = socket} = connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, jwt))
+      socket = put_join_bucket(socket, 1, 1)
+
+      assert {:ok, _, %Socket{}} = subscribe_and_join(socket, "realtime:test1", %{})
+
+      assert {:error, %{reason: "SocketJoinRateLimitReached: " <> _}} =
+               subscribe_and_join(socket, "realtime:test2", %{})
+
+      stub_socket_join_limit_flag(false)
+
+      assert {:ok, _, %Socket{}} = subscribe_and_join(socket, "realtime:test2", %{})
+    end
+
+    test "logs every rejection", %{tenant: tenant} do
+      jwt = Generators.generate_jwt_token(tenant)
+      {:ok, %Socket{} = socket} = connect(UserSocket, %{"log_level" => "error"}, conn_opts(tenant, jwt))
+      socket = put_join_bucket(socket, 1, 1)
+
+      assert {:ok, _, %Socket{}} = subscribe_and_join(socket, "realtime:test1", %{})
+
+      log =
+        capture_log(fn ->
+          for topic <- ["realtime:test2", "realtime:test3", "realtime:test4"] do
+            assert {:error, %{reason: "SocketJoinRateLimitReached: " <> _}} = subscribe_and_join(socket, topic, %{})
+          end
+        end)
+
+      # Async tests log too, so only this tenant's lines count
+      rejections =
+        log
+        |> String.split("\n")
+        |> Enum.count(&(&1 =~ "SocketJoinRateLimitReached" and &1 =~ "external_id=#{tenant.external_id}"))
+
+      assert rejections == 3
+    end
+  end
+
+  @channel_error_event [:realtime, :channel, :error]
+  @broadcast_limit_code "MessagePerSecondRateLimitReached"
+  @broadcast_ack_config %{"broadcast" => %{"ack" => true, "self" => false}}
+
+  describe "broadcasts per socket" do
+    @describetag policies: [:authenticated_all_topic_read]
+
+    setup %{tenant: tenant} do
+      stub_socket_broadcast_limit_flag(true)
+      telemetry_ref = :telemetry_test.attach_event_handlers(self(), [@channel_error_event])
+      jwt = Generators.generate_jwt_token(tenant)
+      {:ok, %Socket{} = socket} = connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, jwt))
+
+      {:ok, socket: socket, telemetry_ref: telemetry_ref, tenant_id: tenant.external_id}
+    end
+
+    test "the bucket holds the configured burst and refills at the configured rate", %{socket: socket} do
+      config = Application.fetch_env!(:realtime, :client_broadcast_rate_limit)
+      interval = div(1_000_000, config[:per_second])
+      tolerance = (config[:burst] - 1) * interval
+
+      assert %TokenBucket{interval: ^interval, tolerance: ^tolerance} = socket.private.broadcast_bucket
+    end
+
+    test "logs nothing for broadcasts within the bucket", context do
+      %{socket: socket, telemetry_ref: telemetry_ref, tenant_id: tenant_id} = context
+      socket = put_broadcast_bucket(socket, 1, 2)
+      assert {:ok, _, socket} = subscribe_and_join(socket, "realtime:test", %{"config" => @broadcast_ack_config})
+
+      for _ <- 1..2 do
+        ref = push(socket, "broadcast", %{"event" => "my_event", "payload" => %{}})
+        assert_reply ref, :ok, %{}
+      end
+
+      refute_received {@channel_error_event, ^telemetry_ref, _, %{code: @broadcast_limit_code, tenant: ^tenant_id}}
+    end
+
+    test "logs a broadcast over the limit, waits for the bucket to refill and then sends it", context do
+      %{socket: socket, telemetry_ref: telemetry_ref, tenant_id: tenant_id} = context
+      # One token every 200 ms
+      socket = put_broadcast_bucket(socket, 5, 1)
+      config = %{"broadcast" => %{"ack" => true, "self" => true}}
+      assert {:ok, _, socket} = subscribe_and_join(socket, "realtime:test", %{"config" => config})
+
+      ref = push(socket, "broadcast", %{"event" => "my_event", "payload" => %{"n" => 1}})
+      assert_reply ref, :ok, %{}
+      sent_at = System.monotonic_time(:millisecond)
+
+      log =
+        capture_log(fn ->
+          ref = push(socket, "broadcast", %{"event" => "my_event", "payload" => %{"n" => 2}})
+          assert_reply ref, :ok, %{}, 1_000
+        end)
+
+      assert System.monotonic_time(:millisecond) - sent_at >= 150
+      assert log =~ "MessagePerSecondRateLimitReached: Too many broadcasts on this socket"
+      assert_receive %Socket.Message{event: "broadcast", payload: %{"payload" => %{"n" => 2}}}
+
+      assert_received {@channel_error_event, ^telemetry_ref, %{count: 1},
+                       %{code: @broadcast_limit_code, tenant: ^tenant_id}}
+    end
+
+    test "logs every delayed broadcast", context do
+      %{socket: socket, telemetry_ref: telemetry_ref, tenant_id: tenant_id} = context
+      socket = put_broadcast_bucket(socket, 10, 1)
+      assert {:ok, _, socket} = subscribe_and_join(socket, "realtime:test", %{"config" => @broadcast_ack_config})
+
+      log =
+        capture_log(fn ->
+          for _ <- 1..4 do
+            ref = push(socket, "broadcast", %{"event" => "my_event", "payload" => %{}})
+            assert_reply ref, :ok, %{}, 1_000
+          end
+        end)
+
+      assert log |> String.split("Too many broadcasts on this socket") |> length() == 4
+
+      events =
+        for _ <- 1..3 do
+          assert_received {@channel_error_event, ^telemetry_ref, %{count: 1},
+                           %{code: @broadcast_limit_code, tenant: ^tenant_id}}
+        end
+
+      assert length(events) == 3
+    end
+
+    test "limits a private broadcast before it reaches the tenant database", context do
+      %{socket: socket, telemetry_ref: telemetry_ref, tenant_id: tenant_id} = context
+      socket = put_broadcast_bucket(socket, 10, 1)
+      config = %{"private" => true, "broadcast" => %{"ack" => true}}
+
+      assert %Socket{channel_pid: channel_pid} =
+               socket = subscribe_and_join!(socket, "realtime:test", %{"config" => config})
+
+      :ok = TokenBucket.take(socket.private.broadcast_bucket)
+
+      log =
+        capture_log(fn ->
+          expect(Connect, :lookup_or_start_connection, fn _ -> {:error, :rpc_error, :timeout} end)
+          allow(Connect, self(), channel_pid)
+
+          ref = push(socket, "broadcast", %{"event" => "my_event", "payload" => %{}})
+          assert_receive %Socket.Reply{ref: ^ref, status: :error, payload: %{error: :unable_to_handle_broadcast}}, 500
+        end)
+
+      assert log =~ "UnableToHandleBroadcast"
+
+      assert_received {@channel_error_event, ^telemetry_ref, %{count: 1},
+                       %{code: @broadcast_limit_code, tenant: ^tenant_id}}
+    end
+
+    test "all channels of a socket share its bucket", context do
+      %{socket: socket, telemetry_ref: telemetry_ref, tenant_id: tenant_id} = context
+      socket = put_broadcast_bucket(socket, 10, 1)
+      assert {:ok, _, socket_1} = subscribe_and_join(socket, "realtime:test1", %{"config" => @broadcast_ack_config})
+      assert {:ok, _, socket_2} = subscribe_and_join(socket, "realtime:test2", %{"config" => @broadcast_ack_config})
+
+      ref = push(socket_1, "broadcast", %{"event" => "my_event", "payload" => %{}})
+      assert_reply ref, :ok, %{}
+      refute_received {@channel_error_event, ^telemetry_ref, _, %{code: @broadcast_limit_code, tenant: ^tenant_id}}
+
+      ref = push(socket_2, "broadcast", %{"event" => "my_event", "payload" => %{}})
+      assert_reply ref, :ok, %{}, 1_000
+
+      assert_received {@channel_error_event, ^telemetry_ref, %{count: 1},
+                       %{code: @broadcast_limit_code, tenant: ^tenant_id}}
+    end
+
+    test "each socket has its own bucket", %{tenant: tenant} = context do
+      %{socket: socket_1, telemetry_ref: telemetry_ref, tenant_id: tenant_id} = context
+      jwt = Generators.generate_jwt_token(tenant)
+      {:ok, %Socket{} = socket_2} = connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, jwt))
+      empty_broadcast_bucket(socket_1)
+
+      assert {:ok, _, socket_2} = subscribe_and_join(socket_2, "realtime:test", %{"config" => @broadcast_ack_config})
+      ref = push(socket_2, "broadcast", %{"event" => "my_event", "payload" => %{}})
+
+      assert_reply ref, :ok, %{}
+      refute_received {@channel_error_event, ^telemetry_ref, _, %{code: @broadcast_limit_code, tenant: ^tenant_id}}
+    end
+
+    test "stops the channel when more than twice the burst is queued behind an empty bucket", context do
+      %{socket: socket, telemetry_ref: telemetry_ref, tenant_id: tenant_id} = context
+      # A burst of 1 allows 2 queued messages
+      socket = put_broadcast_bucket(socket, 10, 1)
+
+      assert %Socket{channel_pid: channel_pid} =
+               socket = subscribe_and_join!(socket, "realtime:test", %{"config" => @broadcast_ack_config})
+
+      # The first broadcast takes the only token, and the second finds 3 messages queued behind it
+      :ok = :sys.suspend(channel_pid)
+      [first_ref | _] = for _ <- 1..5, do: push(socket, "broadcast", %{"event" => "my_event", "payload" => %{}})
+
+      log =
+        capture_log(fn ->
+          :ok = :sys.resume(channel_pid)
+
+          assert_reply first_ref, :ok, %{}
+
+          assert_receive %Socket.Message{
+                           topic: "realtime:test",
+                           event: "system",
+                           payload: %{
+                             message: "Too many broadcasts queued on this socket",
+                             status: "error",
+                             extension: "system",
+                             channel: "test"
+                           }
+                         },
+                         500
+
+          assert_process_down(channel_pid)
+        end)
+
+      assert log =~ "MessagePerSecondRateLimitReached: Too many broadcasts queued on this socket"
+      refute log =~ "Too many broadcasts on this socket"
+
+      assert_received {@channel_error_event, ^telemetry_ref, %{count: 1},
+                       %{code: @broadcast_limit_code, tenant: ^tenant_id}}
+    end
+
+    test "waits for the bucket while at most twice the burst is queued", context do
+      %{socket: socket} = context
+      # A burst of 1 allows 2 queued messages
+      socket = put_broadcast_bucket(socket, 10, 1)
+
+      assert %Socket{channel_pid: channel_pid} =
+               socket = subscribe_and_join!(socket, "realtime:test", %{"config" => @broadcast_ack_config})
+
+      # The first broadcast takes the only token, and the second finds 2 messages queued behind it
+      :ok = :sys.suspend(channel_pid)
+      refs = for _ <- 1..4, do: push(socket, "broadcast", %{"event" => "my_event", "payload" => %{}})
+
+      capture_log(fn ->
+        :ok = :sys.resume(channel_pid)
+        for ref <- refs, do: assert_reply(ref, :ok, %{}, 1_000)
+      end)
+
+      refute_push "system", %{message: "Too many broadcasts queued on this socket"}
+      assert Process.alive?(channel_pid)
+    end
+
+    test "logs nothing and takes no token while the flag is off", context do
+      %{socket: socket, telemetry_ref: telemetry_ref, tenant_id: tenant_id} = context
+      stub_socket_broadcast_limit_flag(false)
+      socket = put_broadcast_bucket(socket, 1, 1)
+      assert {:ok, _, socket} = subscribe_and_join(socket, "realtime:test", %{"config" => @broadcast_ack_config})
+
+      for _ <- 1..3 do
+        ref = push(socket, "broadcast", %{"event" => "my_event", "payload" => %{}})
+        assert_reply ref, :ok, %{}
+      end
+
+      refute_received {@channel_error_event, ^telemetry_ref, _, %{code: @broadcast_limit_code, tenant: ^tenant_id}}
+      assert TokenBucket.take(socket.private.broadcast_bucket) == :ok
+    end
+  end
+
   describe "concurrent connection counting" do
     test "a connected socket is not counted until it joins a channel", %{tenant: tenant} do
       jwt = Generators.generate_jwt_token(tenant)
@@ -1220,12 +1608,13 @@ defmodule RealtimeWeb.RealtimeChannelTest do
   end
 
   describe "maximum number of events per second" do
-    test "applies a raised limit once the rate counter restarts", %{tenant: tenant} do
+    test "ensure_rate_counter starts a stopped rate counter with the current limit", %{tenant: tenant} do
       {:ok, tenant} = Realtime.Api.update_tenant_by_external_id(tenant.external_id, %{max_events_per_second: 1})
 
       jwt = Generators.generate_jwt_token(tenant)
       {:ok, %Socket{} = socket} = connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, jwt))
-      assert {:ok, _, %Socket{} = socket} = subscribe_and_join(socket, "realtime:test", %{})
+      config = %{"broadcast" => %{"ack" => true, "self" => false}}
+      assert {:ok, _, %Socket{} = socket} = subscribe_and_join(socket, "realtime:test", %{"config" => config})
       rate_counter_id = Tenants.events_per_second_key(tenant)
 
       {:ok, _} = Realtime.Api.update_tenant_by_external_id(tenant.external_id, %{max_events_per_second: 1_000})
@@ -1233,16 +1622,49 @@ defmodule RealtimeWeb.RealtimeChannelTest do
       # The update stops the RateCounter; the next get/1 starts a new one once its cache entry expires
       wait!(Cachex.get(RateCounter, rate_counter_id) == {:ok, nil}, timeout: 3_000, interval: 50)
 
-      # The dispatcher sending :check_rate_counter is what gets the RateCounter again
-      send(socket.channel_pid, :check_rate_counter)
-      :sys.get_state(socket.channel_pid)
+      for _ <- 1..100 do
+        ref = push(socket, "broadcast", %{"event" => "message", "payload" => %{}})
+        assert_reply ref, :ok, %{}
+      end
 
-      Realtime.GenCounter.add(rate_counter_id, 100)
+      Server.socket(socket.channel_pid)
 
-      assert {:ok, %RateCounter{limit: %{value: 1_000, triggered: false}}} =
+      assert {:ok, %RateCounter{sum: 100, limit: %{value: 1_000, triggered: false}}} =
                RateCounterHelper.tick!(Tenants.events_per_second_rate(tenant.external_id, 1_000))
 
-      send(socket.channel_pid, :check_rate_counter)
+      send(socket.channel_pid, :ensure_rate_counter)
+      :sys.get_state(socket.channel_pid)
+
+      refute_push "system", %{message: "Too many messages per second"}
+      assert Process.alive?(socket.channel_pid)
+    end
+
+    test "ensure_rate_counter starts the rate counter when it is not running", %{tenant: tenant} do
+      jwt = Generators.generate_jwt_token(tenant)
+      {:ok, %Socket{} = socket} = connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, jwt))
+      assert {:ok, _, %Socket{} = socket} = subscribe_and_join(socket, "realtime:test", %{})
+      rate_counter_id = Tenants.events_per_second_key(tenant)
+
+      # A tenant update stops the RateCounter
+      {:ok, _} = Realtime.Api.update_tenant_by_external_id(tenant.external_id, %{max_events_per_second: 1_000})
+      wait!(Cachex.get(RateCounter, rate_counter_id) == {:ok, nil}, timeout: 3_000, interval: 50)
+
+      send(socket.channel_pid, :ensure_rate_counter)
+      :sys.get_state(socket.channel_pid)
+
+      assert {:ok, %RateCounter{limit: %{value: 1_000}}} = RateCounter.find(rate_counter_id)
+    end
+
+    test "a triggered limit does not shut the channel down", %{tenant: tenant} do
+      jwt = Generators.generate_jwt_token(tenant)
+      {:ok, %Socket{} = socket} = connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, jwt))
+      assert {:ok, _, %Socket{} = socket} = subscribe_and_join(socket, "realtime:test", %{})
+      rate_counter_id = Tenants.events_per_second_key(tenant)
+
+      {:ok, state} = RateCounter.find(rate_counter_id)
+      Cachex.put!(RateCounter, rate_counter_id, %{state | limit: %{state.limit | triggered: true}})
+
+      send(socket.channel_pid, :ensure_rate_counter)
       :sys.get_state(socket.channel_pid)
 
       refute_push "system", %{message: "Too many messages per second"}
@@ -1287,6 +1709,74 @@ defmodule RealtimeWeb.RealtimeChannelTest do
       Realtime.UsersCounter.add(self(), tenant.external_id)
 
       {:error, :too_many_connections} = connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, jwt))
+    end
+  end
+
+  @channel_error_event [:realtime, :channel, :error]
+
+  describe "joins per tenant per node" do
+    test "counts nothing for a join within the budget", %{tenant: tenant} do
+      tenant = enable_node_join_budget_flag!(tenant)
+      ref = :telemetry_test.attach_event_handlers(self(), [@channel_error_event])
+      jwt = Generators.generate_jwt_token(tenant)
+      {:ok, %Socket{} = socket} = connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, jwt))
+
+      assert {:ok, _, %Socket{}} = subscribe_and_join(socket, "realtime:test", %{})
+
+      tenant_id = tenant.external_id
+      refute_receive {@channel_error_event, ^ref, _, %{code: "JoinsRateLimitReached", tenant: ^tenant_id}}
+    end
+
+    test "refuses a join over the budget, counts it and keeps the socket connected", %{tenant: tenant} do
+      tenant = enable_node_join_budget_flag!(tenant)
+      ref = :telemetry_test.attach_event_handlers(self(), [@channel_error_event])
+      jwt = Generators.generate_jwt_token(tenant)
+      {:ok, %Socket{} = socket} = connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, jwt))
+      use_up_node_join_budget(tenant)
+
+      assert {:error, %{reason: "JoinsRateLimitReached: Too many joins per second"}} =
+               subscribe_and_join(socket, "realtime:test", %{})
+
+      tenant_id = tenant.external_id
+      assert_receive {@channel_error_event, ^ref, %{count: 1}, %{code: "JoinsRateLimitReached", tenant: ^tenant_id}}
+      refute_received %Phoenix.Socket.Broadcast{event: "disconnect"}
+    end
+
+    test "refuses to connect while the budget is used up", %{tenant: tenant} do
+      tenant = enable_node_join_budget_flag!(tenant)
+      jwt = Generators.generate_jwt_token(tenant)
+      use_up_node_join_budget(tenant)
+
+      assert {:error, :too_many_node_joins} =
+               connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, jwt))
+    end
+
+    test "connects, joins and counts nothing while the flag is off", %{tenant: tenant} do
+      ref = :telemetry_test.attach_event_handlers(self(), [@channel_error_event])
+      jwt = Generators.generate_jwt_token(tenant)
+      use_up_node_join_budget(tenant)
+      {:ok, %Socket{} = socket} = connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, jwt))
+
+      assert {:ok, _, %Socket{}} = subscribe_and_join(socket, "realtime:test", %{})
+
+      tenant_id = tenant.external_id
+      refute_receive {@channel_error_event, ^ref, _, %{code: "JoinsRateLimitReached", tenant: ^tenant_id}}
+    end
+
+    # Takes every join a minute ahead, so the bucket stays empty for the rest of the test
+    defp use_up_node_join_budget(tenant) do
+      future = System.monotonic_time(:microsecond) + 60_000_000
+      Stream.repeatedly(fn -> Realtime.Tenants.NodeJoinBudget.take(tenant, future) end) |> Enum.find(&(&1 == :error))
+    end
+
+    # The flag is created disabled and enabled only for this tenant, so it does not leak into other tests
+    defp enable_node_join_budget_flag!(tenant) do
+      {:ok, flag} = Realtime.Api.upsert_feature_flag(%{name: "node_join_budget", enabled: false})
+      Realtime.FeatureFlags.Cache.update_cache(flag)
+      {:ok, tenant} = Realtime.FeatureFlags.set_tenant_flag("node_join_budget", tenant.external_id, true)
+      Realtime.Tenants.Cache.update_cache(tenant)
+      on_exit(fn -> Realtime.FeatureFlags.Cache.invalidate_cache("node_join_budget") end)
+      tenant
     end
   end
 
@@ -1391,6 +1881,65 @@ defmodule RealtimeWeb.RealtimeChannelTest do
 
       assert log =~ "JwtSignerError"
       assert log =~ "key-id-1"
+    end
+
+    test "connects with a Vercel OIDC token issued for this tenant", %{tenant: tenant} do
+      token = vercel_oidc_token(tenant, tenant.external_id)
+
+      assert {:ok, %Socket{}} = connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, token))
+    end
+
+    test "refuses to connect with a Vercel OIDC token issued for another project", %{tenant: tenant} do
+      token = vercel_oidc_token(tenant, "otherref")
+
+      capture_log(fn ->
+        assert {:error, {:error, [message: "Invalid token", claim: "sub", claim_val: "otherref"]}} =
+                 connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, token))
+      end)
+    end
+
+    test "joins with a Vercel OIDC access_token issued for this tenant", %{tenant: tenant} do
+      jwt = Generators.generate_jwt_token(tenant)
+      {:ok, %Socket{} = socket} = connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, jwt))
+      token = vercel_oidc_token(tenant, tenant.external_id)
+
+      assert {:ok, _, %Socket{}} = subscribe_and_join(socket, "realtime:test", %{"access_token" => token})
+    end
+
+    test "refuses to join with a Vercel OIDC access_token issued for another project", %{tenant: tenant} do
+      jwt = Generators.generate_jwt_token(tenant)
+      {:ok, %Socket{} = socket} = connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, jwt))
+      token = vercel_oidc_token(tenant, "otherref")
+
+      log =
+        capture_log(fn ->
+          assert {:error, %{reason: "InvalidJWTToken: JWT claim `sub` is invalid"}} =
+                   subscribe_and_join(socket, "realtime:test", %{"access_token" => token})
+        end)
+
+      refute log =~ "UnknownErrorOnChannel"
+    end
+
+    test "accepts a refreshed Vercel OIDC access_token issued for this tenant", %{tenant: tenant} do
+      jwt = Generators.generate_jwt_token(tenant)
+      {:ok, %Socket{} = socket} = connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, jwt))
+      socket = subscribe_and_join!(socket, "realtime:test", %{})
+      token = vercel_oidc_token(tenant, tenant.external_id)
+
+      push(socket, "access_token", %{"access_token" => token})
+
+      assert Server.socket(socket.channel_pid).assigns.access_token == token
+    end
+
+    test "shuts down when refreshed with a Vercel OIDC access_token issued for another project", %{tenant: tenant} do
+      jwt = Generators.generate_jwt_token(tenant)
+      {:ok, %Socket{} = socket} = connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, jwt))
+      socket = subscribe_and_join!(socket, "realtime:test", %{})
+
+      capture_log(fn ->
+        push(socket, "access_token", %{"access_token" => vercel_oidc_token(tenant, "otherref")})
+        assert_process_down(socket.channel_pid)
+      end)
     end
 
     @tag policies: [:authenticated_all_topic_read]
@@ -1711,7 +2260,7 @@ defmodule RealtimeWeb.RealtimeChannelTest do
         capture_log(fn ->
           # The periodic re-confirmation re-validates the token; simulate the JWK backing the
           # token's kid disappearing, which makes authorization fail to build a signer.
-          expect(RealtimeWeb.ChannelsAuthorization, :authorize_conn, fn _, _, _ ->
+          expect(RealtimeWeb.ChannelsAuthorization, :authorize_conn, fn _, _, _, _ ->
             {:error, {:error_generating_signer, "key-id-1"}}
           end)
 
@@ -1791,7 +2340,7 @@ defmodule RealtimeWeb.RealtimeChannelTest do
       socket = join_public_channel(tenant)
       channel_pid = socket.channel_pid
 
-      stub(RealtimeWeb.ChannelsAuthorization, :authorize_conn, fn _token, _, _ ->
+      stub(RealtimeWeb.ChannelsAuthorization, :authorize_conn, fn _token, _, _, _ ->
         {:ok, %{"role" => "authenticated", "exp" => System.system_time(:second) + 10_000, "sub" => "rotating"}}
       end)
 
@@ -2253,7 +2802,7 @@ defmodule RealtimeWeb.RealtimeChannelTest do
 
       log =
         capture_log(fn ->
-          expect(RealtimeWeb.ChannelsAuthorization, :authorize_conn, fn _, _, _ ->
+          expect(RealtimeWeb.ChannelsAuthorization, :authorize_conn, fn _, _, _, _ ->
             {:error, :error_generating_signer}
           end)
 
@@ -2335,6 +2884,39 @@ defmodule RealtimeWeb.RealtimeChannelTest do
     end
   end
 
+  # The tests run async, so they cannot change the configured defaults and swap in their own bucket instead
+  defp put_join_bucket(%Socket{} = socket, per_second, burst) do
+    %{socket | private: Map.put(socket.private, :join_bucket, TokenBucket.per_second(burst, per_second))}
+  end
+
+  defp drain_join_bucket(%Socket{private: %{join_bucket: bucket}}) do
+    Stream.repeatedly(fn -> TokenBucket.take(bucket) end) |> Enum.find(&(&1 == :error))
+  end
+
+  defp put_broadcast_bucket(%Socket{} = socket, per_second, burst) do
+    %{socket | private: Map.put(socket.private, :broadcast_bucket, TokenBucket.per_second(burst, per_second))}
+  end
+
+  # Takes every token a minute ahead, so the bucket stays empty for the rest of the test
+  defp empty_broadcast_bucket(%Socket{private: %{broadcast_bucket: bucket}}) do
+    future = System.monotonic_time(:microsecond) + 60_000_000
+    Stream.repeatedly(fn -> TokenBucket.take(bucket, future) end) |> Enum.find(&(&1 == :error))
+  end
+
+  defp stub_socket_broadcast_limit_flag(enabled) do
+    stub(Realtime.FeatureFlags, :enabled?, fn
+      "socket_broadcast_limit", _tenant_id -> enabled
+      flag, tenant_id -> Mimic.call_original(Realtime.FeatureFlags, :enabled?, [flag, tenant_id])
+    end)
+  end
+
+  defp stub_socket_join_limit_flag(enabled) do
+    stub(Realtime.FeatureFlags, :enabled?, fn
+      "socket_join_limit", _tenant_id -> enabled
+      flag, tenant_id -> Mimic.call_original(Realtime.FeatureFlags, :enabled?, [flag, tenant_id])
+    end)
+  end
+
   defp conn_opts(tenant, token) do
     [
       connect_info: %{
@@ -2365,6 +2947,15 @@ defmodule RealtimeWeb.RealtimeChannelTest do
     end
   end
 
+  defp vercel_oidc_token(tenant, sub) do
+    Generators.generate_jwt_token(tenant, %{
+      iss: "https://integrations.vercel.com/oidc/oac_test",
+      sub: sub,
+      role: "service_role",
+      exp: System.system_time(:second) + 10_000
+    })
+  end
+
   defp assert_process_down(pid) do
     ref = Process.monitor(pid)
     assert_receive {:DOWN, ^ref, :process, ^pid, _reason}
@@ -2380,7 +2971,7 @@ defmodule RealtimeWeb.RealtimeChannelTest do
   # reading it, so each call reports only what was verified since the previous one.
   defp newly_verified_tokens do
     RealtimeWeb.ChannelsAuthorization
-    |> Mimic.calls(:authorize_conn, 3)
+    |> Mimic.calls(:authorize_conn, 4)
     |> Enum.map(fn [token | _] -> token end)
   end
 
@@ -2448,6 +3039,17 @@ defmodule RealtimeWeb.RealtimeChannelTest do
 
       assert latency >= 5
       refute_receive {:telemetry, _, _, _}
+    end
+
+    test "counts the pushed diff as a presence event", %{tenant: tenant} do
+      counter_key = Tenants.presence_events_per_second_key(tenant.external_id)
+      Realtime.GenCounter.reset(counter_key)
+      socket = presence_socket(tenant, true)
+      diff = presence_diff_with(%{"alice" => %{metas: [%{"name" => "alice", :phx_ref => "a1"}]}})
+
+      assert {:noreply, _socket} = RealtimeChannel.handle_info({:authorize_presence_diff, diff}, socket)
+
+      assert Realtime.GenCounter.get(counter_key) == 1
     end
 
     test "drops the diff and records nothing when presence.read is denied", %{tenant: tenant} do
