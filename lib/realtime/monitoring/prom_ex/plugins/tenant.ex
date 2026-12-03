@@ -160,14 +160,6 @@ defmodule Realtime.PromEx.Plugins.Tenant do
           measurement: :count,
           description: "Number of Postgres Changes rows the poller broadcast to subscribers.",
           tags: [:tenant]
-        ),
-        sum(
-          [:realtime, :replication, :poller, :changes, :skip],
-          event_name: [:realtime, :replication, :poller, :changes, :skip],
-          measurement: :count,
-          description:
-            "Number of Postgres Changes rows skipped without broadcasting, tagged by reason. reason=rate_limited means the tenant's db events-per-second limit was triggered.",
-          tags: [:tenant, :reason]
         )
       ]
     )

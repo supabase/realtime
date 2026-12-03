@@ -157,10 +157,8 @@ defmodule Realtime.Integration.RtChannel.PresenceTest do
       WebsocketClient.send_event(attacker, topic, "presence", %{type: "presence", event: "TRACK", payload: %{name: "a"}})
 
       # The server replaces the map with a generated key, so the join is tracked under a string.
-      assert_receive %Message{event: "presence_diff", payload: %{"joins" => joins}, topic: ^topic}, 500
-      assert [attacker_key] = Map.keys(joins)
-      assert is_binary(attacker_key)
-      refute attacker_key == observer_key
+      assert_receive %Message{event: "presence_diff", payload: diff, topic: ^topic}, 500
+      assert diff |> attacker_key!(observer_key, topic) |> is_binary()
 
       # The observer keeps its channel and its entry in each backend of the mode.
       refute_receive %Message{event: "phx_error", topic: ^topic}, 300
@@ -812,6 +810,37 @@ defmodule Realtime.Integration.RtChannel.PresenceTest do
     assert_receive %Message{event: "presence_state", topic: ^topic}, 500
 
     socket
+  end
+
+  # In the shadow mode this test failed once in CI: the diff after the attacker's track joined only
+  # the observer, whose own join diff the test had already received. The failure message shows the
+  # whole diff and the presence_diffs that follow it, to tell a second join of the observer from an
+  # update (a leave and a join of the same key).
+  defp attacker_key!(diff, observer_key, topic) do
+    case diff do
+      %{"joins" => joins, "leaves" => leaves}
+      when map_size(joins) == 1 and leaves == %{} and not is_map_key(joins, observer_key) ->
+        joins |> Map.keys() |> hd()
+
+      _ ->
+        flunk("""
+        Expected a presence_diff that joins only the attacker. Observer key: #{observer_key}
+
+        Got:
+        #{inspect(diff, pretty: true)}
+
+        presence_diffs received after it:
+        #{inspect(later_diffs(topic), pretty: true)}
+        """)
+    end
+  end
+
+  defp later_diffs(topic) do
+    receive do
+      %Message{event: "presence_diff", payload: diff, topic: ^topic} -> [diff | later_diffs(topic)]
+    after
+      100 -> []
+    end
   end
 
   defp backends(:phoenix), do: [:phoenix]

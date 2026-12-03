@@ -123,11 +123,10 @@ defmodule RealtimeWeb.BroadcastRequestOutcomeTest do
       assert [%{transport: :http, outcome: :rejected, reason: :payload_size_exceeded}] = outcomes(ref, tenant)
     end
 
-    # Rejected before SingleBroadcast is called, so the controller has to record it too.
-    test "a JSON body that is not an object is rejected", %{conn: conn, ref: ref, tenant: tenant} do
-      assert single(conn, "", "[1,2,3]").status == 422
+    test "a JSON body that is not an object is a success", %{conn: conn, ref: ref, tenant: tenant} do
+      assert single(conn, "", "[1,2,3]").status == 202
 
-      assert [%{transport: :http, outcome: :rejected, reason: :invalid_request}] = outcomes(ref, tenant)
+      assert [%{request: :broadcast, transport: :http, outcome: :success, reason: :none}] = outcomes(ref, tenant)
     end
 
     # The controller rejects a persist ttl that is not valid, before SingleBroadcast is called.

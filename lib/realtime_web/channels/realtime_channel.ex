@@ -322,13 +322,14 @@ defmodule RealtimeWeb.RealtimeChannel do
     {:noreply, socket}
   end
 
-  def handle_info(:check_rate_counter, %{assigns: %{tenant: tenant_id}} = socket) do
-    with %Tenant{} = tenant <- Cache.get_tenant_by_external_id(tenant_id),
-         {:ok, %{limit: %{triggered: true}}} <- RateCounter.get(Tenants.events_per_second_rate(tenant)) do
-      shutdown_response(socket, "Too many messages per second")
-    else
-      _ -> {:noreply, socket}
+  # MessageDispatcher sends this when the events rate counter is not running on this node.
+  # The counter is for reporting only, so the limit is not enforced here.
+  def handle_info(:ensure_rate_counter, %{assigns: %{tenant: tenant_id}} = socket) do
+    with %Tenant{} = tenant <- Cache.get_tenant_by_external_id(tenant_id) do
+      RateCounter.get(Tenants.events_per_second_rate(tenant))
     end
+
+    {:noreply, socket}
   end
 
   def handle_info(%{event: @postgres_cdc_down}, socket) do
@@ -689,6 +690,14 @@ defmodule RealtimeWeb.RealtimeChannel do
         msg = "Failed to generate JWT signer, check your JWT secret or JWKS configuration"
         log_error(socket, "JwtSignerError", msg)
         shutdown_response(socket, msg)
+
+      {:error, :signature_error} ->
+        msg = "Failed to validate JWT signature"
+        log_error(socket, "JwtSignatureError", msg)
+        shutdown_response(socket, msg)
+
+      {:error, [message: _, claim: claim, claim_val: _]} ->
+        shutdown_response(socket, "JWT claim `#{claim}` is invalid")
 
       {:error, error} ->
         shutdown_response(socket, inspect(error))
