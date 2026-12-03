@@ -855,7 +855,15 @@ CREATE FUNCTION realtime.list_changes(publication name, slot_name name, max_chan
     SELECT
       ppt.schemaname,
       ppt.tablename,
-      coalesce(pt.relid, format('%I.%I', ppt.schemaname, ppt.tablename)::regclass) AS leaf
+      coalesce(pt.relid, format('%I.%I', ppt.schemaname, ppt.tablename)::regclass) AS leaf,
+      -- For a partition, the published table's primary key. The partition's own key can repeat
+      -- across partitions, so it can't be used for the RLS check on the published table.
+      CASE WHEN pt.parentrelid IS NOT NULL THEN (
+        SELECT coalesce(jsonb_agg(jsonb_build_object('name', a.attname)), '[]')
+        FROM pg_constraint c
+        JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY (c.conkey)
+        WHERE c.conrelid = format('%I.%I', ppt.schemaname, ppt.tablename)::regclass AND c.contype = 'p'
+      ) END AS pk
     FROM pg_publication_tables ppt
     LEFT JOIN LATERAL pg_partition_tree(format('%I.%I', ppt.schemaname, ppt.tablename)::regclass) pt
       ON pt.isleaf
@@ -907,12 +915,13 @@ CREATE FUNCTION realtime.list_changes(publication name, slot_name name, max_chan
     FROM w2j,
          LATERAL (SELECT w2j.data::jsonb AS wal) change,
          realtime.apply_rls(
-           -- Report a leaf partition's change as the table it is published as
+           -- Report a leaf partition's change as the table it is published as, with its primary key
            wal := change.wal || coalesce(
              (
-               SELECT jsonb_build_object('schema', pubt.schemaname, 'table', pubt.tablename)
+               SELECT jsonb_build_object('schema', pubt.schemaname, 'table', pubt.tablename, 'pk', pubt.pk)
                FROM pub_tables pubt
-               WHERE pubt.leaf = to_regclass(quote_ident(change.wal ->> 'schema') || '.' || quote_ident(change.wal ->> 'table'))
+               WHERE pubt.pk IS NOT NULL
+                 AND pubt.leaf = to_regclass(quote_ident(change.wal ->> 'schema') || '.' || quote_ident(change.wal ->> 'table'))
                LIMIT 1
              ),
              '{}'
@@ -949,7 +958,15 @@ CREATE FUNCTION realtime.list_changes_sync(publication name, slot_name name, max
     SELECT
       ppt.schemaname,
       ppt.tablename,
-      coalesce(pt.relid, format('%I.%I', ppt.schemaname, ppt.tablename)::regclass) AS leaf
+      coalesce(pt.relid, format('%I.%I', ppt.schemaname, ppt.tablename)::regclass) AS leaf,
+      -- For a partition, the published table's primary key. The partition's own key can repeat
+      -- across partitions, so it can't be used for the RLS check on the published table.
+      CASE WHEN pt.parentrelid IS NOT NULL THEN (
+        SELECT coalesce(jsonb_agg(jsonb_build_object('name', a.attname)), '[]')
+        FROM pg_constraint c
+        JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY (c.conkey)
+        WHERE c.conrelid = format('%I.%I', ppt.schemaname, ppt.tablename)::regclass AND c.contype = 'p'
+      ) END AS pk
     FROM pg_publication_tables ppt
     LEFT JOIN LATERAL pg_partition_tree(format('%I.%I', ppt.schemaname, ppt.tablename)::regclass) pt
       ON pt.isleaf
@@ -1001,12 +1018,13 @@ CREATE FUNCTION realtime.list_changes_sync(publication name, slot_name name, max
     FROM consumed,
          LATERAL (SELECT consumed.data::jsonb AS wal) change,
          realtime.apply_rls(
-           -- Report a leaf partition's change as the table it is published as
+           -- Report a leaf partition's change as the table it is published as, with its primary key
            wal := change.wal || coalesce(
              (
-               SELECT jsonb_build_object('schema', pubt.schemaname, 'table', pubt.tablename)
+               SELECT jsonb_build_object('schema', pubt.schemaname, 'table', pubt.tablename, 'pk', pubt.pk)
                FROM pub_tables pubt
-               WHERE pubt.leaf = to_regclass(quote_ident(change.wal ->> 'schema') || '.' || quote_ident(change.wal ->> 'table'))
+               WHERE pubt.pk IS NOT NULL
+                 AND pubt.leaf = to_regclass(quote_ident(change.wal ->> 'schema') || '.' || quote_ident(change.wal ->> 'table'))
                LIMIT 1
              ),
              '{}'

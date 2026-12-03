@@ -113,5 +113,57 @@ from
 
 drop publication partitioned_pub;
 drop table public.measurements;
+truncate table realtime.subscription;
+
+
+-- Parent without a primary key, partitions with their own. The same id can be in both partitions,
+-- so the partition's key can't be used to check RLS on the parent.
+create table public.notes(
+    id int,
+    region text,
+    user_id uuid
+) partition by list (region);
+
+create table public.notes_eu partition of public.notes for values in ('eu');
+create table public.notes_us partition of public.notes for values in ('us');
+alter table public.notes_eu add primary key (id);
+alter table public.notes_us add primary key (id);
+
+create policy rls_notes_select
+on public.notes
+to authenticated
+using (user_id = auth.uid());
+
+alter table public.notes enable row level security;
+
+create publication notes_pub for table public.notes with (publish_via_partition_root = true);
+
+insert into realtime.subscription(subscription_id, entity, claims)
+select
+    seed_uuid(1),
+    'public.notes',
+    jsonb_build_object(
+        'role', 'authenticated',
+        'email', 'example@example.com',
+        'sub', seed_uuid(1)::text
+    );
+
+insert into public.notes(id, region, user_id) values (1, 'us', seed_uuid(1));
+
+select clear_wal();
+insert into public.notes(id, region, user_id) values (1, 'eu', seed_uuid(2));
+
+-- Expect a no primary key error, not seed_uuid(2)'s row
+select
+    wal ->> 'table' as table,
+    wal -> 'record' as record,
+    subscription_ids,
+    errors
+from
+    realtime.list_changes('notes_pub', 'realtime', 100, 1048576);
+
+
+drop publication notes_pub;
+drop table public.notes;
 select pg_drop_replication_slot('realtime');
 truncate table realtime.subscription;
