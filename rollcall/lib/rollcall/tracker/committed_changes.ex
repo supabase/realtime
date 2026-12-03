@@ -18,6 +18,8 @@ defmodule Rollcall.Tracker.CommittedChanges do
           leaves: [Rollcall.partitioned_entry()]
         }
 
+  def size(%__MODULE{joins: joins, leaves: leaves}), do: length(joins) + length(leaves)
+
   @doc """
   Returns a map from each partition that has a join or a leave to its diff.
 
@@ -43,5 +45,38 @@ defmodule Rollcall.Tracker.CommittedChanges do
         {joins, [diff_entry | leaves]}
       end)
     end)
+  end
+
+  @doc """
+  Merges `later` into `earlier`, as one set of changes.
+
+  A change in `later` replaces the change of the same ref in `earlier`:
+
+    * A leave in `later` drops the join of its ref from `earlier`, and the
+      result keeps the leave. A client that got the join in an earlier diff
+      needs the leave. A client that did not get the join has no entry for the
+      leave to remove, so the leave does nothing.
+    * A join in `later` drops the leave of its ref from `earlier`, and the
+      result keeps the join. A ref of a peer joins again when the peer comes
+      back after a purge. A client applies the joins of a diff before its
+      leaves, so a diff with the join and the leave of one ref removes the
+      entry.
+
+  `earlier` is `nil` when nothing is held, and the result is `later`.
+  """
+  @spec merge(t() | nil, t()) :: t()
+  def merge(nil, later), do: later
+
+  def merge(%__MODULE__{} = earlier, %__MODULE__{} = later) do
+    %__MODULE__{
+      joins: reject_refs(earlier.joins, later.leaves) ++ later.joins,
+      leaves: reject_refs(earlier.leaves, later.joins) ++ later.leaves
+    }
+  end
+
+  # Drops each entry of `entries` that has the partition and the ref of an entry in `by`.
+  defp reject_refs(entries, by) do
+    refs = MapSet.new(by, fn {partition, ref, _key, _meta} -> {partition, ref} end)
+    Enum.reject(entries, fn {partition, ref, _key, _meta} -> {partition, ref} in refs end)
   end
 end

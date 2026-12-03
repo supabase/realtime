@@ -170,6 +170,26 @@ defmodule Rollcall.TrackerPublishTest do
       assert receive_published("p1") == {[], [{ref_1, "key_1", %{}}]}
     end
 
+    # The window is a tenth of the heartbeat period. The first track publishes at once, and the
+    # publisher holds the tracks after it for the rest of the window.
+    test "a heartbeat period of 1000 ms holds the changes for 100 ms", %{scope: scope, rollcall: rollcall} do
+      tracker =
+        start_tracker(scope, rollcall, {ScriptedPublish, to: self()}, heartbeat_period_in_ms: 1_000)
+
+      ref_1 = track(tracker, start_client(), "p1", "key_1")
+      assert_receive {:published, "p1", {[{^ref_1, "key_1", %{}}], []}}
+      first_at = System.monotonic_time(:millisecond)
+
+      ref_2 = track(tracker, start_client(), "p1", "key_2")
+      ref_3 = track(tracker, start_client(), "p1", "key_3")
+      {joins, []} = receive_published("p1")
+      held_ms = System.monotonic_time(:millisecond) - first_at
+
+      assert Enum.sort(joins) == Enum.sort([{ref_2, "key_2", %{}}, {ref_3, "key_3", %{}}])
+      assert held_ms >= 95
+      assert held_ms < 500
+    end
+
     @tag :capture_log
     test "a publish that does not return :ok stops the publisher, and the link stops the tracker", %{
       scope: scope,
@@ -200,8 +220,9 @@ defmodule Rollcall.TrackerPublishTest do
     {:ok, network: network, tracker: tracker}
   end
 
-  defp start_tracker(scope, rollcall, transport) do
-    start_supervised!({Tracker, {scope, name: rollcall, heartbeat_period_in_ms: :manual, transport: transport}})
+  defp start_tracker(scope, rollcall, transport, opts \\ []) do
+    opts = Keyword.merge([name: rollcall, heartbeat_period_in_ms: :manual, transport: transport], opts)
+    start_supervised!({Tracker, {scope, opts}})
   end
 
   # Each test has its own scope, so one process has the label.
