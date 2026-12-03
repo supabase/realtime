@@ -45,7 +45,7 @@ defmodule Realtime.GenRpcPubSub.WorkerTest do
         )
 
       {:ok, _} = Registry.register(Realtime.PubSub, topic, meta)
-      ref = :telemetry_test.attach_event_handlers(self(), [RealtimeWeb.BroadcastDeliveryMetrics.latency_event()])
+      ref = :telemetry_test.attach_event_handlers(self(), [Realtime.Broadcast.Metrics.latency_event()])
 
       broadcast = %Phoenix.Socket.Broadcast{topic: topic, event: "e", payload: %{}}
       message = {:tb, tenant_id, {:delivery_stamp, System.system_time(:microsecond), :"other@127.0.0.2", broadcast}}

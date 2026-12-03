@@ -5,7 +5,6 @@ defmodule RealtimeWeb.RealtimeChannel.MessageDispatcher do
 
   require Logger
   alias Phoenix.Socket.Broadcast
-  alias RealtimeWeb.BroadcastDeliveryMetrics
   alias RealtimeWeb.Socket.UserBroadcast
 
   def fastlane_metadata(
@@ -40,7 +39,7 @@ defmodule RealtimeWeb.RealtimeChannel.MessageDispatcher do
           Broadcast.t()
           | UserBroadcast.t()
           | {:tb, String.t(), Broadcast.t() | UserBroadcast.t()}
-          | {:tb, String.t(), BroadcastDeliveryMetrics.stamped(Broadcast.t() | UserBroadcast.t())}
+          | {:tb, String.t(), Realtime.Broadcast.Metrics.stamped(Broadcast.t() | UserBroadcast.t())}
         ) :: :ok
   # Broadcast messages are tagged with their tenant_id by RealtimeWeb.TenantBroadcaster so the
   # receiving node can attribute the fan-out before delivery. Strip the tag here so every
@@ -49,8 +48,10 @@ defmodule RealtimeWeb.RealtimeChannel.MessageDispatcher do
     do: dispatch(subscribers, from, msg)
 
   def dispatch(subscribers, from, {:tb, tenant_id, {:delivery_stamp, sent_at, origin_node, msg}}) do
+    received_at = System.system_time(:microsecond)
+
     if do_dispatch(subscribers, from, msg, tenant_id) > 0,
-      do: BroadcastDeliveryMetrics.record(tenant_id, sent_at, origin_node)
+      do: Realtime.Broadcast.Metrics.record(tenant_id, sent_at, origin_node, received_at)
 
     :ok
   end

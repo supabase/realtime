@@ -1,10 +1,11 @@
-defmodule RealtimeWeb.BroadcastDeliveryMetrics do
+defmodule Realtime.Broadcast.Metrics do
   @moduledoc """
   Time from publishing a tenant broadcast to its dispatch to subscriber sockets on a node.
 
-  Phoenix.PubSub dispatches once per Registry partition, so a message gets one sample per
-  partition that sent it to at least one socket. The stamp is wall clock time, so remote samples
-  include the clock difference between nodes; negative ones are discarded.
+  The time is taken when the message reaches the dispatcher, so it does not depend on how many
+  sockets it is sent to. Phoenix.PubSub dispatches once per Registry partition, so a message gets
+  one sample per partition that sent it to at least one socket. The stamp is wall clock time, so
+  remote samples include the clock difference between nodes; negative ones are discarded.
   """
   @latency_event [:realtime, :broadcast, :delivery, :latency]
   @discarded_event [:realtime, :broadcast, :delivery, :discarded]
@@ -27,9 +28,9 @@ defmodule RealtimeWeb.BroadcastDeliveryMetrics do
 
   defp sample_rate, do: Application.get_env(:realtime, :broadcast_latency_sample_rate, 0.0)
 
-  @spec record(String.t(), integer(), node()) :: :ok
-  def record(tenant_id, sent_at, origin_node) do
-    latency = System.system_time(:microsecond) - sent_at
+  @spec record(String.t(), integer(), node(), integer()) :: :ok
+  def record(tenant_id, sent_at, origin_node, received_at \\ System.system_time(:microsecond)) do
+    latency = received_at - sent_at
     metadata = %{tenant: tenant_id, origin: origin(origin_node)}
 
     if latency < 0 do

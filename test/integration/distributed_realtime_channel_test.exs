@@ -9,7 +9,6 @@ defmodule Realtime.Integration.DistributedRealtimeChannelTest do
 
   alias Realtime.Tenants.Connect
   alias Realtime.Integration.WebsocketClient
-  alias RealtimeWeb.BroadcastDeliveryMetrics
   alias RealtimeWeb.UserSocket
 
   @service_restart_close_code 1012
@@ -155,7 +154,7 @@ defmodule Realtime.Integration.DistributedRealtimeChannelTest do
       for n <- [node(), node] do
         args = [
           {__MODULE__, :delivery},
-          BroadcastDeliveryMetrics.latency_event(),
+          Realtime.Broadcast.Metrics.latency_event(),
           &PeerTelemetry.forward_delivery/4,
           %{pid: self()}
         ]

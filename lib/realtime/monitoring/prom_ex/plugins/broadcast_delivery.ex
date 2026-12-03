@@ -2,7 +2,7 @@ defmodule Realtime.PromEx.Plugins.BroadcastDelivery do
   @moduledoc false
   use PromEx.Plugin
 
-  alias RealtimeWeb.BroadcastDeliveryMetrics
+  alias Realtime.Broadcast.Metrics
 
   defmodule Buckets do
     @moduledoc false
@@ -15,8 +15,8 @@ defmodule Realtime.PromEx.Plugins.BroadcastDelivery do
   def event_metrics(_opts) do
     Event.build(:realtime_broadcast_delivery_metrics, [
       distribution(
-        BroadcastDeliveryMetrics.latency_event(),
-        event_name: BroadcastDeliveryMetrics.latency_event(),
+        Metrics.latency_event(),
+        event_name: Metrics.latency_event(),
         measurement: :latency,
         unit: {:microsecond, :millisecond},
         description:
@@ -25,8 +25,8 @@ defmodule Realtime.PromEx.Plugins.BroadcastDelivery do
         reporter_options: [peep_bucket_calculator: Buckets]
       ),
       counter(
-        BroadcastDeliveryMetrics.discarded_event(),
-        event_name: BroadcastDeliveryMetrics.discarded_event(),
+        Metrics.discarded_event(),
+        event_name: Metrics.discarded_event(),
         description: "Broadcast delivery latency samples discarded as negative (clock difference)",
         tags: [:origin, :reason]
       )
