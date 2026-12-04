@@ -412,6 +412,28 @@ defmodule PolicyEval.PolicySetTest do
       assert PolicyEval.decide(snapshot, env(team: "t", user_id: @uid), :write) == {:fallback, :rls_forced}
     end
 
+    test "an unmodelled setup", %{catalog: catalog, policies: policies} do
+      snapshot = snapshot(policies, catalog.functions, %{unmodelled_setup: [:triggers]})
+      env = env(team: "user:#{@uid}", user_id: @uid)
+
+      assert PolicyEval.decide(snapshot, env, :read) == {:fallback, {:unmodelled_setup, :triggers}}
+      assert PolicyEval.decide(snapshot, env, :write) == {:fallback, {:unmodelled_setup, :triggers}}
+    end
+
+    test "an unmodelled setup that isn't a list", %{catalog: catalog, policies: policies} do
+      snapshot = snapshot(policies, catalog.functions, %{unmodelled_setup: :triggers})
+
+      assert PolicyEval.decide(snapshot, env(team: "t", user_id: @uid), :read) ==
+               {:fallback, {:unmodelled_setup, :invalid}}
+    end
+
+    test "an empty or missing unmodelled setup decides as before", %{catalog: catalog, policies: policies} do
+      env = env(team: "user:#{@uid}", user_id: @uid)
+
+      assert PolicyEval.decide(snapshot(policies, catalog.functions, %{unmodelled_setup: []}), env, :read) == @allow
+      assert PolicyEval.decide(snapshot(policies, catalog.functions), env, :read) == @allow
+    end
+
     test "a role that bypasses RLS is allowed without any policy", %{catalog: catalog, policies: policies} do
       roles = %{@roles | "member" => %{bypass_rls: true, select: true, insert: true}}
       # Policies that would deny, fall back or name a role that isn't modelled don't matter
