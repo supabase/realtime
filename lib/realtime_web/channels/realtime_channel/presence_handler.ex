@@ -277,7 +277,8 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandler do
     with :ok <- check_track_payload(socket.assigns, payload),
          tenant <- Tenants.Cache.get_tenant_by_external_id(socket.assigns.tenant),
          :ok <- validate_payload_size(tenant, payload),
-         _ <- RealtimeWeb.TenantBroadcaster.collect_payload_size(socket.assigns.tenant, payload, :presence),
+         tenant_metadata = Realtime.Telemetry.tenant_metadata(socket.assigns),
+         _ <- RealtimeWeb.TenantBroadcaster.collect_payload_size(tenant_metadata, payload, :presence),
          _ <- count_presence_event(socket),
          {:ok, action, _} <- Presence.track(self(), socket.assigns.tenant, tenant_topic, presence_key, payload) do
       case action do

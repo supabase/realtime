@@ -8,7 +8,13 @@ defmodule RealtimeWeb.UserSocketTest do
 
   @socket %Phoenix.Socket{
     serializer: V2Serializer,
-    assigns: %{tenant: "test-tenant", access_token: "test-token", log_level: :error, channels_count: 0}
+    assigns: %{
+      tenant: "test-tenant",
+      tenant_region: "us-east-1",
+      access_token: "test-token",
+      log_level: :error,
+      channels_count: 0
+    }
   }
   @state {%{channels: %{}, channels_inverse: %{}}, @socket}
 
@@ -204,15 +210,17 @@ defmodule RealtimeWeb.UserSocketTest do
     test "fires output_bytes and input_bytes telemetry with the tenant", %{ref: ref, state: state} do
       assert {:ok, ^state} = UserSocket.handle_info({:measure_traffic, 0, 0}, state)
 
-      assert_received {[:realtime, :channel, :output_bytes], ^ref, %{size: 0}, %{tenant: "test-tenant"}}
-      assert_received {[:realtime, :channel, :input_bytes], ^ref, %{size: 0}, %{tenant: "test-tenant"}}
+      metadata = %{tenant: "test-tenant", tenant_region: "us-east-1"}
+      assert_received {[:realtime, :channel, :output_bytes], ^ref, %{size: 0}, ^metadata}
+      assert_received {[:realtime, :channel, :input_bytes], ^ref, %{size: 0}, ^metadata}
     end
 
     test "clamps deltas to zero when the previous stats exceed the current ones", %{ref: ref, state: state} do
       assert {:ok, ^state} = UserSocket.handle_info({:measure_traffic, 1000, 500}, state)
 
-      assert_received {[:realtime, :channel, :output_bytes], ^ref, %{size: 0}, %{tenant: "test-tenant"}}
-      assert_received {[:realtime, :channel, :input_bytes], ^ref, %{size: 0}, %{tenant: "test-tenant"}}
+      metadata = %{tenant: "test-tenant", tenant_region: "us-east-1"}
+      assert_received {[:realtime, :channel, :output_bytes], ^ref, %{size: 0}, ^metadata}
+      assert_received {[:realtime, :channel, :input_bytes], ^ref, %{size: 0}, ^metadata}
     end
   end
 

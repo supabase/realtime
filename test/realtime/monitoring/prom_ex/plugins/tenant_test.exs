@@ -27,13 +27,15 @@ defmodule Realtime.PromEx.Plugins.TenantTest do
 
   @aux_mod (quote do
               defmodule FakeUserCounter do
+                def metadata(external_id), do: Realtime.Telemetry.tenant_metadata(external_id, "us-east-1")
+
                 def fake_add(external_id) do
                   pid = spawn(fn -> Process.sleep(2000) end)
                   :ok = Census.join(:users, external_id, pid)
                 end
 
                 def fake_db_event(external_id) do
-                  rate = Realtime.Tenants.db_events_per_second_rate(external_id, 100)
+                  rate = Realtime.Tenants.db_events_per_second_rate(metadata(external_id), 100)
 
                   rate
                   |> tap(&RateCounter.new(&1))
@@ -42,7 +44,7 @@ defmodule Realtime.PromEx.Plugins.TenantTest do
                 end
 
                 def fake_event(external_id) do
-                  rate = Realtime.Tenants.events_per_second_rate(external_id, 123)
+                  rate = Realtime.Tenants.events_per_second_rate(metadata(external_id), 123)
 
                   rate
                   |> tap(&RateCounter.new(&1))
@@ -51,7 +53,7 @@ defmodule Realtime.PromEx.Plugins.TenantTest do
                 end
 
                 def fake_presence_event(external_id) do
-                  rate = Realtime.Tenants.presence_events_per_second_rate(external_id, 123)
+                  rate = Realtime.Tenants.presence_events_per_second_rate(metadata(external_id), 123)
 
                   rate
                   |> tap(&RateCounter.new(&1))
@@ -68,16 +70,16 @@ defmodule Realtime.PromEx.Plugins.TenantTest do
                       # microsecond
                       latency_inserted_at: 9000
                     },
-                    %{tenant: external_id}
+                    metadata(external_id)
                   )
                 end
 
                 def fake_input_bytes(external_id) do
-                  Realtime.Telemetry.execute([:realtime, :channel, :input_bytes], %{size: 10}, %{tenant: external_id})
+                  Realtime.Telemetry.execute([:realtime, :channel, :input_bytes], %{size: 10}, metadata(external_id))
                 end
 
                 def fake_output_bytes(external_id) do
-                  Realtime.Telemetry.execute([:realtime, :channel, :output_bytes], %{size: 10}, %{tenant: external_id})
+                  Realtime.Telemetry.execute([:realtime, :channel, :output_bytes], %{size: 10}, metadata(external_id))
                 end
               end
             end)
@@ -113,7 +115,7 @@ defmodule Realtime.PromEx.Plugins.TenantTest do
       Tenant.execute_tenant_metrics()
 
       assert_receive {[:realtime, :connections], %{connected: 1, limit: 200, connected_cluster: 2},
-                      %{tenant: ^external_id}},
+                      %{tenant: ^external_id, tenant_region: "us-east-1"}},
                      500
 
       refute_receive {[:realtime, :connections], %{connected: 1, limit: 200, connected_cluster: 2},
@@ -134,7 +136,7 @@ defmodule Realtime.PromEx.Plugins.TenantTest do
       Tenant.execute_tenant_metrics()
 
       assert_receive {[:realtime, :connections], %{connected: 1, limit: 200, connected_cluster: 2},
-                      %{tenant: ^external_id}},
+                      %{tenant: ^external_id, tenant_region: "us-east-1"}},
                      500
 
       :ok = Census.leave(:users, external_id, pid)
@@ -142,7 +144,7 @@ defmodule Realtime.PromEx.Plugins.TenantTest do
 
       # Local count is zero, the other node still holds one connection
       assert_receive {[:realtime, :connections], %{connected: 0, limit: 200, connected_cluster: 1},
-                      %{tenant: ^external_id}},
+                      %{tenant: ^external_id, tenant_region: "us-east-1"}},
                      500
     end
   end
@@ -155,6 +157,7 @@ defmodule Realtime.PromEx.Plugins.TenantTest do
       authorization_context =
         Authorization.build_authorization_params(%{
           tenant_id: tenant.external_id,
+          tenant_region: "us-east-1",
           topic: "test_topic",
           jwt: "jwt",
           claims: [],
@@ -250,7 +253,7 @@ defmodule Realtime.PromEx.Plugins.TenantTest do
       metric = "realtime_tenants_replay_count"
       metric_value = metric_value(metric, tenant: external_id) || 0
 
-      assert {:ok, _, _} = Realtime.Messages.replay(context.db_conn, external_id, "test", 0, 1)
+      assert {:ok, _, _} = Realtime.Messages.replay(context.db_conn, tenant_metadata(external_id), "test", 0, 1)
 
       assert_eventually metric_value(metric, tenant: external_id) == metric_value + 1
 
@@ -261,7 +264,7 @@ defmodule Realtime.PromEx.Plugins.TenantTest do
       metric = "realtime_broadcast_global_replay_messages"
       metric_value = metric_value(metric) || 0
 
-      :telemetry.execute([:realtime, :broadcast, :replay], %{latency: 1, messages: 3}, %{tenant: external_id})
+      :telemetry.execute([:realtime, :broadcast, :replay], %{latency: 1, messages: 3}, tenant_metadata(external_id))
 
       assert_eventually metric_value(metric) >= metric_value + 3
     end
@@ -270,7 +273,7 @@ defmodule Realtime.PromEx.Plugins.TenantTest do
       metric = "realtime_broadcast_replay_messages"
       metric_value = metric_value(metric, tenant: external_id) || 0
 
-      :telemetry.execute([:realtime, :broadcast, :replay], %{latency: 1, messages: 3}, %{tenant: external_id})
+      :telemetry.execute([:realtime, :broadcast, :replay], %{latency: 1, messages: 3}, tenant_metadata(external_id))
 
       assert_eventually metric_value(metric, tenant: external_id) == metric_value + 3
     end
@@ -309,7 +312,14 @@ defmodule Realtime.PromEx.Plugins.TenantTest do
       metric_value = metric_value(metric, message_type: "presence", tenant: external_id) || 0
 
       message = %{topic: "a topic", event: "an event", payload: ["a", %{"b" => "c"}, 1, 23]}
-      RealtimeWeb.TenantBroadcaster.pubsub_broadcast(external_id, "a topic", message, Phoenix.PubSub, :presence)
+
+      RealtimeWeb.TenantBroadcaster.pubsub_broadcast(
+        tenant_metadata(external_id),
+        "a topic",
+        message,
+        Phoenix.PubSub,
+        :presence
+      )
 
       assert_eventually metric_value(metric, message_type: "presence", tenant: external_id) == metric_value + 1
 
@@ -323,7 +333,14 @@ defmodule Realtime.PromEx.Plugins.TenantTest do
       metric_value = metric_value(metric, message_type: "broadcast") || 0
 
       message = %{topic: "a topic", event: "an event", payload: ["a", %{"b" => "c"}, 1, 23]}
-      RealtimeWeb.TenantBroadcaster.pubsub_broadcast(external_id, "a topic", message, Phoenix.PubSub, :broadcast)
+
+      RealtimeWeb.TenantBroadcaster.pubsub_broadcast(
+        tenant_metadata(external_id),
+        "a topic",
+        message,
+        Phoenix.PubSub,
+        :broadcast
+      )
 
       assert_eventually metric_value(metric, message_type: "broadcast") == metric_value + 1
 
@@ -383,6 +400,29 @@ defmodule Realtime.PromEx.Plugins.TenantTest do
 
       assert_eventually metric_value("realtime_channel_output_bytes", tenant: external_id) == 20
     end
+
+    test "every series with a tenant label also has a tenant_region label", context do
+      external_id = context.tenant.external_id
+      tags = [tenant: external_id, tenant_region: "us-east-1"]
+
+      FakeUserCounter.fake_event(external_id)
+      FakeUserCounter.fake_input_bytes(external_id)
+      {:ok, _} = Authorization.get_read_authorizations(%Policies{}, context.db_conn, context.authorization_context)
+
+      assert_eventually metric_value("realtime_channel_events", tags) == 1
+      assert metric_value("realtime_channel_input_bytes", tags) == 10
+      assert metric_value("realtime_tenants_read_authorization_check_count", tags) == 1
+
+      tenant_series =
+        MetricsTest
+        |> PromEx.get_metrics()
+        |> IO.iodata_to_binary()
+        |> String.split("\n", trim: true)
+        |> Enum.filter(&String.contains?(&1, ~s(tenant=")))
+
+      assert tenant_series != []
+      assert Enum.reject(tenant_series, &String.contains?(&1, ~s(tenant_region="))) == []
+    end
   end
 
   describe "subscription pooler metrics" do
@@ -393,9 +433,11 @@ defmodule Realtime.PromEx.Plugins.TenantTest do
     end
 
     test "subscribers gauge reports the latest value", %{tenant: %{external_id: external_id}} do
-      Realtime.Telemetry.execute([:realtime, :subscriptions, :manager, :subscribers], %{count: 7}, %{
-        tenant: external_id
-      })
+      Realtime.Telemetry.execute(
+        [:realtime, :subscriptions, :manager, :subscribers],
+        %{count: 7},
+        tenant_metadata(external_id)
+      )
 
       assert metric_value("realtime_subscriptions_manager_subscribers", tenant: external_id) == 7
     end
@@ -403,18 +445,24 @@ defmodule Realtime.PromEx.Plugins.TenantTest do
     test "poller stop counter increments tagged by reason", %{tenant: %{external_id: external_id}} do
       Realtime.Telemetry.execute([:realtime, :replication, :poller, :stop], %{duration: 1}, %{
         tenant: external_id,
+        tenant_region: "us-east-1",
         reason: {:shutdown, :max_retries_reached}
       })
 
       assert metric_value(
                "realtime_replication_poller_stop_total",
                tenant: external_id,
+               tenant_region: "us-east-1",
                reason: "max_retries_reached"
              ) == 1
     end
 
     test "poller exception counter increments on crash", %{tenant: %{external_id: external_id}} do
-      Realtime.Telemetry.execute([:realtime, :replication, :poller, :exception], %{duration: 1}, %{tenant: external_id})
+      Realtime.Telemetry.execute(
+        [:realtime, :replication, :poller, :exception],
+        %{duration: 1},
+        tenant_metadata(external_id)
+      )
 
       assert metric_value("realtime_replication_poller_exception_total", tenant: external_id) == 1
     end
@@ -422,11 +470,13 @@ defmodule Realtime.PromEx.Plugins.TenantTest do
     test "query exception counter increments tagged by reason", %{tenant: %{external_id: external_id}} do
       Realtime.Telemetry.execute([:realtime, :replication, :poller, :query, :exception], %{}, %{
         tenant: external_id,
+        tenant_region: "us-east-1",
         reason: :object_in_use
       })
 
       assert metric_value("realtime_replication_poller_query_exception_total",
                tenant: external_id,
+               tenant_region: "us-east-1",
                reason: "object_in_use"
              ) == 1
     end
@@ -434,6 +484,7 @@ defmodule Realtime.PromEx.Plugins.TenantTest do
     test "prepare exception counter increments", %{tenant: %{external_id: external_id}} do
       Realtime.Telemetry.execute([:realtime, :replication, :poller, :prepare, :exception], %{}, %{
         tenant: external_id,
+        tenant_region: "us-east-1",
         reason: :some_error
       })
 
@@ -441,9 +492,11 @@ defmodule Realtime.PromEx.Plugins.TenantTest do
     end
 
     test "changes dispatch sum increments by dispatched count", %{tenant: %{external_id: external_id}} do
-      Realtime.Telemetry.execute([:realtime, :replication, :poller, :changes, :dispatch], %{count: 5}, %{
-        tenant: external_id
-      })
+      Realtime.Telemetry.execute(
+        [:realtime, :replication, :poller, :changes, :dispatch],
+        %{count: 5},
+        tenant_metadata(external_id)
+      )
 
       assert metric_value("realtime_replication_poller_changes_dispatch", tenant: external_id) == 5
     end
@@ -451,6 +504,7 @@ defmodule Realtime.PromEx.Plugins.TenantTest do
     test "dead pid sum increments tagged by phantom reason", %{tenant: %{external_id: external_id}} do
       Realtime.Telemetry.execute([:realtime, :subscriptions, :manager, :dead_pid], %{quantity: 1}, %{
         tenant: external_id,
+        tenant_region: "us-east-1",
         reason: :phantom
       })
 
@@ -460,6 +514,7 @@ defmodule Realtime.PromEx.Plugins.TenantTest do
     test "dead pid sum increments tagged by not_found reason", %{tenant: %{external_id: external_id}} do
       Realtime.Telemetry.execute([:realtime, :subscriptions, :manager, :dead_pid], %{quantity: 1}, %{
         tenant: external_id,
+        tenant_region: "us-east-1",
         reason: :not_found
       })
 
@@ -478,6 +533,8 @@ defmodule Realtime.PromEx.Plugins.TenantTest do
       assert metric_value("realtime_connections_global_connected_cluster") >= 0
     end
   end
+
+  defp tenant_metadata(external_id), do: Realtime.Telemetry.tenant_metadata(external_id, "us-east-1")
 
   defp metric_value(metric, expected_tags \\ nil) do
     MetricsHelper.search(PromEx.get_metrics(MetricsTest), metric, expected_tags)

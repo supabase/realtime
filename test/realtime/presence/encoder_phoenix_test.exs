@@ -24,10 +24,10 @@ defmodule Realtime.Presence.EncoderPhoenixTest do
     name = :"encoder_phoenix_#{id}"
     scope = "scope-#{id}"
 
-    # The transport publishes only in Rollcall mode, from the process of the tracker
+    # The transport publishes only in Rollcall mode, from the publisher of the tracker
     Realtime.FeatureFlags
     |> stub(:enabled?, fn flag, _scope -> flag == "presence_rollcall_primary" end)
-    |> allow(self(), fn -> Rollcall.Tracker.whereis(name, scope) end)
+    |> allow(self(), fn -> publisher(name, scope) end)
 
     start_supervised!({Rollcall, name: name, transport: {RollcallTransport, []}, heartbeat_period_in_ms: :manual})
 
@@ -249,6 +249,17 @@ defmodule Realtime.Presence.EncoderPhoenixTest do
     case meta do
       %{"phx_ref_prev" => prev} -> %{meta | "phx_ref_prev" => Map.fetch!(numbers, prev)}
       meta -> meta
+    end
+  end
+
+  # Mimic calls the function on each call to the stub from a process that it does not know, so the
+  # function looks only at the processes linked to the tracker.
+  defp publisher(name, scope) do
+    with tracker when is_pid(tracker) <- Rollcall.Tracker.whereis(name, scope),
+         {:links, links} <- Process.info(tracker, :links) do
+      Enum.find(links, &(is_pid(&1) and :proc_lib.get_label(&1) == {:rollcall_publisher, scope}))
+    else
+      _ -> nil
     end
   end
 end

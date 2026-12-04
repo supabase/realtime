@@ -59,7 +59,7 @@ scrape_configs:
 
 Metrics are classified by their scope to help you understand what they measure:
 
-- **Per-Tenant**: Metrics tagged with a `tenant` label measure activity scoped to individual tenants. Exposed on `/tenant-metrics`.
+- **Per-Tenant**: Metrics tagged with a `tenant` label measure activity scoped to individual tenants. Each of them also has a `tenant_region` label: the region of the tenant database. If the tenant has no region, the value is `unknown`. Exposed on `/tenant-metrics`.
 - **Global Aggregate**: Metrics prefixed with `realtime_channel_global_*` or `realtime_connections_global_*` aggregate tenant data without the `tenant` label, suitable for cluster-wide dashboards. Exposed on `/metrics`.
 - **Per-Node**: Metrics measure activity on the current Realtime node. Without explicit per-node indication, assume metrics apply to the local node.
 - **BEAM/Erlang VM**: Metrics prefixed with `beam_*` and `phoenix_*` expose Erlang runtime internals. Exposed on `/metrics`.
@@ -124,6 +124,8 @@ These metrics measure end-to-end latency and processing performance across diffe
 | `realtime_tenants_broadcast_from_database_latency_committed_at_bucket` | Histogram | Time from database commit to client broadcast per tenant.                                                        | **Per-Tenant**   | `/tenant-metrics` |
 | `realtime_tenants_broadcast_from_database_latency_inserted_at_bucket`  | Histogram | Alternative latency using insert timestamp per tenant.                                                           | **Per-Tenant**   | `/tenant-metrics` |
 | `realtime_tenants_replay_bucket`                                       | Histogram | Broadcast replay latency per tenant.                                                                             | **Per-Tenant**   | `/tenant-metrics` |
+| `realtime_broadcast_delivery_latency_bucket`                           | Histogram | Time in milliseconds from publishing a tenant broadcast to its dispatch to subscriber sockets, sampled by `BROADCAST_LATENCY_SAMPLE_RATE`; tagged by `origin` (`local`/`remote`). | Global Aggregate | `/metrics`        |
+| `realtime_broadcast_delivery_discarded`                                | Counter   | Broadcast delivery latency samples dropped as `negative` (clock difference), tagged by `origin` and `reason`.      | Global Aggregate | `/metrics`        |
 | `realtime_presence_notify_latency_bucket`                              | Histogram | Time from a presence `track` to each other subscriber being sent the `presence_diff`, sampled; tagged by `action`, `origin` (`local`/`remote`), `path` and `implementation`. | Global Aggregate | `/metrics`        |
 | `realtime_presence_track_duration_bucket`                              | Histogram | Time for a client's presence `track`, `untrack`, or `update` call on the presence shard, tagged by `action`, `result` (`ok`/`error`/`exit`) and `reason`. | Global Aggregate | `/metrics`        |
 | `realtime_presence_notify_discarded`                                   | Counter   | Presence latency observations dropped as `negative` (clock skew) or `stale` (replayed join), tagged by `reason`.                  | Global Aggregate | `/metrics`        |

@@ -232,7 +232,7 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
       assert Map.has_key?(joins, key)
 
       assert_receive {:telemetry, [:realtime, :tenants, :payload, :size], %{size: 30},
-                      %{tenant: ^external_id, message_type: :presence}}
+                      %{tenant: ^external_id, tenant_region: "us-east-1", message_type: :presence}}
     end
 
     test "when tracking already existing user, metadata updated", %{tenant: tenant, topic: topic} do
@@ -1217,7 +1217,8 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
         jwt: jwt,
         claims: claims,
         headers: [{"header-1", "value-1"}],
-        role: claims.role
+        role: claims.role,
+        tenant_region: Realtime.Telemetry.tenant_region(tenant)
       })
 
     tenant_topic = Tenants.tenant_topic(tenant.external_id, topic)
@@ -1248,7 +1249,8 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
         presence_join_started_at: presence_join_started_at,
         log_level: log_level,
         channel_name: topic,
-        tenant: tenant.external_id
+        tenant: tenant.external_id,
+        tenant_region: Realtime.Telemetry.tenant_region(tenant)
       }
     }
   end

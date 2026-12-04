@@ -69,7 +69,7 @@ defmodule RealtimeWeb.RealtimeChannel.Logging do
     Logger.metadata(external_id: tenant, project: tenant)
     enrich_metadata(level, Map.get(assigns, :access_token))
     Logger.log(level, msg, error_code: code)
-    emit_telemetry(level, code, tenant)
+    emit_telemetry(level, code, assigns)
   end
 
   defp enrich_metadata(level, token) when level in [:error, :warning],
@@ -77,10 +77,12 @@ defmodule RealtimeWeb.RealtimeChannel.Logging do
 
   defp enrich_metadata(_level, _token), do: :ok
 
-  defp emit_telemetry(:error, code, tenant),
-    do: Telemetry.execute([:realtime, :channel, :error], %{count: 1}, %{code: code, tenant: tenant})
+  defp emit_telemetry(:error, code, assigns) do
+    metadata = assigns |> Telemetry.tenant_metadata() |> Map.put(:code, code)
+    Telemetry.execute([:realtime, :channel, :error], %{count: 1}, metadata)
+  end
 
-  defp emit_telemetry(_level, _code, _tenant), do: :ok
+  defp emit_telemetry(_level, _code, _assigns), do: :ok
 
   defp maybe_log(%{assigns: %{log_level: log_level}} = socket, level, code, msg, opts) do
     built_msg = build_msg(code, msg)
@@ -90,7 +92,7 @@ defmodule RealtimeWeb.RealtimeChannel.Logging do
 
   defp do_log(socket, level, code, msg, []), do: log(socket, level, code, msg)
 
-  defp do_log(%{assigns: %{tenant: tenant}} = socket, level, code, msg, throttle: {max_count, window_ms}) do
+  defp do_log(%{assigns: %{tenant: tenant} = assigns} = socket, level, code, msg, throttle: {max_count, window_ms}) do
     key = {tenant, level, code}
 
     case Cachex.get(Realtime.LogThrottle, key) do
@@ -103,7 +105,7 @@ defmodule RealtimeWeb.RealtimeChannel.Logging do
         log(socket, level, code, msg)
 
       _ ->
-        emit_telemetry(level, code, tenant)
+        emit_telemetry(level, code, assigns)
     end
   end
 

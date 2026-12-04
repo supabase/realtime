@@ -5,9 +5,9 @@ defmodule Rollcall.Transport.PublishProbe do
 
   The options of `init/2` are `:to`, the pid that receives the reports, and
   `:rollcall`, the name of the instance of the tracker. `publish/3` runs in
-  the tracker process. It reads the partition with `Rollcall.state/3` and sends
-  `{:published, partition, diff, state}` to the `:to` pid. `state` is what the
-  view held when the tracker called `publish/3`.
+  the publisher of the tracker. It reads the partition with `Rollcall.state/3`
+  and sends `{:published, partition, diff, state}` to the `:to` pid. `state` is
+  what the view held when the publisher called `publish/3`.
 
   The transport unwraps a message like `Rollcall.Transport.PassThrough`, and it
   sends no heartbeat.

@@ -1,7 +1,40 @@
 defmodule Rollcall.LifecycleTest do
   use Rollcall.Case, async: true
 
+  import Rollcall.TraceHelpers, only: [expire_grace: 1]
+  import Rollcall.TrackerHelpers, only: [start_tracker: 3]
+
   alias Rollcall.Tracker
+
+  describe "the publisher" do
+    test "stops when the tracker stops at the end of the grace period", %{scope: scope, rollcall: rollcall} do
+      tracker = start_tracker(rollcall, scope, 3)
+      publisher = publisher(scope)
+      tracker_monitor = Process.monitor(tracker)
+      publisher_monitor = Process.monitor(publisher)
+
+      expire_grace(tracker)
+
+      assert_receive {:DOWN, ^tracker_monitor, :process, ^tracker, :normal}
+      assert_receive {:DOWN, ^publisher_monitor, :process, ^publisher, _reason}
+    end
+
+    test "stops when the tracker is killed", %{scope: scope, rollcall: rollcall} do
+      tracker = start_tracker(rollcall, scope, 3)
+      publisher = publisher(scope)
+      publisher_monitor = Process.monitor(publisher)
+
+      Process.exit(tracker, :kill)
+
+      assert_receive {:DOWN, ^publisher_monitor, :process, ^publisher, _reason}
+    end
+  end
+
+  # Each test has its own scope, so one process has the label.
+  defp publisher(scope) do
+    assert [publisher] = Enum.filter(Process.list(), &(:proc_lib.get_label(&1) == {:rollcall_publisher, scope}))
+    publisher
+  end
 
   describe "start" do
     test "does not list a scope before the first track", %{scope: scope, rollcall: rollcall} do

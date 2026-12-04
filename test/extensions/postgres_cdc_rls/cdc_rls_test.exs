@@ -372,7 +372,7 @@ defmodule Extensions.PostgresCdcRlsTest do
         :telemetry,
         [:realtime, :tenants, :payload, :size],
         %{size: _},
-        %{tenant: ^external_id, message_type: :postgres_changes}
+        %{tenant: ^external_id, tenant_region: "us-east-1", message_type: :postgres_changes}
       }
     end
 
