@@ -282,6 +282,7 @@ defmodule PresenceScale.Report do
           optional(rollcall["publish_max_us"], &us/1),
           optional(rollcall["tracker_queue"], &whole/1),
           optional(rollcall["publisher_queue"], &whole/1),
+          optional(step["settle_ms"], &ms/1),
           optional(step["memory"] && step["memory"]["nodes_bytes"], &gb/1),
           optional(machine["other_cpu"], &trim/1) <> if(busy?(step), do: " busy", else: "")
         ]
@@ -295,10 +296,10 @@ defmodule PresenceScale.Report do
     """
     <details class="steps"><summary>The figures of each step</summary>
     <div class="card"><div class="scroll"><table>
-    <thead><tr><th>Line</th><th class="num">#{esc(unit |> String.split(" ") |> hd())}</th><th class="num">Track p99.9</th><th class="num">Track good</th><th class="num">Notify p99</th><th class="num">Notify good</th><th class="num">Publish mean</th><th class="num">Publish max</th><th class="num">Tracker mailbox</th><th class="num">Publisher mailbox</th><th class="num">Memory, all nodes</th><th class="num">Other CPU, cores</th><th>Result</th></tr></thead>
+    <thead><tr><th>Line</th><th class="num">#{esc(unit |> String.split(" ") |> hd())}</th><th class="num">Track p99.9</th><th class="num">Track good</th><th class="num">Notify p99</th><th class="num">Notify good</th><th class="num">Publish mean</th><th class="num">Publish max</th><th class="num">Tracker mailbox</th><th class="num">Publisher mailbox</th><th class="num">Settle after the joins</th><th class="num">Memory, all nodes</th><th class="num">Other CPU, cores</th><th>Result</th></tr></thead>
     <tbody>#{Enum.join(rows)}</tbody>
     </table></div></div>
-    <p class="caption">A mailbox is the longest mailbox that a node saw in its samples, once a second. The memory is the largest memory of each node in the same samples, added up over the nodes. A dash is a figure that the file does not have: an older results file, a version of Rollcall with no publisher, or a step that crashed.</p>
+    <p class="caption">A mailbox is the longest mailbox that a node saw in its samples, once a second. The settle time is how long the first step on a cluster waited after the joins, until no Rollcall tracker or publisher mailbox had more than 10 messages. The memory is the largest memory of each node in the same samples, added up over the nodes. A dash is a figure that the file does not have: an older results file, a version of Rollcall with no publisher, or a step that crashed.</p>
     </details>
     """
   end

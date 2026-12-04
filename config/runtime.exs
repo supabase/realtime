@@ -171,6 +171,9 @@ presence_usage_poll_rate = Env.get_integer("PRESENCE_USAGE_POLL_RATE_MS", 60_000
 
 presence_latency_sample_rate = Env.get_float("PRESENCE_LATENCY_SAMPLE_RATE", 0.0)
 
+broadcast_latency_sample_rate =
+  Env.get_float("BROADCAST_LATENCY_SAMPLE_RATE", if(config_env() == :test, do: 1.0, else: 0.0))
+
 prom_poll_rate = Env.get_integer("PROM_POLL_RATE", 5000)
 realtime_ip_version = System.get_env("REALTIME_IP_VERSION")
 rebalance_check_interval_in_ms = Env.get_integer("REBALANCE_CHECK_INTERVAL_IN_MS", to_timeout(minute: 10))
@@ -326,6 +329,7 @@ config :realtime,
   presence_broadcast_period: presence_broadcast_period_in_ms,
   presence_permdown_period: presence_permdown_period_in_ms,
   presence_latency_sample_rate: presence_latency_sample_rate,
+  broadcast_latency_sample_rate: broadcast_latency_sample_rate,
   users_scope_shards: users_scope_shards,
   muster_scope_shards: muster_scope_shards,
   muster_drain_opts: [timeout_ms: muster_drain_timeout_ms, settle_ms: muster_drain_settle_ms],
