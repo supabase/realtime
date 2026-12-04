@@ -9,6 +9,8 @@ defmodule PolicyEval.ReasonTest do
     {{:role, "admin"}, :role},
     {{:role, :other}, :role},
     {{:role, nil}, :role},
+    {{:unmodelled_setup, :triggers}, :setup},
+    {{:unmodelled_setup, :invalid}, :setup},
     {:rls_disabled, :setup},
     {:rls_forced, :setup},
     {{:role_not_in_snapshot, "guest"}, :setup},

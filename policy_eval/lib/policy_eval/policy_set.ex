@@ -12,6 +12,9 @@ defmodule PolicyEval.PolicySet do
 
     * the role (`env.settings["role"]`) is not one of the profile's `roles`: `{:role, role}`,
       with `:other` for a role that isn't a platform role
+    * the snapshot's `unmodelled_setup` isn't empty: `{:unmodelled_setup, kind}`, with the first
+      entry in sorted order, or `:invalid` if it isn't a list. Before everything else about the
+      table, also before the allow for a role that bypasses RLS
     * RLS is off (`:rls_disabled`) or forced (`:rls_forced`), or the role isn't in the snapshot
       (`{:role_not_in_snapshot, role}`)
     * the role lacks a privilege the operation needs (`{:missing_grant, role, :select | :insert}`):
@@ -119,6 +122,7 @@ defmodule PolicyEval.PolicySet do
   # bypasses RLS ends the `with` in run/3: no policy applies to it, see "Roles that bypass RLS".
   defp check_snapshot(snapshot, role, operation) do
     cond do
+      snapshot.unmodelled_setup != [] -> {:fallback, {:unmodelled_setup, unmodelled_kind(snapshot.unmodelled_setup)}}
       snapshot.rls_enabled != true -> {:fallback, :rls_disabled}
       snapshot.rls_forced != false -> {:fallback, :rls_forced}
       not is_map_key(snapshot.roles, role) -> {:fallback, {:role_not_in_snapshot, role}}
@@ -127,6 +131,9 @@ defmodule PolicyEval.PolicySet do
       true -> {:fallback, {:bypass_rls, role}}
     end
   end
+
+  defp unmodelled_kind([_ | _] = kinds), do: kinds |> Enum.sort() |> hd()
+  defp unmodelled_kind(_invalid), do: :invalid
 
   # Bypassing RLS skips the policies, not the privileges: Postgres checks those first, for every
   # role, and a missing one raises (42501) instead of denying.
