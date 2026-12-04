@@ -1009,6 +1009,28 @@ defmodule PolicyEvalScenarios do
   end
 
   @doc """
+  A topic or a sub that Postgres rejects as input, before any policy runs
+
+  an overlong UTF-8 encoding and a NUL byte. The policies allow every topic but `x`,
+  so comparing the bytes would allow these, and `service_role` bypasses RLS, so it
+  would be allowed without any policy.
+  """
+  @spec rejected_text_scenarios() :: [map()]
+  def rejected_text_scenarios do
+    policies = [
+      policy_sql("not x", "FOR SELECT TO authenticated, anon USING (realtime.topic() <> 'x')"),
+      policy_sql("not x, write", "FOR INSERT TO authenticated, anon WITH CHECK (realtime.topic() <> 'x')")
+    ]
+
+    for {label, text} <- [{"isn't valid UTF-8", <<97, 224, 128, 98>>}, {"contains a NUL byte", "a\0b"}],
+        role <- ["authenticated", "anon", "service_role"],
+        # The claims are given, so that the sub is only in its setting: it can't be JSON as it is
+        {field, env_opts} <- [topic: [topic: text], sub: [sub: text, claims: %{"role" => role}]] do
+      scenario("rejected text", "a #{field} that #{label}, #{role}", policies, [role: role] ++ env_opts)
+    end
+  end
+
+  @doc """
   A policy that raises next to one that allows. The permissive policies are evaluated in reverse
   name order, so b_raises before a_allow. Whether that makes the call raise depends on what
   Postgres does with `b_raises OR a_allow` before it runs. The library can't tell, so it has to

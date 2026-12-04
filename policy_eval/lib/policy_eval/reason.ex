@@ -15,7 +15,8 @@ defmodule PolicyEval.Reason do
         lacks the expression to evaluate
     * the input
       * `:raises`: Postgres raises on it too, like a sub that isn't a uuid
-      * `:input`: something about it the evaluator can't model, like non-ASCII text in a regex
+      * `:input`: something about it the evaluator can't model, like non-ASCII text in a regex, or
+        text that isn't valid UTF-8 or contains a NUL byte, which Postgres rejects as input
     * a construct in a policy that the evaluator doesn't model (see `PolicyEval.Resolver`)
       * `:function`: a function in a platform schema of the profile that the evaluator doesn't
         know or whose definition isn't a known one, a Postgres built-in, or one that the policy
