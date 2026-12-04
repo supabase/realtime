@@ -769,14 +769,13 @@ defmodule RealtimeWeb.RealtimeChannel do
   # transport keeps reading the client while the channel sleeps, so the client's messages queue up in the channel's
   # mailbox. Past twice the burst, the channel stops instead of sleeping, so the backlog stays bounded. The flag is
   # read on every broadcast so switching it off takes effect without reconnects
-  defp limit_socket_broadcasts(%{assigns: %{tenant: tenant_id}, private: %{broadcast_bucket: bucket}} = socket) do
+  defp limit_socket_broadcasts(%{assigns: %{tenant: tenant_id}, private: %{broadcast_bucket: bucket}}) do
     if FeatureFlags.enabled?(@socket_broadcast_limit_flag, tenant_id) and TokenBucket.take(bucket) == :error do
       {:message_queue_len, queued} = Process.info(self(), :message_queue_len)
 
       if queued > 2 * TokenBucket.burst(bucket) do
         {:error, :broadcast_backlog}
       else
-        log_error(socket, "MessagePerSecondRateLimitReached", "Too many broadcasts on this socket")
         wait_for_broadcast_token(bucket)
       end
     else

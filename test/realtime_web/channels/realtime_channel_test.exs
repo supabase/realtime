@@ -1400,7 +1400,7 @@ defmodule RealtimeWeb.RealtimeChannelTest do
       refute_received {@channel_error_event, ^telemetry_ref, _, %{code: @broadcast_limit_code, tenant: ^tenant_id}}
     end
 
-    test "logs a broadcast over the limit, waits for the bucket to refill and then sends it", context do
+    test "waits for the bucket to refill and then sends a broadcast over the limit, logging nothing", context do
       %{socket: socket, telemetry_ref: telemetry_ref, tenant_id: tenant_id} = context
       # One token every 200 ms
       socket = put_broadcast_bucket(socket, 5, 1)
@@ -1418,60 +1418,33 @@ defmodule RealtimeWeb.RealtimeChannelTest do
         end)
 
       assert System.monotonic_time(:millisecond) - sent_at >= 150
-      assert log =~ "MessagePerSecondRateLimitReached: Too many broadcasts on this socket"
+      refute log =~ @broadcast_limit_code
       assert_receive %Socket.Message{event: "broadcast", payload: %{"payload" => %{"n" => 2}}}
-
-      assert_received {@channel_error_event, ^telemetry_ref, %{count: 1},
-                       %{code: @broadcast_limit_code, tenant: ^tenant_id}}
+      refute_received {@channel_error_event, ^telemetry_ref, _, %{code: @broadcast_limit_code, tenant: ^tenant_id}}
     end
 
-    test "logs every delayed broadcast", context do
-      %{socket: socket, telemetry_ref: telemetry_ref, tenant_id: tenant_id} = context
-      socket = put_broadcast_bucket(socket, 10, 1)
-      assert {:ok, _, socket} = subscribe_and_join(socket, "realtime:test", %{"config" => @broadcast_ack_config})
-
-      log =
-        capture_log(fn ->
-          for _ <- 1..4 do
-            ref = push(socket, "broadcast", %{"event" => "my_event", "payload" => %{}})
-            assert_reply ref, :ok, %{}, 1_000
-          end
-        end)
-
-      assert log |> String.split("Too many broadcasts on this socket") |> length() == 4
-
-      events =
-        for _ <- 1..3 do
-          assert_received {@channel_error_event, ^telemetry_ref, %{count: 1},
-                           %{code: @broadcast_limit_code, tenant: ^tenant_id}}
-        end
-
-      assert length(events) == 3
-    end
-
-    test "limits a private broadcast before it reaches the tenant database", context do
-      %{socket: socket, telemetry_ref: telemetry_ref, tenant_id: tenant_id} = context
-      socket = put_broadcast_bucket(socket, 10, 1)
+    test "holds a private broadcast over the limit before it reaches the tenant database", context do
+      %{socket: socket} = context
       config = %{"private" => true, "broadcast" => %{"ack" => true}}
 
       assert %Socket{channel_pid: channel_pid} =
                socket = subscribe_and_join!(socket, "realtime:test", %{"config" => config})
 
-      :ok = TokenBucket.take(socket.private.broadcast_bucket)
+      empty_broadcast_bucket(socket)
+      test_pid = self()
 
-      log =
-        capture_log(fn ->
-          expect(Connect, :lookup_or_start_connection, fn _ -> {:error, :rpc_error, :timeout} end)
-          allow(Connect, self(), channel_pid)
+      stub(Connect, :lookup_or_start_connection, fn tenant_id ->
+        send(test_pid, :lookup_or_start_connection)
+        Mimic.call_original(Connect, :lookup_or_start_connection, [tenant_id])
+      end)
 
-          ref = push(socket, "broadcast", %{"event" => "my_event", "payload" => %{}})
-          assert_receive %Socket.Reply{ref: ^ref, status: :error, payload: %{error: :unable_to_handle_broadcast}}, 500
-        end)
+      allow(Connect, self(), channel_pid)
 
-      assert log =~ "UnableToHandleBroadcast"
+      ref = push(socket, "broadcast", %{"event" => "my_event", "payload" => %{}})
 
-      assert_received {@channel_error_event, ^telemetry_ref, %{count: 1},
-                       %{code: @broadcast_limit_code, tenant: ^tenant_id}}
+      # The bucket stays empty for a minute, so the channel waits and never looks up the connection
+      refute_receive :lookup_or_start_connection, 300
+      refute_received %Socket.Reply{ref: ^ref}
     end
 
     test "all channels of a socket share its bucket", context do
@@ -1482,13 +1455,14 @@ defmodule RealtimeWeb.RealtimeChannelTest do
 
       ref = push(socket_1, "broadcast", %{"event" => "my_event", "payload" => %{}})
       assert_reply ref, :ok, %{}
-      refute_received {@channel_error_event, ^telemetry_ref, _, %{code: @broadcast_limit_code, tenant: ^tenant_id}}
+      sent_at = System.monotonic_time(:millisecond)
 
+      # The first channel took the only token, so the second channel waits about 100 ms for the next one
       ref = push(socket_2, "broadcast", %{"event" => "my_event", "payload" => %{}})
       assert_reply ref, :ok, %{}, 1_000
 
-      assert_received {@channel_error_event, ^telemetry_ref, %{count: 1},
-                       %{code: @broadcast_limit_code, tenant: ^tenant_id}}
+      assert System.monotonic_time(:millisecond) - sent_at >= 50
+      refute_received {@channel_error_event, ^telemetry_ref, _, %{code: @broadcast_limit_code, tenant: ^tenant_id}}
     end
 
     test "each socket has its own bucket", %{tenant: tenant} = context do
