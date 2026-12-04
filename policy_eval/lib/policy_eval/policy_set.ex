@@ -10,6 +10,10 @@ defmodule PolicyEval.PolicySet do
 
   These are the things this library doesn't model, checked first, in this order:
 
+    * a setting or a text value of the row isn't valid UTF-8 or contains a NUL byte
+      (`{:unsupported, :invalid_utf8}` for either). Postgres rejects such a value as input, with
+      SQLSTATE 22021 and before it looks at the role or the table. That is an error, and a caller
+      handles an error differently from a denial, so the database gives the answer
     * the role (`env.settings["role"]`) is not one of the profile's `roles`: `{:role, role}`,
       with `:other` for a role that isn't a platform role
     * RLS is off (`:rls_disabled`) or forced (`:rls_forced`), or the role isn't in the snapshot
@@ -91,7 +95,8 @@ defmodule PolicyEval.PolicySet do
   defp run(%Snapshot{profile: %Profile{} = profile} = snapshot, %Env{} = env, operation) do
     role = Map.get(env.settings, "role")
 
-    with :ok <- check_role(role, profile),
+    with :ok <- check_text(env),
+         :ok <- check_role(role, profile),
          :ok <- check_snapshot(snapshot, role, operation),
          policies = Enum.filter(snapshot.policies, &(&1.cmd in commands(operation))),
          :ok <- check_policy_roles(policies, profile),
@@ -110,6 +115,24 @@ defmodule PolicyEval.PolicySet do
   defp check_role(role, profile) do
     if role in profile.roles, do: :ok, else: {:fallback, {:role, Profile.reported_role(profile, role)}}
   end
+
+  # First of all: Postgres rejects the value before it looks at the role or the table, so also for
+  # a role that bypasses RLS.
+  defp check_text(%Env{settings: settings, row: row}) do
+    if Enum.all?(settings, fn {_name, value} -> postgres_text?(value) end) and
+         Enum.all?(row, fn {_column, value} -> postgres_text?(value) end),
+       do: :ok,
+       else: {:fallback, {:unsupported, :invalid_utf8}}
+  end
+
+  defp postgres_text?({:text, text}), do: postgres_text?(text)
+
+  # :fast_ascii because settings, claims included, are mostly ASCII so on average it's faster.
+  # It never gives a wrong answer, it's just slightly slower in mostly non ascii case.
+  defp postgres_text?(text) when is_binary(text),
+    do: String.valid?(text, :fast_ascii) and :binary.match(text, <<0>>) == :nomatch
+
+  defp postgres_text?(_other), do: true
 
   # The privileges an operation needs. A write is a plain INSERT, see the moduledoc.
   defp grants(:read), do: [:select]

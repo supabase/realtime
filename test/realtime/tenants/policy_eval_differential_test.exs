@@ -172,6 +172,17 @@ defmodule Realtime.Tenants.PolicyEvalDifferentialTest do
     run(context, PolicyEvalScenarios.raising_policy_scenarios())
   end
 
+  # Not only "no mismatch": Postgres rejects each of these, and none may be decided
+  test "text that Postgres rejects as input is a fallback", context do
+    results = run(context, PolicyEvalScenarios.rejected_text_scenarios())
+    fallback_on_rejected? = &(&1.class == :fallback and match?({:error, "22021", _code, _message}, &1.postgres))
+
+    assert results != []
+
+    assert Enum.all?(results, fallback_on_rejected?),
+           "decided, or not rejected by Postgres: #{inspect(Enum.reject(results, fallback_on_rejected?))}"
+  end
+
   defp run(%{db_conn: db_conn, collected: collected}, scenarios) do
     results = Enum.flat_map(scenarios, &run_scenario(db_conn, &1))
     Agent.update(collected, &(results ++ &1))
