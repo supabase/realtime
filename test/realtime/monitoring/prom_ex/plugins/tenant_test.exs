@@ -452,6 +452,7 @@ defmodule Realtime.PromEx.Plugins.TenantTest do
       assert metric_value(
                "realtime_replication_poller_stop_total",
                tenant: external_id,
+               tenant_region: "us-east-1",
                reason: "max_retries_reached"
              ) == 1
     end
@@ -475,6 +476,7 @@ defmodule Realtime.PromEx.Plugins.TenantTest do
 
       assert metric_value("realtime_replication_poller_query_exception_total",
                tenant: external_id,
+               tenant_region: "us-east-1",
                reason: "object_in_use"
              ) == 1
     end

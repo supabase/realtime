@@ -633,7 +633,17 @@ defmodule RealtimeWeb.RealtimeChannelTest do
         "broadcast" => %{"replay" => %{"limit" => 2, "since" => :erlang.system_time(:millisecond) - 5 * 60000}}
       }
 
+      replay = [:realtime, :broadcast, :replay]
+      joins = [:realtime, :channel, :joins]
+      read_check = [:realtime, :tenants, :read_authorization_check]
+      ref = :telemetry_test.attach_event_handlers(self(), [replay, joins, read_check])
+      tenant_id = tenant.external_id
+
       assert {:ok, _, %Socket{}} = subscribe_and_join(socket, "realtime:test", %{"config" => config})
+
+      assert_receive {^read_check, ^ref, _, %{tenant: ^tenant_id, tenant_region: "us-east-1"}}
+      assert_receive {^joins, ^ref, %{count: 1}, %{tenant: ^tenant_id, tenant_region: "us-east-1"}}
+      assert_receive {^replay, ^ref, %{messages: 2}, %{tenant: ^tenant_id, tenant_region: "us-east-1"}}
 
       assert_receive %Socket.Message{
         topic: "realtime:test",
@@ -1723,11 +1733,18 @@ defmodule RealtimeWeb.RealtimeChannelTest do
 
     test "refuses to connect while the budget is used up", %{tenant: tenant} do
       tenant = enable_node_join_budget_flag!(tenant)
+      ref = :telemetry_test.attach_event_handlers(self(), [@channel_error_event])
       jwt = Generators.generate_jwt_token(tenant)
       use_up_node_join_budget(tenant)
 
       assert {:error, :too_many_node_joins} =
                connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, jwt))
+
+      # connect/3 reads the region before it checks anything, so a refused connect also has it.
+      tenant_id = tenant.external_id
+
+      assert_receive {@channel_error_event, ^ref, %{count: 1},
+                      %{code: "JoinsRateLimitReached", tenant: ^tenant_id, tenant_region: "us-east-1"}}
     end
 
     test "connects, joins and counts nothing while the flag is off", %{tenant: tenant} do

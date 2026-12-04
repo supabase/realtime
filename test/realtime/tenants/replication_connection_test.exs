@@ -1162,9 +1162,9 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
     setup do
       :telemetry.detach(__MODULE__)
 
-      :telemetry.attach(
+      :telemetry.attach_many(
         __MODULE__,
-        [:realtime, :tenants, :broadcast_from_database],
+        [[:realtime, :tenants, :broadcast_from_database], [:realtime, :tenants, :payload, :size]],
         &__MODULE__.handle_telemetry/4,
         pid: self()
       )
@@ -1195,6 +1195,9 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
       assert_receive {[:realtime, :tenants, :broadcast_from_database],
                       %{latency_committed_at: latency_committed_at, latency_inserted_at: latency_inserted_at},
                       %{tenant: ^external_id, tenant_region: "us-east-1"}}
+
+      assert_receive {[:realtime, :tenants, :payload, :size], %{size: _},
+                      %{tenant: ^external_id, tenant_region: "us-east-1", message_type: :broadcast}}
 
       assert latency_committed_at
       assert latency_inserted_at

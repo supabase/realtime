@@ -39,6 +39,7 @@ defmodule Extensions.PostgresCdcRls.ReplicationPollerTest do
       :telemetry.attach_many(
         __MODULE__,
         [
+          [:realtime, :replication, :poller, :start],
           [:realtime, :replication, :poller, :query, :stop],
           [:realtime, :replication, :poller, :query, :exception],
           [:realtime, :replication, :poller, :prepare, :exception],
@@ -88,6 +89,14 @@ defmodule Extensions.PostgresCdcRls.ReplicationPollerTest do
       expect(Replications, :prepare_replication, fn _, _ -> {:error, "prepare failed"} end)
 
       start_link_supervised!({Poller, args})
+
+      assert_receive {:telemetry, [:realtime, :replication, :poller, :start], %{system_time: _},
+                      %{tenant: ^tenant_id, tenant_region: "us-east-1"}},
+                     1000
+
+      assert_receive {:telemetry, [:realtime, :replication, :poller, :prepare, :exception], %{},
+                      %{tenant: ^tenant_id, tenant_region: "us-east-1", reason: "prepare failed"}},
+                     1000
 
       assert_receive {
                        :telemetry,
@@ -148,6 +157,10 @@ defmodule Extensions.PostgresCdcRls.ReplicationPollerTest do
       # Wait for the first poll
       assert_receive {:telemetry, [:realtime, :replication, :poller, :query, :stop], _, %{tenant: ^tenant_id}}, 1000
 
+      assert_receive {:telemetry, [:realtime, :replication, :poller, :query, :exception], %{},
+                      %{tenant: ^tenant_id, tenant_region: "us-east-1", reason: :object_in_use}},
+                     1000
+
       # Advance retry_count past threshold and send another poll
       :sys.replace_state(pid, fn state -> %{state | retry_count: 4} end)
       send(pid, :poll)
@@ -167,11 +180,26 @@ defmodule Extensions.PostgresCdcRls.ReplicationPollerTest do
       :sys.replace_state(pid, fn state -> %{state | retry_count: 6} end)
       send(pid, :poll)
 
+      assert_receive {:telemetry, [:realtime, :replication, :poller, :query, :exception], %{},
+                      %{tenant: ^tenant_id, tenant_region: "us-east-1", reason: %Postgrex.Error{message: "boom"}}},
+                     1000
+
       assert_receive {:telemetry, [:realtime, :replication, :poller, :stop], %{duration: _},
                       %{tenant: ^tenant_id, tenant_region: "us-east-1", reason: {:shutdown, :max_retries_reached}}},
                      1000
 
       assert_receive {:DOWN, ^ref, :process, ^pid, {:shutdown, :max_retries_reached}}, 1000
+    end
+
+    test "emits the exception event when it stops abnormally", %{args: args} do
+      tenant_id = args["id"]
+      pid = start_supervised!({Poller, args}, restart: :temporary)
+
+      capture_log(fn -> GenServer.stop(pid, :boom) end)
+
+      assert_receive {:telemetry, [:realtime, :replication, :poller, :exception], %{duration: _},
+                      %{tenant: ^tenant_id, tenant_region: "us-east-1", kind: :exit, reason: :boom}},
+                     1000
     end
 
     test "handles no new changes", %{args: args, tenant: tenant} do

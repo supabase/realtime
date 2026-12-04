@@ -370,8 +370,18 @@ defmodule Realtime.DatabaseTest do
       assert {:ok, _} =
                Database.query(db_conn, "SELECT pg_sleep(0.1)", [], telemetry: event, tenant_id: tenant_id)
 
-      assert_receive {^event, %{latency: latency}, %{tenant: ^tenant_id}}
+      assert_receive {^event, %{latency: latency}, %{tenant: ^tenant_id, tenant_region: "unknown"}}
       assert latency >= 100
+    end
+
+    test "with telemetry event defined, emits telemetry event with tenant_region", %{db_conn: db_conn} do
+      event = [:realtime, :database, :transaction]
+      tenant_id = random_string()
+      opts = [telemetry: event, tenant_id: tenant_id, tenant_region: "us-east-1"]
+
+      assert {:ok, _} = Database.query(db_conn, "SELECT 1", [], opts)
+
+      assert_receive {^event, %{latency: _}, %{tenant: ^tenant_id, tenant_region: "us-east-1"}}
     end
 
     test "with telemetry event defined, emits telemetry event without tenant_id", %{db_conn: db_conn} do

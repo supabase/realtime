@@ -179,6 +179,24 @@ defmodule RealtimeWeb.RealtimeChannel.LoggingTest do
     refute_receive {[:realtime, :channel, :error], %{count: 1}, %{code: ^error, tenant: ^tenant_id}}
   end
 
+  test "emits telemetry with tenant metadata for a throttled error that is not logged" do
+    tenant_id = random_string()
+    assigns = %{log_level: :error, tenant: tenant_id, tenant_region: "us-east-1", access_token: "test_token"}
+    socket = %{assigns: assigns}
+    error = "ThrottledTestError"
+
+    capture_log(fn -> Logging.maybe_log_error(socket, error, "first", throttle: {1, 60_000}) end)
+
+    assert_receive {[:realtime, :channel, :error], %{count: 1},
+                    %{code: ^error, tenant: ^tenant_id, tenant_region: "us-east-1"}}
+
+    log = capture_log(fn -> Logging.maybe_log_error(socket, error, "second", throttle: {1, 60_000}) end)
+    refute log =~ "second"
+
+    assert_receive {[:realtime, :channel, :error], %{count: 1},
+                    %{code: ^error, tenant: ^tenant_id, tenant_region: "us-east-1"}}
+  end
+
   test "logs include JWT claims in metadata", %{tenant: tenant} do
     sub = random_string()
     exp = System.system_time(:second) + 1000
