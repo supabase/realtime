@@ -16,7 +16,13 @@ defmodule Rollcall.Tracker.Publisher do
           scope: Rollcall.scope(),
           tracker: pid(),
           transport_module: module(),
-          transport_state: term()
+          transport_state: term(),
+          max_entries: pos_integer(),
+          window_ms: pos_integer() | -1,
+          changes: CommittedChanges.t(),
+          last_flush: integer() | nil,
+          timer_ref: reference(),
+          oldest_change_in_buffer: integer()
         }
 
   @doc """
@@ -33,11 +39,18 @@ defmodule Rollcall.Tracker.Publisher do
   """
   @spec publish_changes(pid(), CommittedChanges.t(), source()) :: :ok
   def publish_changes(server, %CommittedChanges{} = changes, source) do
-    GenServer.cast(server, {:publish, changes, source})
+    GenServer.cast(server, {:publish, changes, source, System.monotonic_time()})
   end
 
   @impl true
-  def init(%{scope: scope, tracker: tracker, transport_module: transport_module, transport_state: transport_state}) do
+  def init(%{
+        scope: scope,
+        tracker: tracker,
+        transport_module: transport_module,
+        transport_state: transport_state,
+        window_ms: window_ms,
+        max_entries: max_entries
+      }) do
     Process.set_label({:rollcall_publisher, scope})
 
     Process.monitor(tracker)
@@ -47,12 +60,64 @@ defmodule Rollcall.Tracker.Publisher do
        scope: scope,
        tracker: tracker,
        transport_module: transport_module,
-       transport_state: transport_state
+       transport_state: transport_state,
+       window_ms: window_ms,
+       max_entries: max_entries,
+       changes: nil,
+       last_flush: nil,
+       timer_ref: nil,
+       oldest_change_in_buffer: nil
      }}
   end
 
   @impl true
-  def handle_cast({:publish, changes, source}, state) do
+  def handle_cast(
+        {:publish, changes, source, enqueue_time},
+        state
+      ) do
+    :telemetry.execute(
+      Metrics.tracker_changes(),
+      %{
+        entries: length(changes.joins) + length(changes.leaves)
+      },
+      %{
+        scope: state.scope,
+        source: source
+      }
+    )
+
+    now = System.monotonic_time(:millisecond)
+    quiet? = is_nil(state.last_flush) or now - state.last_flush >= state.window_ms
+
+    state = %{
+      state
+      | changes: CommittedChanges.merge(state.changes, changes),
+        oldest_change_in_buffer: state.oldest_change_in_buffer || enqueue_time
+    }
+
+    cond do
+      is_nil(state.timer_ref) and quiet? -> {:noreply, flush(state)}
+      CommittedChanges.size(state.changes) >= state.max_entries -> {:noreply, flush(state)}
+      true -> {:noreply, schedule_flush(state)}
+    end
+  end
+
+  @impl true
+  def handle_info({:flush, ref}, %{timer_ref: ref} = state) do
+    {:noreply, flush(state)}
+  end
+
+  def handle_info({:flush, _stale}, state) do
+    {:noreply, state}
+  end
+
+  def handle_info({:DOWN, _ref, :process, tracker, reason}, %{tracker: tracker} = state) do
+    {:stop, reason, state}
+  end
+
+  defp flush(%{changes: changes} = state) do
+    longest_wait = System.monotonic_time() - state.oldest_change_in_buffer
+
     for {partition, {joins, leaves} = diff} <- CommittedChanges.partition_diffs(changes) do
       {duration, _} =
         :timer.tc(
@@ -66,11 +131,11 @@ defmodule Rollcall.Tracker.Publisher do
         Metrics.tracker_publish(),
         %{
           duration: duration,
-          entries: length(joins) + length(leaves)
+          entries: length(joins) + length(leaves),
+          longest_wait: longest_wait
         },
         %{
-          scope: state.scope,
-          source: source
+          scope: state.scope
         }
       )
 
@@ -86,11 +151,23 @@ defmodule Rollcall.Tracker.Publisher do
       )
     end
 
-    {:noreply, state}
+    %{
+      state
+      | changes: nil,
+        last_flush: System.monotonic_time(:millisecond),
+        timer_ref: nil,
+        oldest_change_in_buffer: nil
+    }
   end
 
-  @impl true
-  def handle_info({:DOWN, _ref, :process, tracker, reason}, %{tracker: tracker} = state) do
-    {:stop, reason, state}
+  defp schedule_flush(%{timer_ref: nil, window_ms: window_ms, last_flush: last_flush} = state) do
+    delay = max(last_flush + window_ms - System.monotonic_time(:millisecond), 0)
+
+    ref = make_ref()
+    Process.send_after(self(), {:flush, ref}, delay)
+
+    %{state | timer_ref: ref}
   end
+
+  defp schedule_flush(state), do: state
 end

@@ -194,6 +194,7 @@ defmodule Rollcall.Tracker do
   # this how many heartbeat period before we assume a peer is dead
   @default_silence_threshold 10
   @default_transport {Rollcall.Transport.Null, []}
+  @publisher_max_entries 1000
 
   @init_options [:transport, :heartbeat_period_in_ms, :silence_threshold, :empty_grace_in_ms]
 
@@ -490,12 +491,17 @@ defmodule Rollcall.Tracker do
     {transport_module, transport_opts} = Keyword.get(opts, :transport, @default_transport)
     {:ok, transport_state} = transport_module.init(scope, transport_opts)
 
+    heartbeat_period = Keyword.get(opts, :heartbeat_period_in_ms, @default_heartbeat_period_in_ms)
+    publisher_window = if heartbeat_period == :manual, do: -1, else: div(heartbeat_period, 10)
+
     {:ok, publisher} =
       Publisher.start_link(%{
         scope: scope,
         tracker: self(),
         transport_module: transport_module,
-        transport_state: transport_state
+        transport_state: transport_state,
+        window_ms: publisher_window,
+        max_entries: @publisher_max_entries
       })
 
     tp(:rollcall_tracker_joined, %{scope: scope, origin: self()})
@@ -513,7 +519,7 @@ defmodule Rollcall.Tracker do
       view: view,
       empty_grace_in_ms: Keyword.get(opts, :empty_grace_in_ms, @default_empty_grace_in_ms),
       silence_threshold: Keyword.get(opts, :silence_threshold, @default_silence_threshold),
-      heartbeat_period_in_ms: Keyword.get(opts, :heartbeat_period_in_ms, @default_heartbeat_period_in_ms),
+      heartbeat_period_in_ms: heartbeat_period,
       transport_module: transport_module,
       transport_state: transport_state,
       publisher: publisher,
