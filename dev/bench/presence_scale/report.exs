@@ -7,8 +7,9 @@
 # step, with one line for each backend and the two limits of the SLO. A section also has a table of
 # its steps with all their figures.
 #
-# `render/2` takes the results of a baseline as its second argument. Each backend of the baseline then
-# has its own line, dashed, next to the lines of the results. The two files must have the same steps.
+# `render/2` takes a list of baselines as its second argument. Each backend of each baseline then has
+# its own line next to the lines of the results: dashed for the first baseline, dotted for the
+# second. The files must have the same steps.
 #
 # The header of dev/bench/presence_scale.exs explains the workload, the runs and the figures.
 
@@ -47,11 +48,15 @@ defmodule PresenceScale.Report do
     {"crashed", "The step raised an error that has no other label. The log of the run has the error."}
   ]
 
+  # The SVG dash pattern of the lines of each baseline, in the order of `--compare`.
+  @baseline_dashes ["5 4", "1.5 3"]
+  @dash_names %{"5 4" => "dashed", "1.5 3" => "dotted"}
+
   # The settings that two results files must share for a fair comparison.
   @shared_settings ~w(nodes tenants entries changes_per_s tenant_exponent topic_exponent topic_exponents seed stage_s warmup_s drain_s sync_s notify_samples_per_s)
 
-  def render(now, baseline \\ nil) do
-    files = if baseline, do: [{baseline, true}, {now, false}], else: [{now, false}]
+  def render(now, baselines \\ []) do
+    files = Enum.zip(baselines, Stream.cycle(@baseline_dashes)) ++ [{now, nil}]
 
     """
     <!doctype html>
@@ -66,7 +71,7 @@ defmodule PresenceScale.Report do
     <main>
     <header>
       <p class="eyebrow">Realtime · presence</p>
-      <h1>#{esc(heading(now, baseline))}</h1>
+      <h1>#{esc(heading(now, baselines))}</h1>
       <div class="chips">#{chips(now)}</div>
       <p class="meta">#{machine_line(now["machine"], now["started_at"])}</p>
     </header>
@@ -81,8 +86,10 @@ defmodule PresenceScale.Report do
     """
   end
 
-  defp heading(_now, nil), do: "Presence scale: Rollcall and Phoenix"
-  defp heading(now, baseline), do: "Presence scale: #{label(now)} against #{label(baseline)}"
+  defp heading(_now, []), do: "Presence scale: Rollcall and Phoenix"
+
+  defp heading(now, baselines),
+    do: "Presence scale: #{label(now)} against #{Enum.map_join(baselines, " and ", &label/1)}"
 
   defp label(file), do: file["label"] || "this run"
 
@@ -94,12 +101,12 @@ defmodule PresenceScale.Report do
 
   defp results_files(files) do
     rows =
-      Enum.map_join(files, fn {file, dashed?} ->
+      Enum.map_join(files, fn {file, dash} ->
         steps = for run <- file["runs"], step <- run["steps"], do: step
         busy = Enum.count(steps, &busy?/1)
         timed = Enum.count(steps, &(&1["machine"] != nil))
 
-        ~s|<tr><td>#{esc(label(file))}</td><td>#{if(dashed?, do: "dashed", else: "solid")}</td>| <>
+        ~s|<tr><td>#{esc(label(file))}</td><td>#{dash_name(dash)}</td>| <>
           ~s|<td class="mono wrap">#{esc(code_text(file["code"]))}</td>| <>
           ~s|<td class="mono">#{esc(started(file["started_at"]))}</td>| <>
           ~s|<td>#{esc(file["runs"] |> Enum.map(& &1["backend"]) |> Enum.uniq() |> Enum.join(", "))}</td>| <>
@@ -129,12 +136,19 @@ defmodule PresenceScale.Report do
   defp started(nil), do: "?"
   defp started(text), do: text |> String.slice(0, 16) |> String.replace("T", " ")
 
+  defp dash_name(nil), do: "solid"
+  defp dash_name(dash), do: @dash_names[dash]
+
   defp settings_warning([_one]), do: ""
 
-  defp settings_warning([{baseline, _}, {now, _}]) do
+  defp settings_warning(files) do
+    {now, _} = List.last(files)
+
     differ =
-      for key <- @shared_settings, baseline["settings"][key] != now["settings"][key] do
-        "#{key}: #{inspect(baseline["settings"][key])} against #{inspect(now["settings"][key])}"
+      for {baseline, _} <- Enum.drop(files, -1),
+          key <- @shared_settings,
+          baseline["settings"][key] != now["settings"][key] do
+        "#{key}: #{inspect(baseline["settings"][key])} in #{label(baseline)} against #{inspect(now["settings"][key])}"
       end
 
     if differ == [],
@@ -147,7 +161,7 @@ defmodule PresenceScale.Report do
   # parallel then only takes turns, so the comparison of two backends is not fair.
   defp scheduler_warning(files) do
     single =
-      for {file, _dashed} <- files,
+      for {file, _dash} <- files,
           schedulers = file["machine"]["schedulers"],
           nodes = file["settings"]["nodes"],
           schedulers && nodes && max(div(schedulers, nodes), 1) < 2,
@@ -212,16 +226,17 @@ defmodule PresenceScale.Report do
   ## Runs
 
   # The lines of a run: one for each backend in each file. A line is
-  # `%{name, color, dashed, steps, left_out}`. `left_out` has the x of each step above
+  # `%{name, color, dash, steps, left_out}`. `dash` is the SVG dash pattern of a baseline, or `nil`
+  # for the results. `left_out` has the x of each step above
   # `--max-entries`. An older results file has no such list.
   defp lines(key, files) do
     for {backend, name, color} <- @backends,
-        {file, dashed?} <- files,
+        {file, dash} <- files,
         run = Enum.find(file["runs"], &(&1["run"] == key and &1["backend"] == backend)) do
       %{
         name: line_name(name, file, files),
         color: color,
-        dashed: dashed?,
+        dash: dash,
         steps: run["steps"],
         left_out: run["left_out"] || [],
         max_entries: file["settings"]["max_entries"]
@@ -314,7 +329,7 @@ defmodule PresenceScale.Report do
   defp legend(lines) do
     backends =
       Enum.map_join(Enum.reverse(lines), fn line ->
-        dash = if line.dashed, do: ~s| stroke-dasharray="5 4"|, else: ""
+        dash = if line.dash, do: ~s| stroke-dasharray="#{line.dash}"|, else: ""
 
         ~s|<span><svg class="key" viewBox="0 0 22 10"><line x1="1" y1="5" x2="21" y2="5" stroke="#{line.color}" stroke-width="2.5"#{dash}/></svg>#{esc(line.name)}</span>|
       end)
@@ -425,7 +440,7 @@ defmodule PresenceScale.Report do
     drawn =
       Enum.map_join(series, "", fn {line, points} ->
         path = Enum.map_join(points, " ", fn {px, py, _step, _value} -> "#{r(px)},#{r(py)}" end)
-        dash = if line.dashed, do: ~s| stroke-dasharray="5 4"|, else: ""
+        dash = if line.dash, do: ~s| stroke-dasharray="#{line.dash}"|, else: ""
 
         ~s|<polyline points="#{path}" fill="none" stroke="#{line.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"#{dash}/>| <>
           Enum.map_join(points, "", &marker(&1, line.name, line.color, kind, unit))
