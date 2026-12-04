@@ -48,6 +48,25 @@ defmodule Rollcall.Tracker do
   The `:transport` option of `start_link/1` is `{module, opts}`. The default is
   `{Rollcall.Transport.Null, []}`.
 
+  ## Publisher
+
+  Each tracker starts one `Rollcall.Tracker.Publisher`. The tracker writes each
+  change to the view, then sends the change to the publisher. The publisher
+  calls `c:Rollcall.Transport.publish/3` once for each partition of the change.
+
+  The fan-out to the subscribers of a large partition takes a long time. The
+  publisher does it in its own process, so the fan-out does not delay the
+  calls, the ticks or the peer messages of the tracker. The publisher handles
+  the changes in the order that the tracker sent them.
+
+  The tracker and the publisher stop together. The publisher links to the
+  tracker, so a crash of the publisher stops the tracker. The publisher also
+  monitors the tracker. A linked process that does not trap exits ignores the
+  exit reason `:normal`, and the tracker stops with `:normal` when its grace
+  period ends.
+
+  The publisher has the process label `{:rollcall_publisher, scope}`.
+
   ## Heartbeat
 
   A tick sends one heartbeat to the peers and counts one quiet period for each
@@ -163,6 +182,7 @@ defmodule Rollcall.Tracker do
   alias Rollcall.Tracker.Local
   alias Rollcall.Tracker.Messages
   alias Rollcall.Tracker.Peer
+  alias Rollcall.Tracker.Publisher
   alias Rollcall.Tracker.State
   alias Rollcall.Tracker.View
 
@@ -470,6 +490,14 @@ defmodule Rollcall.Tracker do
     {transport_module, transport_opts} = Keyword.get(opts, :transport, @default_transport)
     {:ok, transport_state} = transport_module.init(scope, transport_opts)
 
+    {:ok, publisher} =
+      Publisher.start_link(%{
+        scope: scope,
+        tracker: self(),
+        transport_module: transport_module,
+        transport_state: transport_state
+      })
+
     tp(:rollcall_tracker_joined, %{scope: scope, origin: self()})
 
     view = View.new()
@@ -488,6 +516,7 @@ defmodule Rollcall.Tracker do
       heartbeat_period_in_ms: Keyword.get(opts, :heartbeat_period_in_ms, @default_heartbeat_period_in_ms),
       transport_module: transport_module,
       transport_state: transport_state,
+      publisher: publisher,
       reductions: reductions,
       changes_since_last_tick: Changes.new()
     }
@@ -594,6 +623,10 @@ defmodule Rollcall.Tracker do
 
       {:noreply, %{state | empty_timer: nil}}
     end
+  end
+
+  def handle_info({:EXIT, publisher, reason}, %{publisher: publisher} = state) do
+    {:stop, reason, state}
   end
 
   def handle_info({:DOWN, _ref, :process, pid, _reason}, state) do
@@ -820,6 +853,7 @@ defmodule Rollcall.Tracker do
 
   defp emit_usage_metrics(state) do
     {:memory, process_bytes} = Process.info(self(), :memory)
+    {:memory, publisher_bytes} = Process.info(state.publisher, :memory)
     {:reductions, reductions} = Process.info(self(), :reductions)
 
     :telemetry.execute(
@@ -827,6 +861,7 @@ defmodule Rollcall.Tracker do
       %{
         entries: :ets.info(state.view, :size),
         process_bytes: process_bytes,
+        publisher_bytes: publisher_bytes,
         ets_bytes: :ets.info(state.view, :memory) * :erlang.system_info(:wordsize),
         reductions: reductions - state.reductions
       },
@@ -841,39 +876,10 @@ defmodule Rollcall.Tracker do
       state.transport_module.active?(state.transport_state)
   end
 
+  defp publish_changes(state, %CommittedChanges{joins: [], leaves: []}, _source), do: state
+
   defp publish_changes(state, %CommittedChanges{} = committed, source) do
-    for {partition, {joins, leaves} = diff} <- CommittedChanges.partition_diffs(committed) do
-      {duration, _} =
-        :timer.tc(
-          fn ->
-            :ok = state.transport_module.publish(state.transport_state, partition, diff)
-          end,
-          :native
-        )
-
-      :telemetry.execute(
-        Metrics.tracker_publish(),
-        %{
-          duration: duration,
-          entries: length(joins) + length(leaves)
-        },
-        %{
-          scope: state.scope,
-          source: source
-        }
-      )
-
-      tp(
-        :rollcall_tracker_published,
-        %{
-          scope: state.scope,
-          partition: partition,
-          joins: diff |> elem(0) |> Enum.map(&elem(&1, 0)),
-          leaves: diff |> elem(1) |> Enum.map(&elem(&1, 0))
-        },
-        ignore_side_effects: true
-      )
-    end
+    Publisher.publish_changes(state.publisher, committed, source)
 
     state
   end

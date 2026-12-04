@@ -20,7 +20,8 @@ defmodule Rollcall.Tracker.StateTest do
       heartbeat_period_in_ms: :manual,
       transport_module: Rollcall.Transport.Null,
       transport_state: nil,
-      reductions: 0
+      reductions: 0,
+      publisher: nil
     }
 
     %{state: state}
