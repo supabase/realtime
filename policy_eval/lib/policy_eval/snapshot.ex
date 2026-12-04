@@ -42,6 +42,9 @@ defmodule PolicyEval.Snapshot do
       `config`, `return_type` and `source` for the zero-argument functions in the platform
       schemas of the profile (see `PolicyEval.Catalog`). Optional, `[]` by default. Two
       definitions with the same name, for instance overloads, make calls to it unsupported
+    * `unmodelled_setup`: a list of atoms. Optional, `[]` by default. Facts about the table or the
+      session that the caller found and this library doesn't model, see "Limits that the caller
+      must cover" in the README. Any entry makes every decision fall back
 
   Every expression is parsed and resolved once, here, so deciding is only evaluation.
   """
@@ -59,10 +62,11 @@ defmodule PolicyEval.Snapshot do
           rls_enabled: boolean(),
           rls_forced: boolean(),
           roles: %{optional(String.t()) => role_info},
-          policies: [Policy.t()]
+          policies: [Policy.t()],
+          unmodelled_setup: [atom()]
         }
 
-  defstruct [:profile, :rls_enabled, :rls_forced, :roles, :policies]
+  defstruct [:profile, :rls_enabled, :rls_forced, :roles, :policies, unmodelled_setup: []]
 
   @doc "Builds a snapshot for `profile`, parsing and resolving the policy expressions."
   @spec new(map(), Profile.t()) :: t
@@ -77,6 +81,7 @@ defmodule PolicyEval.Snapshot do
       rls_enabled: rls_enabled,
       rls_forced: rls_forced,
       roles: roles,
+      unmodelled_setup: Map.get(attrs, :unmodelled_setup, []),
       policies:
         Enum.map(policies, fn policy ->
           %Policy{

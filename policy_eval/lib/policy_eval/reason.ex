@@ -9,7 +9,8 @@ defmodule PolicyEval.Reason do
 
     * the role, and the table with its policies as a whole (see `PolicyEval.PolicySet`)
       * `:role`: the role isn't one the profile decides for (`PolicyEval.Profile`)
-      * `:setup`: RLS is off or forced; the role lacks a grant or isn't in the snapshot, or the
+      * `:setup`: the caller reported a setup that isn't modelled (`unmodelled_setup` of the
+        snapshot); RLS is off or forced; the role lacks a grant or isn't in the snapshot, or the
         snapshot doesn't say whether it bypasses RLS; or a policy names a role other than `public` and the profile's policy roles, or
         lacks the expression to evaluate
     * the input
@@ -64,6 +65,7 @@ defmodule PolicyEval.Reason do
   @doc "The category of the `reason` in a `{:fallback, reason}`."
   @spec category(term()) :: category
   def category({:role, _role}), do: :role
+  def category({:unmodelled_setup, _kind}), do: :setup
   def category(:rls_disabled), do: :setup
   def category(:rls_forced), do: :setup
   def category({:role_not_in_snapshot, _role}), do: :setup

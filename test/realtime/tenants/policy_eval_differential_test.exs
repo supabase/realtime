@@ -164,6 +164,15 @@ defmodule Realtime.Tenants.PolicyEvalDifferentialTest do
     run(context, PolicyEvalScenarios.snapshot_scenarios(version_num))
   end
 
+  # Not only "no mismatch": none of these may be decided
+  test "a setup the library doesn't model is a fallback", context do
+    results = run(context, PolicyEvalScenarios.unmodelled_setup_scenarios())
+
+    assert results != []
+
+    assert Enum.all?(results, &(&1.class == :fallback))
+  end
+
   test "a SELECT that fails doesn't change a write", context do
     run(context, PolicyEvalScenarios.write_ignores_select_scenarios())
   end

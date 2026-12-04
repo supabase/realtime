@@ -404,7 +404,10 @@ The env holds six settings: `role`, `app.team`, `app.user_id`, `app.user_role`, 
 ### Limits that the caller must cover
 
 The snapshot does not model these items. Before a caller uses an answer in place of the answer of
-the database, the caller must rule them out or fall back:
+the database, the caller must rule them out or fall back. The caller reports what it found through
+`unmodelled_setup` of the snapshot, a list of atoms. With any entry, every decision falls back with
+`{:unmodelled_setup, kind}`. The last item is not a fact about the table, so it is not reported
+that way.
 
 - Role membership. Policies match roles by inherited membership. The library assumes that none of
   the `policy_roles` is a member of another.
