@@ -98,8 +98,8 @@ defmodule Realtime.Tenants.PolicyEvalLoader do
 
   If some policies have parts policy_eval can't model, logs them once at `info`
   (`PolicyEvalUnsupportedPolicies`, see `PolicyEval.Snapshot.unsupported/1`). That is once per load, so
-  once per cache TTL and only for tenants with the shadow flag on, and it shows which constructs to
-  support next. It holds no policy names or SQL, by construction.
+  roughly once per cache `refresh_after` and only for tenants with the shadow flag on, and it shows
+  which constructs to support next. It holds no policy names or SQL, by construction.
   """
   @spec load(DBConnection.conn(), String.t()) :: {:ok, Snapshot.t()} | {:error, term()}
   def load(db_conn, tenant_id) do
