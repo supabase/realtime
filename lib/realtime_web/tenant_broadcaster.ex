@@ -70,7 +70,9 @@ defmodule RealtimeWeb.TenantBroadcaster do
   # (see the telemetry in Realtime.GenRpcPubSub.Worker). Only tag when MessageDispatcher is the
   # dispatcher, since it is the component that unwraps the tag before delivery
   # Presence/postgres_changes stay untagged.
-  defp tag_tenant(tenant_id, message, MessageDispatcher, :broadcast), do: {:tb, tenant_id, message}
+  defp tag_tenant(tenant_id, message, MessageDispatcher, :broadcast),
+    do: {:tb, tenant_id, Realtime.Broadcast.Metrics.stamp(message)}
+
   defp tag_tenant(_tenant_id, message, _dispatcher, _message_type), do: message
 
   @payload_size_event [:realtime, :tenants, :payload, :size]
