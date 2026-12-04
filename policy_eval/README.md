@@ -212,6 +212,10 @@ The profile and the env decide which roles, columns, settings and functions a po
   raises. If no `->>` reads the json value, the library falls back and Postgres gives a value.
 - Text compares byte by byte. That assumes a UTF-8 database with a deterministic default collation.
   Any `COLLATE` is a fallback.
+- Text input: a setting or a text value of the row that is not valid UTF-8, or that contains a NUL
+  byte, is a fallback, whatever the policies are. Postgres rejects such a value as input, before
+  any policy runs (SQLSTATE `22021`; for NUL see
+  [Character Types](https://www.postgresql.org/docs/current/datatype-character.html)).
 
 ### Not supported
 

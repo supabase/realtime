@@ -402,6 +402,57 @@ defmodule PolicyEval.PolicySetTest do
       assert PolicyEval.decide(snapshot, env, :read) == {:fallback, {:role, nil}}
     end
 
+    # An overlong UTF-8 encoding and a NUL byte: Postgres rejects both as text input (SQLSTATE 22021)
+    for {label, text} <- [{"isn't valid UTF-8", <<97, 224, 128, 98>>}, {"contains a NUL byte", "a\0b"}] do
+      test "text that #{label} is a fallback, in a setting or in the row", %{catalog: catalog} do
+        text = unquote(text)
+        # Allows everything, so only the input can make it a fallback
+        snapshot = snapshot([policy("all", cmd: "*", qual: "true", with_check: "true")], catalog.functions)
+        valid = env(team: "t", user_id: @uid)
+
+        envs = [
+          env(team: text, user_id: @uid),
+          # also in a setting that no policy reads
+          %{valid | settings: Map.put(valid.settings, "app.claims", text)},
+          %{valid | settings: Map.put(valid.settings, "app.headers", text)},
+          %{valid | row: Map.put(valid.row, "kind", {:text, text})}
+        ]
+
+        assert PolicyEval.decide(snapshot, valid, :read) == :allow
+        assert PolicyEval.decide(snapshot, valid, :write) == :allow
+
+        for env <- envs, operation <- [:read, :write] do
+          assert PolicyEval.decide(snapshot, env, operation) == {:fallback, {:unsupported, :invalid_utf8}}
+        end
+      end
+    end
+
+    test "text that Postgres rejects is a fallback for a role that bypasses RLS too", %{
+      catalog: catalog,
+      policies: policies
+    } do
+      roles = %{@roles | "member" => %{bypass_rls: true, select: true, insert: true}}
+      snapshot = snapshot(policies, catalog.functions, %{roles: roles})
+
+      assert PolicyEval.decide(snapshot, env(team: "t", user_id: @uid), :read) == :allow
+
+      assert PolicyEval.decide(snapshot, env(team: "a\0b", user_id: @uid), :read) ==
+               {:fallback, {:unsupported, :invalid_utf8}}
+    end
+
+    test "text that Postgres rejects is reported before a role that isn't modelled", %{
+      catalog: catalog,
+      policies: policies
+    } do
+      snapshot = snapshot(policies, catalog.functions)
+
+      assert PolicyEval.decide(snapshot, env(team: "t", user_id: @uid, role: "admin"), :read) ==
+               {:fallback, {:role, "admin"}}
+
+      assert PolicyEval.decide(snapshot, env(team: "a\0b", user_id: @uid, role: "admin"), :read) ==
+               {:fallback, {:unsupported, :invalid_utf8}}
+    end
+
     test "RLS disabled", %{catalog: catalog, policies: policies} do
       snapshot = snapshot(policies, catalog.functions, %{rls_enabled: false})
       assert PolicyEval.decide(snapshot, env(team: "t", user_id: @uid), :read) == {:fallback, :rls_disabled}
