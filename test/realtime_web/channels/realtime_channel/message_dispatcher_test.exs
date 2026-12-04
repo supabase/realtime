@@ -1038,6 +1038,35 @@ defmodule RealtimeWeb.RealtimeChannel.MessageDispatcherTest do
     end
   end
 
+  describe "dispatch/3 with a delivery stamp" do
+    setup do
+      tenant_id = "tenant-#{System.unique_integer([:positive])}"
+      ref = :telemetry_test.attach_event_handlers(self(), [Realtime.Broadcast.Metrics.latency_event()])
+      msg = %Broadcast{topic: "realtime:topic", event: "e", payload: %{}}
+      %{tenant_id: tenant_id, ref: ref, msg: msg, message: {:tb, tenant_id, Realtime.Broadcast.Metrics.stamp(msg, 1.0)}}
+    end
+
+    test "sends the unstamped message and records one sample",
+         %{tenant_id: tenant_id, ref: ref, msg: msg, message: message} do
+      fastlane = MessageDispatcher.fastlane_metadata(self(), V1.JSONSerializer, "realtime:a", :error, tenant_id)
+
+      assert MessageDispatcher.dispatch([{self(), fastlane}, {self(), :not_fastlane}], nil, message) == :ok
+
+      assert_receive {:socket_push, :text, _}
+      assert_receive ^msg
+      assert_receive {[:realtime, :broadcast, :delivery, :latency], ^ref, _, %{tenant: ^tenant_id, origin: :local}}
+      refute_receive {[:realtime, :broadcast, :delivery, :latency], ^ref, _, %{tenant: ^tenant_id}}
+      refute_receive {:delivery_stamp, _, _, _}
+    end
+
+    test "records nothing when no fastlane socket was sent the message",
+         %{tenant_id: tenant_id, ref: ref, message: message} do
+      assert MessageDispatcher.dispatch([{self(), :not_fastlane}], nil, message) == :ok
+
+      refute_receive {_, ^ref, _, %{tenant: ^tenant_id}}
+    end
+  end
+
   defp spawn_subscriber(parent) do
     spawn(fn ->
       loop = fn loop ->
