@@ -185,8 +185,14 @@ run_janitor = Env.get_boolean("RUN_JANITOR", false)
 slot_name_suffix = System.get_env("SLOT_NAME_SUFFIX")
 socket_kill_delay_ms = Env.get_integer("SOCKET_KILL_DELAY_MS", to_timeout(second: 5))
 
-policy_eval_snapshot_cache_expiration_in_ms =
-  Env.get_integer("POLICY_EVAL_SNAPSHOT_CACHE_EXPIRATION_IN_MS", to_timeout(minute: 5))
+policy_eval_snapshot_refresh_after_in_ms =
+  Env.get_integer("POLICY_EVAL_SNAPSHOT_REFRESH_AFTER_IN_MS", to_timeout(minute: 5))
+
+policy_eval_snapshot_max_age_in_ms =
+  Env.get_integer("POLICY_EVAL_SNAPSHOT_MAX_AGE_IN_MS", to_timeout(minute: 10))
+
+policy_eval_snapshot_retry_after_in_ms =
+  Env.get_integer("POLICY_EVAL_SNAPSHOT_RETRY_AFTER_IN_MS", to_timeout(second: 10))
 
 tenant_cache_expiration_in_ms = Env.get_integer("TENANT_CACHE_EXPIRATION_IN_MS", to_timeout(second: 30))
 tenant_max_bytes_per_second = Env.get_integer("TENANT_MAX_BYTES_PER_SECOND", 100_000)
@@ -268,6 +274,14 @@ case jwt_denied_algorithms -- jwt_supported_algorithms do
     raise "JWT_DENIED_ALGORITHMS has unknown algorithms #{inspect(unknown)}, expected some of #{inspect(jwt_supported_algorithms)}"
 end
 
+if policy_eval_snapshot_refresh_after_in_ms < 1 or policy_eval_snapshot_max_age_in_ms < 1 or
+     policy_eval_snapshot_retry_after_in_ms < 1 or
+     policy_eval_snapshot_refresh_after_in_ms >= policy_eval_snapshot_max_age_in_ms do
+  raise "POLICY_EVAL_SNAPSHOT_REFRESH_AFTER_IN_MS, POLICY_EVAL_SNAPSHOT_MAX_AGE_IN_MS and " <>
+          "POLICY_EVAL_SNAPSHOT_RETRY_AFTER_IN_MS must be positive integers, and the refresh must be " <>
+          "shorter than the max age"
+end
+
 if db_enc_key_gcm && byte_size(db_enc_key_gcm) != 32,
   do: raise("DB_ENC_KEY_GCM must be exactly 32 bytes for AES-256-GCM, got #{byte_size(db_enc_key_gcm)} bytes")
 
@@ -318,7 +332,9 @@ config :realtime,
   metrics_cleaner_schedule_timer_in_ms: metrics_cleaner_schedule_timer_in_ms,
   metrics_rpc_timeout: metrics_rpc_timeout_in_ms,
   tenant_cache_expiration: tenant_cache_expiration_in_ms,
-  policy_eval_snapshot_cache_expiration: policy_eval_snapshot_cache_expiration_in_ms,
+  policy_eval_snapshot_refresh_after: policy_eval_snapshot_refresh_after_in_ms,
+  policy_eval_snapshot_max_age: policy_eval_snapshot_max_age_in_ms,
+  policy_eval_snapshot_retry_after: policy_eval_snapshot_retry_after_in_ms,
   rpc_timeout: rpc_timeout,
   jwt_denied_algorithms: jwt_denied_algorithms,
   no_channel_timeout_in_ms: no_channel_timeout_in_ms,
