@@ -297,9 +297,9 @@ defmodule Realtime.Database do
     telemetry = Keyword.get(opts, :telemetry, nil)
 
     if telemetry do
-      tenant_id = Keyword.get(opts, :tenant_id, nil)
+      tenant_metadata = Telemetry.tenant_metadata(Keyword.get(opts, :tenant_id), Keyword.get(opts, :tenant_region))
       {latency, value} = :timer.tc(Postgrex, :transaction, [db_conn, func, opts], :millisecond)
-      Telemetry.execute(telemetry, %{latency: latency}, %{tenant: tenant_id})
+      Telemetry.execute(telemetry, %{latency: latency}, tenant_metadata)
       value
     else
       Postgrex.transaction(db_conn, func, opts)
@@ -332,7 +332,7 @@ defmodule Realtime.Database do
   Runs a single query on a local connection, without the round trips a transaction adds.
 
   Mirrors `transaction/4`: with a `:telemetry` event in `opts` it emits the query latency for
-  `:tenant_id`, and a raised error or an exit comes back as an error tuple. The remaining opts go
+  `:tenant_id` and `:tenant_region`, and a raised error or an exit comes back as an error tuple. The remaining opts go
   to `Postgrex.query/4`.
   """
   @spec query(DBConnection.conn(), iodata(), list(), keyword(), keyword()) ::
@@ -340,10 +340,11 @@ defmodule Realtime.Database do
   def query(db_conn, statement, params, opts \\ [], metadata \\ []) do
     {telemetry, opts} = Keyword.pop(opts, :telemetry)
     {tenant_id, opts} = Keyword.pop(opts, :tenant_id)
+    {tenant_region, opts} = Keyword.pop(opts, :tenant_region)
 
     if telemetry do
       {latency, value} = :timer.tc(Postgrex, :query, [db_conn, statement, params, opts], :millisecond)
-      Telemetry.execute(telemetry, %{latency: latency}, %{tenant: tenant_id})
+      Telemetry.execute(telemetry, %{latency: latency}, Telemetry.tenant_metadata(tenant_id, tenant_region))
       value
     else
       Postgrex.query(db_conn, statement, params, opts)

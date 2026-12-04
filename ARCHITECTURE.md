@@ -46,7 +46,7 @@ The `node_join_budget` feature flag turns the budget on for a tenant. While the 
 
 | Metric | Endpoint | Labels |
 | --- | --- | --- |
-| `realtime_channel_error` | `/tenant-metrics` | `code`, `tenant` |
+| `realtime_channel_error` | `/tenant-metrics` | `code`, `tenant`, `tenant_region` |
 | `realtime_channel_global_error` | `/metrics` | `code` |
 
 ### 2. What a channel carries

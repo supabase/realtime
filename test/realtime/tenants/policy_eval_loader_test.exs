@@ -83,33 +83,38 @@ defmodule Realtime.Tenants.PolicyEvalLoaderTest do
     end
 
     test "logs what the policies can't model once, without policy names or SQL", %{db_conn: db_conn, tenant: tenant} do
-      Postgrex.query!(db_conn, "CREATE TABLE public.distinct_table_name (distinct_column_name text)", [])
+      # Rolled back: tenant databases are reused across tests and across runs, and the reset between
+      # tests drops the tables in `public` but not the functions.
+      {:error, log} =
+        Postgrex.transaction(db_conn, fn conn ->
+          Postgrex.query!(conn, "CREATE TABLE public.distinct_table_name (distinct_column_name text)", [])
 
-      Postgrex.query!(
-        db_conn,
-        "CREATE FUNCTION public.distinct_function_name() RETURNS text LANGUAGE sql AS $$ select 'x' $$",
-        []
-      )
+          Postgrex.query!(
+            conn,
+            "CREATE FUNCTION public.distinct_function_name() RETURNS text LANGUAGE sql AS $$ select 'x' $$",
+            []
+          )
 
-      Postgrex.query!(
-        db_conn,
-        """
-        CREATE POLICY "distinct policy name one" ON realtime.messages FOR SELECT TO authenticated
-        USING (EXISTS (select 1 from public.distinct_table_name where distinct_column_name = 'distinct literal'))
-        """,
-        []
-      )
+          Postgrex.query!(
+            conn,
+            """
+            CREATE POLICY "distinct policy name one" ON realtime.messages FOR SELECT TO authenticated
+            USING (EXISTS (select 1 from public.distinct_table_name where distinct_column_name = 'distinct literal'))
+            """,
+            []
+          )
 
-      Postgrex.query!(
-        db_conn,
-        """
-        CREATE POLICY "distinct policy name two" ON realtime.messages FOR INSERT TO authenticated
-        WITH CHECK (public.distinct_function_name() = 'distinct literal')
-        """,
-        []
-      )
+          Postgrex.query!(
+            conn,
+            """
+            CREATE POLICY "distinct policy name two" ON realtime.messages FOR INSERT TO authenticated
+            WITH CHECK (public.distinct_function_name() = 'distinct literal')
+            """,
+            []
+          )
 
-      log = capture_loader_log(db_conn, tenant)
+          Postgrex.rollback(conn, capture_loader_log(conn, tenant))
+        end)
 
       assert log =~ "PolicyEvalUnsupportedPolicies"
       # No tenant logger metadata, as that may route it to the tenant's own logs

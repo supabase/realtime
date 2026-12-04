@@ -950,7 +950,10 @@ defmodule Realtime.Integration.RtChannel.BroadcastTest do
 
       # The replication connection emits this event right after pubsub_broadcast returns. A fan-out
       # event from inside that call would come from the same process, so it would arrive first.
-      assert_receive {[:realtime, :tenants, :broadcast_from_database], ^db_ref, _, %{tenant: ^external_id}}, 2000
+      assert_receive {[:realtime, :tenants, :broadcast_from_database], ^db_ref, _,
+                      %{tenant: ^external_id, tenant_region: "us-east-1"}},
+                     2000
+
       refute_received {@fanout_event, ^ref, _, %{tenant: ^external_id}}
     end
   end

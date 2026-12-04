@@ -920,7 +920,8 @@ defmodule RealtimeWeb.RealtimeChannel.MessageDispatcherTest do
         })
 
       tenant_id = Ecto.UUID.generate()
-      rate_args = Realtime.Tenants.events_per_second_rate(tenant_id, 100)
+      tenant_metadata = Realtime.Telemetry.tenant_metadata(tenant_id, "us-east-1")
+      rate_args = Realtime.Tenants.events_per_second_rate(tenant_metadata, 100)
       # Wait for the immediate first tick so it does not reset the count mid-test
       RateCounterHelper.new!(rate_args)
 

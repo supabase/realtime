@@ -119,6 +119,33 @@ defmodule Extensions.PostgresCdcRls.SubscriptionManagerTest do
     end
   end
 
+  describe "telemetry" do
+    test "the subscribers count has the tenant region", %{pid: pid, tenant: %{external_id: external_id}} do
+      event = [:realtime, :subscriptions, :manager, :subscribers]
+      ref = :telemetry_test.attach_event_handlers(self(), [event])
+
+      send(pid, :check_no_users)
+
+      assert_receive {^event, ^ref, %{count: 0}, %{tenant: ^external_id, tenant_region: "us-east-1"}}
+    end
+
+    test "a dead subscriber has the tenant region", %{pid: pid, args: args, tenant: %{external_id: external_id}} do
+      event = [:realtime, :subscriptions, :manager, :dead_pid]
+      ref = :telemetry_test.attach_event_handlers(self(), [event])
+
+      dead_pid = spawn(fn -> :ok end)
+      Process.monitor(dead_pid)
+      assert_receive {:DOWN, _, :process, ^dead_pid, _}
+
+      # A row that the manager does not monitor, so only the active pids check finds it.
+      :ets.insert(args["subscribers_pids_table"], {dead_pid, uuid1(), make_ref(), node()})
+      send(pid, :check_active_pids)
+
+      assert_receive {^event, ^ref, %{quantity: 1},
+                      %{tenant: ^external_id, tenant_region: "us-east-1", reason: :phantom}}
+    end
+  end
+
   describe "subscription deletion" do
     test "subscription is deleted when process goes away", %{pid: pid, args: args, publication: publication} do
       {:ok, ^pid, conn} = PostgresCdcRls.get_manager_conn(args["id"])
@@ -570,6 +597,28 @@ defmodule Extensions.PostgresCdcRls.SubscriptionManagerTest do
   end
 
   describe "pop_not_alive_pids/4" do
+    @tenant_metadata %{tenant: "id", tenant_region: "us-east-1"}
+
+    test "emits dead_pid with the tenant metadata for each reason" do
+      event = [:realtime, :subscriptions, :manager, :dead_pid]
+      ref = :telemetry_test.attach_event_handlers(self(), [event])
+      subscribers_pids_table = :ets.new(:table, [:public, :bag])
+      subscribers_nodes_table = :ets.new(:table, [:public, :set])
+      uuid = uuid1()
+      :ets.insert(subscribers_pids_table, {:pid1, uuid, :ref, :node1})
+      :ets.insert(subscribers_nodes_table, {string_to_binary!(uuid), :node1})
+
+      SubscriptionManager.pop_not_alive_pids(
+        [:pid1, :pid2],
+        subscribers_pids_table,
+        subscribers_nodes_table,
+        @tenant_metadata
+      )
+
+      assert_receive {^event, ^ref, %{quantity: 1}, %{tenant: "id", tenant_region: "us-east-1", reason: :phantom}}
+      assert_receive {^event, ^ref, %{quantity: 1}, %{tenant: "id", tenant_region: "us-east-1", reason: :not_found}}
+    end
+
     test "one subscription per channel" do
       subscribers_pids_table = :ets.new(:table, [:public, :bag])
       subscribers_nodes_table = :ets.new(:table, [:public, :set])
@@ -596,7 +645,12 @@ defmodule Extensions.PostgresCdcRls.SubscriptionManagerTest do
 
       not_alive =
         Enum.sort(
-          SubscriptionManager.pop_not_alive_pids([:pid1], subscribers_pids_table, subscribers_nodes_table, "id")
+          SubscriptionManager.pop_not_alive_pids(
+            [:pid1],
+            subscribers_pids_table,
+            subscribers_nodes_table,
+            @tenant_metadata
+          )
         )
 
       expected = Enum.sort([string_to_binary!(uuid1), string_to_binary!(uuid2)])
@@ -627,7 +681,12 @@ defmodule Extensions.PostgresCdcRls.SubscriptionManagerTest do
 
       :ets.insert(subscribers_nodes_table, nodes_test_data)
 
-      assert SubscriptionManager.pop_not_alive_pids([:pid1], subscribers_pids_table, subscribers_nodes_table, "id") == [
+      assert SubscriptionManager.pop_not_alive_pids(
+               [:pid1],
+               subscribers_pids_table,
+               subscribers_nodes_table,
+               @tenant_metadata
+             ) == [
                string_to_binary!(uuid1)
              ]
 
@@ -643,7 +702,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionManagerTest do
                [:nonexistent_pid],
                subscribers_pids_table,
                subscribers_nodes_table,
-               "tenant_id"
+               @tenant_metadata
              ) == []
     end
   end

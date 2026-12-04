@@ -90,20 +90,23 @@ defmodule Realtime.MessagesTest do
     end
   end
 
+  defp tenant_metadata(tenant), do: Realtime.Telemetry.tenant_metadata(tenant)
+
   describe "replay/5" do
     test "invalid replay params", %{tenant: tenant} do
-      assert Messages.replay(self(), tenant.external_id, "a topic", "not a number", 123) ==
+      assert Messages.replay(self(), tenant_metadata(tenant), "a topic", "not a number", 123) ==
                {:error, :invalid_replay_params}
 
-      assert Messages.replay(self(), tenant.external_id, "a topic", 123, "not a number") ==
+      assert Messages.replay(self(), tenant_metadata(tenant), "a topic", 123, "not a number") ==
                {:error, :invalid_replay_params}
 
-      assert Messages.replay(self(), tenant.external_id, "a topic", 253_402_300_800_000, 10) ==
+      assert Messages.replay(self(), tenant_metadata(tenant), "a topic", 253_402_300_800_000, 10) ==
                {:error, :invalid_replay_params}
     end
 
     test "empty replay", %{conn: conn} do
-      assert Messages.replay(conn, "tenant_id", "test", 0, 10) == {:ok, [], MapSet.new()}
+      assert Messages.replay(conn, Realtime.Telemetry.tenant_metadata("tenant_id", "us-east-1"), "test", 0, 10) ==
+               {:ok, [], MapSet.new()}
     end
 
     test "an expired message is not replayed", %{conn: conn, tenant: tenant} do
@@ -128,7 +131,7 @@ defmodule Realtime.MessagesTest do
           "payload" => %{"value" => "kept"}
         })
 
-      assert {:ok, [replayed], ids} = Messages.replay(conn, tenant.external_id, "ttl", 0, 10)
+      assert {:ok, [replayed], ids} = Messages.replay(conn, tenant_metadata(tenant), "ttl", 0, 10)
       assert replayed.id == kept.id
       assert ids == MapSet.new([kept.id])
     end
@@ -144,7 +147,7 @@ defmodule Realtime.MessagesTest do
           "payload" => %{"value" => "forever"}
         })
 
-      assert {:ok, [replayed], _ids} = Messages.replay(conn, tenant.external_id, "no-ttl", 0, 10)
+      assert {:ok, [replayed], _ids} = Messages.replay(conn, tenant_metadata(tenant), "no-ttl", 0, 10)
       assert replayed.id == forever.id
     end
 
@@ -170,13 +173,13 @@ defmodule Realtime.MessagesTest do
         "payload" => %{"value" => "old"}
       })
 
-      assert Messages.replay(conn, external_id, "test", 0, 1) == {:ok, [m1], MapSet.new([m1.id])}
+      assert Messages.replay(conn, tenant_metadata(tenant), "test", 0, 1) == {:ok, [m1], MapSet.new([m1.id])}
 
       assert_receive {
         :telemetry,
         [:realtime, :broadcast, :replay],
         %{latency: _, messages: 1},
-        %{tenant: ^external_id}
+        %{tenant: ^external_id, tenant_region: "us-east-1"}
       }
     end
 
@@ -194,7 +197,7 @@ defmodule Realtime.MessagesTest do
         })
       end
 
-      assert {:ok, messages, _} = Messages.replay(conn, external_id, "test", 0, 10)
+      assert {:ok, messages, _} = Messages.replay(conn, tenant_metadata(tenant), "test", 0, 10)
       assert length(messages) == 3
 
       assert_receive {:telemetry, [:realtime, :broadcast, :replay], %{messages: 3}, %{tenant: ^external_id}}
@@ -220,7 +223,8 @@ defmodule Realtime.MessagesTest do
         "payload" => %{"value" => "old"}
       })
 
-      assert Messages.replay(conn, tenant.external_id, "test", 0, 10) == {:ok, [privatem], MapSet.new([privatem.id])}
+      assert Messages.replay(conn, tenant_metadata(tenant), "test", 0, 10) ==
+               {:ok, [privatem], MapSet.new([privatem.id])}
     end
 
     test "replay includes broadcasts already sent over WebSocket, excludes presence", %{conn: conn, tenant: tenant} do
@@ -254,7 +258,7 @@ defmodule Realtime.MessagesTest do
         "payload" => %{"value" => "presence"}
       })
 
-      assert Messages.replay(conn, tenant.external_id, "test", 0, 10) ==
+      assert Messages.replay(conn, tenant_metadata(tenant), "test", 0, 10) ==
                {:ok, [broadcastm, broadcastedm], MapSet.new([broadcastedm.id, broadcastm.id])}
     end
 
@@ -268,7 +272,7 @@ defmodule Realtime.MessagesTest do
           "binary_payload" => <<0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0xFF>>
         })
 
-      assert Messages.replay(conn, tenant.external_id, "test", 0, 10) == {:ok, [message], MapSet.new([message.id])}
+      assert Messages.replay(conn, tenant_metadata(tenant), "test", 0, 10) == {:ok, [message], MapSet.new([message.id])}
     end
 
     test "replay binary and json payloads in insertion order", %{conn: conn, tenant: tenant} do
@@ -290,7 +294,7 @@ defmodule Realtime.MessagesTest do
           "payload" => %{"value" => "json"}
         })
 
-      assert Messages.replay(conn, tenant.external_id, "test", 0, 10) ==
+      assert Messages.replay(conn, tenant_metadata(tenant), "test", 0, 10) ==
                {:ok, [binary_message, json_message], MapSet.new([binary_message.id, json_message.id])}
     end
 
@@ -306,7 +310,7 @@ defmodule Realtime.MessagesTest do
           end
         end)
 
-      assert {:ok, messages, _ids} = Messages.replay(conn, tenant.external_id, "test", 0, 10)
+      assert {:ok, messages, _ids} = Messages.replay(conn, tenant_metadata(tenant), "test", 0, 10)
       assert Enum.map(messages, & &1.payload["value"]) == [1, 2, 3, 4, 5]
 
       updated_at = Enum.map(messages, & &1.updated_at)
@@ -328,7 +332,7 @@ defmodule Realtime.MessagesTest do
           end
         end)
 
-      assert {:ok, messages, ids} = Messages.replay(conn, tenant.external_id, "test", 0, 25)
+      assert {:ok, messages, ids} = Messages.replay(conn, tenant_metadata(tenant), "test", 0, 25)
       assert Enum.map(messages, & &1.payload) == values
       assert MapSet.size(ids) == length(values)
     end
@@ -345,7 +349,7 @@ defmodule Realtime.MessagesTest do
           )
         end)
 
-      assert {:ok, [message], _ids} = Messages.replay(conn, tenant.external_id, "test", 0, 10)
+      assert {:ok, [message], _ids} = Messages.replay(conn, tenant_metadata(tenant), "test", 0, 10)
 
       now = NaiveDateTime.utc_now()
       assert abs(NaiveDateTime.diff(message.inserted_at, now)) < 5
@@ -384,7 +388,8 @@ defmodule Realtime.MessagesTest do
 
       since = DateTime.utc_now() |> DateTime.add(-3, :minute) |> DateTime.to_unix(:millisecond)
 
-      assert Messages.replay(conn, tenant.external_id, "test", since, 10) == {:ok, [m1, m2], MapSet.new([m1.id, m2.id])}
+      assert Messages.replay(conn, tenant_metadata(tenant), "test", since, 10) ==
+               {:ok, [m1, m2], MapSet.new([m1.id, m2.id])}
     end
 
     test "replay returns more than 25 messages with the default max of 200", %{conn: conn, tenant: tenant} do
@@ -401,7 +406,7 @@ defmodule Realtime.MessagesTest do
         })
       end
 
-      assert {:ok, messages, set} = Messages.replay(conn, tenant.external_id, "test", 0, 30)
+      assert {:ok, messages, set} = Messages.replay(conn, tenant_metadata(tenant), "test", 0, 30)
       assert length(messages) == 30
       assert MapSet.size(set) == 30
     end
@@ -422,7 +427,7 @@ defmodule Realtime.MessagesTest do
         })
       end
 
-      assert {:ok, messages, set} = Messages.replay(conn, tenant.external_id, "test", 0, 30)
+      assert {:ok, messages, set} = Messages.replay(conn, tenant_metadata(tenant), "test", 0, 30)
       assert length(messages) == 5
       assert MapSet.size(set) == 5
     end
@@ -437,7 +442,7 @@ defmodule Realtime.MessagesTest do
         "payload" => %{"value" => "message"}
       })
 
-      assert {:ok, messages, set} = Messages.replay(conn, tenant.external_id, "test", 0, 0)
+      assert {:ok, messages, set} = Messages.replay(conn, tenant_metadata(tenant), "test", 0, 0)
       assert length(messages) == 1
       assert MapSet.size(set) == 1
     end
@@ -456,7 +461,7 @@ defmodule Realtime.MessagesTest do
       {:ok, node} = Clustered.start()
 
       # Call remote node passing the database connection that is local to this node
-      assert :erpc.call(node, Messages, :replay, [conn, tenant.external_id, "test", 0, 30]) ==
+      assert :erpc.call(node, Messages, :replay, [conn, tenant_metadata(tenant), "test", 0, 30]) ==
                {:ok, [m], MapSet.new([m.id])}
     end
 
@@ -475,7 +480,7 @@ defmodule Realtime.MessagesTest do
       # Call remote node passing the database connection that is local to this node
       pid = spawn(fn -> :ok end)
 
-      assert :erpc.call(node, Messages, :replay, [pid, tenant.external_id, "test", 0, 30]) ==
+      assert :erpc.call(node, Messages, :replay, [pid, tenant_metadata(tenant), "test", 0, 30]) ==
                {:error, :failed_to_replay_messages}
 
       external_id = tenant.external_id

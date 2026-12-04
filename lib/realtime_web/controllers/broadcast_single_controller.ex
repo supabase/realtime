@@ -146,6 +146,7 @@ defmodule RealtimeWeb.BroadcastSingleController do
   defp build_auth_params(conn, tenant) do
     Authorization.build_authorization_params(%{
       tenant_id: tenant.external_id,
+      tenant_region: Realtime.Telemetry.tenant_region(tenant),
       headers: conn.req_headers,
       claims: conn.assigns.claims,
       role: conn.assigns.role,

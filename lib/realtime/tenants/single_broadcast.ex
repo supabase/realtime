@@ -327,7 +327,7 @@ defmodule Realtime.Tenants.SingleBroadcast do
     GenCounter.add(events_per_second_rate.id)
 
     TenantBroadcaster.pubsub_broadcast(
-      tenant.external_id,
+      Realtime.Telemetry.tenant_metadata(tenant),
       tenant_topic,
       broadcast,
       RealtimeChannel.MessageDispatcher,

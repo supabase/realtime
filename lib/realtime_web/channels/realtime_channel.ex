@@ -121,8 +121,9 @@ defmodule RealtimeWeb.RealtimeChannel do
          {:ok, db_conn} <- Connect.lookup_or_start_connection(tenant_id),
          {:ok, socket} <- maybe_assign_policies(sub_topic, db_conn, socket),
          :ok <- can_replay?(params["config"], sub_topic, socket),
+         tenant_metadata = Realtime.Telemetry.tenant_metadata(tenant),
          {:ok, replayed_message_ids} <-
-           maybe_replay_messages(params["config"], sub_topic, db_conn, tenant_id, socket.assigns.private?) do
+           maybe_replay_messages(params["config"], sub_topic, db_conn, tenant_metadata, socket.assigns.private?) do
       tenant_topic = Tenants.tenant_topic(tenant_id, sub_topic, !socket.assigns.private?)
 
       # fastlane subscription
@@ -730,7 +731,7 @@ defmodule RealtimeWeb.RealtimeChannel do
   end
 
   defp count_join(tenant) do
-    :telemetry.execute([:realtime, :channel, :joins], %{count: 1}, %{tenant: tenant.external_id})
+    :telemetry.execute([:realtime, :channel, :joins], %{count: 1}, Realtime.Telemetry.tenant_metadata(tenant))
   end
 
   defp handle_private_broadcast(payload, %{assigns: %{tenant: tenant_id}} = socket) do
@@ -1123,6 +1124,7 @@ defmodule RealtimeWeb.RealtimeChannel do
     authorization_context =
       Authorization.build_authorization_params(%{
         tenant_id: socket.assigns.tenant,
+        tenant_region: Map.get(socket.assigns, :tenant_region),
         topic: topic,
         headers: Map.get(socket.assigns, :headers, []),
         claims: claims,
@@ -1241,7 +1243,13 @@ defmodule RealtimeWeb.RealtimeChannel do
     end
   end
 
-  defp maybe_replay_messages(%{"broadcast" => %{"replay" => _}}, _sub_topic, _db_conn, _tenant_id, false = _private?) do
+  defp maybe_replay_messages(
+         %{"broadcast" => %{"replay" => _}},
+         _sub_topic,
+         _db_conn,
+         _tenant_metadata,
+         false = _private?
+       ) do
     {:error, :invalid_replay_channel}
   end
 
@@ -1249,7 +1257,7 @@ defmodule RealtimeWeb.RealtimeChannel do
          %{"broadcast" => %{"replay" => replay_params}},
          sub_topic,
          db_conn,
-         tenant_id,
+         tenant_metadata,
          true = _private?
        )
        when is_map(replay_params) do
@@ -1258,7 +1266,7 @@ defmodule RealtimeWeb.RealtimeChannel do
     with {:ok, messages, message_ids} <-
            Realtime.Messages.replay(
              db_conn,
-             tenant_id,
+             tenant_metadata,
              sub_topic,
              replay_params["since"] || replay_defaults.since,
              replay_params["limit"] || replay_defaults.limit
