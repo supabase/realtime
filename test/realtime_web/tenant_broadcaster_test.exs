@@ -85,7 +85,7 @@ defmodule RealtimeWeb.TenantBroadcasterTest do
     test "pubsub_broadcast", %{node: node, tenant_id: tenant_id, topic: topic} do
       message = %Broadcast{topic: topic, event: "an event", payload: %{"a" => "b"}}
       expected_size = payload_size(message)
-      TenantBroadcaster.pubsub_broadcast(tenant_id, topic, message, Phoenix.PubSub, :broadcast)
+      TenantBroadcaster.pubsub_broadcast(metadata(tenant_id), topic, message, Phoenix.PubSub, :broadcast)
 
       assert_receive ^message
 
@@ -96,14 +96,14 @@ defmodule RealtimeWeb.TenantBroadcasterTest do
         :telemetry,
         [:realtime, :tenants, :payload, :size],
         %{size: ^expected_size},
-        %{tenant: ^tenant_id, message_type: :broadcast}
+        %{tenant: ^tenant_id, tenant_region: "us-east-1", message_type: :broadcast}
       }
     end
 
     test "pubsub_broadcast list payload", %{node: node, tenant_id: tenant_id, topic: topic} do
       message = %Broadcast{topic: topic, event: "an event", payload: ["a", %{"b" => "c"}, 1, 23]}
       expected_size = payload_size(message)
-      TenantBroadcaster.pubsub_broadcast(tenant_id, topic, message, Phoenix.PubSub, :broadcast)
+      TenantBroadcaster.pubsub_broadcast(metadata(tenant_id), topic, message, Phoenix.PubSub, :broadcast)
 
       assert_receive ^message
 
@@ -114,14 +114,14 @@ defmodule RealtimeWeb.TenantBroadcasterTest do
         :telemetry,
         [:realtime, :tenants, :payload, :size],
         %{size: ^expected_size},
-        %{tenant: ^tenant_id, message_type: :broadcast}
+        %{tenant: ^tenant_id, tenant_region: "us-east-1", message_type: :broadcast}
       }
     end
 
     test "pubsub_broadcast string payload", %{node: node, tenant_id: tenant_id, topic: topic} do
       message = %Broadcast{topic: topic, event: "an event", payload: "some text payload"}
       expected_size = payload_size(message)
-      TenantBroadcaster.pubsub_broadcast(tenant_id, topic, message, Phoenix.PubSub, :broadcast)
+      TenantBroadcaster.pubsub_broadcast(metadata(tenant_id), topic, message, Phoenix.PubSub, :broadcast)
 
       assert_receive ^message
 
@@ -132,7 +132,7 @@ defmodule RealtimeWeb.TenantBroadcasterTest do
         :telemetry,
         [:realtime, :tenants, :payload, :size],
         %{size: ^expected_size},
-        %{tenant: ^tenant_id, message_type: :broadcast}
+        %{tenant: ^tenant_id, tenant_region: "us-east-1", message_type: :broadcast}
       }
     end
   end
@@ -155,7 +155,7 @@ defmodule RealtimeWeb.TenantBroadcasterTest do
       message = %Broadcast{topic: topic, event: "an event", payload: %{"a" => "b"}}
       expected_size = payload_size(message)
 
-      TenantBroadcaster.pubsub_broadcast_from(tenant_id, self(), topic, message, Phoenix.PubSub, :broadcast)
+      TenantBroadcaster.pubsub_broadcast_from(metadata(tenant_id), self(), topic, message, Phoenix.PubSub, :broadcast)
 
       assert_receive {:other_process, ^message}
 
@@ -166,7 +166,7 @@ defmodule RealtimeWeb.TenantBroadcasterTest do
         :telemetry,
         [:realtime, :tenants, :payload, :size],
         %{size: ^expected_size},
-        %{tenant: ^tenant_id, message_type: :broadcast}
+        %{tenant: ^tenant_id, tenant_region: "us-east-1", message_type: :broadcast}
       }
 
       # This process does not receive the message
@@ -179,8 +179,8 @@ defmodule RealtimeWeb.TenantBroadcasterTest do
       message = %Broadcast{topic: topic, event: "an event", payload: %{"a" => "b"}}
       expected_size = payload_size(message)
 
-      TenantBroadcaster.pubsub_direct_broadcast(node(), tenant_id, topic, message, Phoenix.PubSub, :broadcast)
-      TenantBroadcaster.pubsub_direct_broadcast(node, tenant_id, topic, message, Phoenix.PubSub, :broadcast)
+      TenantBroadcaster.pubsub_direct_broadcast(node(), metadata(tenant_id), topic, message, Phoenix.PubSub, :broadcast)
+      TenantBroadcaster.pubsub_direct_broadcast(node, metadata(tenant_id), topic, message, Phoenix.PubSub, :broadcast)
 
       assert_receive ^message
 
@@ -191,7 +191,7 @@ defmodule RealtimeWeb.TenantBroadcasterTest do
         :telemetry,
         [:realtime, :tenants, :payload, :size],
         %{size: ^expected_size},
-        %{tenant: ^tenant_id, message_type: :broadcast}
+        %{tenant: ^tenant_id, tenant_region: "us-east-1", message_type: :broadcast}
       }
     end
 
@@ -199,8 +199,8 @@ defmodule RealtimeWeb.TenantBroadcasterTest do
       message = %Broadcast{topic: topic, event: "an event", payload: ["a", %{"b" => "c"}, 1, 23]}
       expected_size = payload_size(message)
 
-      TenantBroadcaster.pubsub_direct_broadcast(node(), tenant_id, topic, message, Phoenix.PubSub, :broadcast)
-      TenantBroadcaster.pubsub_direct_broadcast(node, tenant_id, topic, message, Phoenix.PubSub, :broadcast)
+      TenantBroadcaster.pubsub_direct_broadcast(node(), metadata(tenant_id), topic, message, Phoenix.PubSub, :broadcast)
+      TenantBroadcaster.pubsub_direct_broadcast(node, metadata(tenant_id), topic, message, Phoenix.PubSub, :broadcast)
 
       assert_receive ^message
 
@@ -211,7 +211,7 @@ defmodule RealtimeWeb.TenantBroadcasterTest do
         :telemetry,
         [:realtime, :tenants, :payload, :size],
         %{size: ^expected_size},
-        %{tenant: ^tenant_id, message_type: :broadcast}
+        %{tenant: ^tenant_id, tenant_region: "us-east-1", message_type: :broadcast}
       }
     end
 
@@ -219,8 +219,8 @@ defmodule RealtimeWeb.TenantBroadcasterTest do
       message = %Broadcast{topic: topic, event: "an event", payload: "some text payload"}
       expected_size = payload_size(message)
 
-      TenantBroadcaster.pubsub_direct_broadcast(node(), tenant_id, topic, message, Phoenix.PubSub, :broadcast)
-      TenantBroadcaster.pubsub_direct_broadcast(node, tenant_id, topic, message, Phoenix.PubSub, :broadcast)
+      TenantBroadcaster.pubsub_direct_broadcast(node(), metadata(tenant_id), topic, message, Phoenix.PubSub, :broadcast)
+      TenantBroadcaster.pubsub_direct_broadcast(node, metadata(tenant_id), topic, message, Phoenix.PubSub, :broadcast)
 
       assert_receive ^message
 
@@ -231,7 +231,7 @@ defmodule RealtimeWeb.TenantBroadcasterTest do
         :telemetry,
         [:realtime, :tenants, :payload, :size],
         %{size: ^expected_size},
-        %{tenant: ^tenant_id, message_type: :broadcast}
+        %{tenant: ^tenant_id, tenant_region: "us-east-1", message_type: :broadcast}
       }
     end
   end
@@ -239,31 +239,31 @@ defmodule RealtimeWeb.TenantBroadcasterTest do
   describe "collect_payload_size/3" do
     test "emit telemetry for struct", %{tenant_id: tenant_id} do
       TenantBroadcaster.collect_payload_size(
-        tenant_id,
+        metadata(tenant_id),
         %Phoenix.Socket.Broadcast{event: "broadcast", payload: %{"a" => "b"}},
         :broadcast
       )
 
       assert_receive {:telemetry, [:realtime, :tenants, :payload, :size], %{size: 65},
-                      %{tenant: ^tenant_id, message_type: :broadcast}}
+                      %{tenant: ^tenant_id, tenant_region: "us-east-1", message_type: :broadcast}}
     end
 
     test "emit telemetry for map", %{tenant_id: tenant_id} do
       TenantBroadcaster.collect_payload_size(
-        tenant_id,
+        metadata(tenant_id),
         %{event: "broadcast", payload: %{"a" => "b"}},
         :postgres_changes
       )
 
       assert_receive {:telemetry, [:realtime, :tenants, :payload, :size], %{size: 53},
-                      %{tenant: ^tenant_id, message_type: :postgres_changes}}
+                      %{tenant: ^tenant_id, tenant_region: "us-east-1", message_type: :postgres_changes}}
     end
 
     test "emit telemetry for non-map", %{tenant_id: tenant_id} do
-      TenantBroadcaster.collect_payload_size(tenant_id, "some blob", :presence)
+      TenantBroadcaster.collect_payload_size(metadata(tenant_id), "some blob", :presence)
 
       assert_receive {:telemetry, [:realtime, :tenants, :payload, :size], %{size: 15},
-                      %{tenant: ^tenant_id, message_type: :presence}}
+                      %{tenant: ^tenant_id, tenant_region: "us-east-1", message_type: :presence}}
     end
   end
 
@@ -283,7 +283,7 @@ defmodule RealtimeWeb.TenantBroadcasterTest do
 
       message = %Broadcast{topic: topic, event: "an event", payload: %{"a" => "b"}}
 
-      TenantBroadcaster.pubsub_broadcast(tenant_id, topic, message, MessageDispatcher, :broadcast)
+      TenantBroadcaster.pubsub_broadcast(metadata(tenant_id), topic, message, MessageDispatcher, :broadcast)
 
       # The receiving node holds no connection for this tenant -> hit=false. Generous timeout: the
       # telemetry is emitted on the remote node and relayed back across the cluster hop.
@@ -293,7 +293,7 @@ defmodule RealtimeWeb.TenantBroadcasterTest do
     test "does not tag :broadcast messages dispatched by another dispatcher", %{tenant_id: tenant_id, topic: topic} do
       message = %Broadcast{topic: topic, event: "an event", payload: %{"a" => "b"}}
 
-      TenantBroadcaster.pubsub_broadcast(tenant_id, topic, message, Phoenix.PubSub, :broadcast)
+      TenantBroadcaster.pubsub_broadcast(metadata(tenant_id), topic, message, Phoenix.PubSub, :broadcast)
 
       refute_receive {:fanout, _, _}
     end
@@ -301,7 +301,7 @@ defmodule RealtimeWeb.TenantBroadcasterTest do
     test "does not tag non-broadcast message types", %{tenant_id: tenant_id, topic: topic} do
       message = %Broadcast{topic: topic, event: "an event", payload: %{"a" => "b"}}
 
-      TenantBroadcaster.pubsub_broadcast(tenant_id, topic, message, MessageDispatcher, :presence)
+      TenantBroadcaster.pubsub_broadcast(metadata(tenant_id), topic, message, MessageDispatcher, :presence)
 
       refute_receive {:fanout, _, _}
     end
@@ -319,7 +319,7 @@ defmodule RealtimeWeb.TenantBroadcasterTest do
          %{ref: ref, tenant_id: tenant_id, topic: topic} do
       message = %Broadcast{topic: topic, event: "an event", payload: %{"a" => "b"}}
 
-      TenantBroadcaster.pubsub_broadcast(tenant_id, topic, message, MessageDispatcher, :broadcast)
+      TenantBroadcaster.pubsub_broadcast(metadata(tenant_id), topic, message, MessageDispatcher, :broadcast)
 
       refute_receive {[:realtime, :broadcast, :fanout, :node_delivery], ^ref, _, %{tenant: ^tenant_id}}
     end
@@ -329,7 +329,7 @@ defmodule RealtimeWeb.TenantBroadcasterTest do
       :ok = Realtime.UsersCounter.add(self(), tenant_id)
       message = %Broadcast{topic: topic, event: "an event", payload: %{"a" => "b"}}
 
-      TenantBroadcaster.pubsub_broadcast(tenant_id, topic, message, MessageDispatcher, :broadcast)
+      TenantBroadcaster.pubsub_broadcast(metadata(tenant_id), topic, message, MessageDispatcher, :broadcast)
 
       refute_receive {[:realtime, :broadcast, :fanout, :node_delivery], ^ref, _, %{tenant: ^tenant_id}}
     end
@@ -341,11 +341,51 @@ defmodule RealtimeWeb.TenantBroadcasterTest do
     } do
       message = %Broadcast{topic: topic, event: "an event", payload: %{"a" => "b"}}
 
-      TenantBroadcaster.pubsub_broadcast_from(tenant_id, self(), topic, message, MessageDispatcher, :broadcast)
+      TenantBroadcaster.pubsub_broadcast_from(
+        metadata(tenant_id),
+        self(),
+        topic,
+        message,
+        MessageDispatcher,
+        :broadcast
+      )
 
       refute_receive {[:realtime, :broadcast, :fanout, :node_delivery], ^ref, _, %{tenant: ^tenant_id}}
     end
   end
+
+  describe "delivery timing" do
+    setup %{tenant_id: tenant_id} do
+      topic = "delivery:#{tenant_id}"
+      meta = MessageDispatcher.fastlane_metadata(self(), Phoenix.Socket.V1.JSONSerializer, topic, :error, tenant_id)
+      {:ok, _} = Registry.register(Realtime.PubSub, topic, meta)
+      ref = :telemetry_test.attach_event_handlers(self(), [Realtime.Broadcast.Metrics.latency_event()])
+      %{topic: topic, ref: ref}
+    end
+
+    test "a local fastlane delivery is timed", %{tenant_id: tenant_id, topic: topic, ref: ref} do
+      message = %Broadcast{topic: topic, event: "an event", payload: %{"a" => "b"}}
+
+      TenantBroadcaster.pubsub_broadcast(metadata(tenant_id), topic, message, MessageDispatcher, :broadcast)
+
+      assert_receive {:socket_push, :text, _}
+
+      assert_receive {[:realtime, :broadcast, :delivery, :latency], ^ref, %{latency: latency},
+                      %{tenant: ^tenant_id, origin: :local}}
+                     when is_integer(latency)
+    end
+
+    test "untagged messages are not timed", %{tenant_id: tenant_id, topic: topic, ref: ref} do
+      message = %Broadcast{topic: topic, event: "an event", payload: %{"a" => "b"}}
+
+      TenantBroadcaster.pubsub_broadcast(metadata(tenant_id), topic, message, MessageDispatcher, :presence)
+
+      assert_receive {:socket_push, :text, _}
+      refute_receive {[:realtime, :broadcast, :delivery, :latency], ^ref, _, %{tenant: ^tenant_id}}
+    end
+  end
+
+  defp metadata(tenant_id), do: Realtime.Telemetry.tenant_metadata(tenant_id, "us-east-1")
 
   # targets/3 is only authoritative on the tenant's router node
   defp router_targets(scope, tenant_id) do

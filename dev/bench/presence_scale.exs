@@ -66,6 +66,12 @@
 # A step whose workload differs from the previous step starts a fresh cluster and joins all its
 # channels. Steps that follow each other with the same workload share one cluster.
 #
+# A join sends a diff to every subscriber of its topic. A backend can still have these diffs in its
+# queues when the joins are done. Before the first step on a cluster, the script waits until no
+# Rollcall tracker or publisher mailbox has more than 10 messages, for at most 2 minutes. The step
+# records this wait as its settle time. The script does not see the queues of Phoenix, so a Phoenix
+# step has a settle time near 0.
+#
 # What a step does
 #
 # The load runs for `--warmup-s` seconds without a record, and then for `--stage-s` seconds with a
@@ -181,6 +187,10 @@ defmodule PresenceScale do
   @phoenix_shards 150
   @tenant_cache_ms 3_600_000
   @runs [:more_tenants, :larger_tenants, :larger_topics, :more_changes, :more_changes_large_topics]
+  # After the joins, the first step waits until no tracker or publisher mailbox has more than this many
+  # messages, for at most this many seconds. See `await_settle/1`.
+  @settled_messages 10
+  @settle_timeout_s 120
   # The larger-topics run has this many times the entries of the first step.
   @topic_entries_factor 4
   # The topic exponent of the more-changes-large-topics run. Almost each tenant is one topic.
@@ -563,12 +573,15 @@ defmodule PresenceScale do
 
       case try_setup(ctx) do
         :ok ->
+          settle_ms = await_settle(ctx.nodes)
+
           chunk
           |> Enum.with_index(1)
           |> Enum.reduce_while([], fn {step, number}, done ->
             result = safe_step(ctx, step, number)
             if result.failed == [], do: {:cont, done ++ [result]}, else: {:halt, done ++ [result]}
           end)
+          |> List.update_at(0, &Map.put(&1, :settle_ms, settle_ms))
 
         {:error, message} ->
           step("The channels could not join: #{String.slice(message, 0, 300)}")
@@ -591,6 +604,28 @@ defmodule PresenceScale do
       # next cluster deletes the tenants that stay.
       attempt("delete the tenants", fn -> delete_tenants(cluster.nodes) end)
       stop_cluster(cluster)
+    end
+  end
+
+  # A join sends a diff to every subscriber of its topic. A backend that publishes outside the call
+  # of the join can still have the diffs of the joins in its queues when the joins are done. The
+  # first step waits until the longest Rollcall tracker and publisher mailbox on each node has at
+  # most `@settled_messages` messages, so that it measures the changes and not the joins. Returns the
+  # wait in milliseconds. A wait of `@settle_timeout_s` goes on to the step.
+  defp await_settle(nodes) do
+    started = System.monotonic_time(:millisecond)
+    settle(nodes, started + @settle_timeout_s * 1000)
+    settle_ms = System.monotonic_time(:millisecond) - started
+    step("The queues settled after #{settle_ms} ms")
+    settle_ms
+  end
+
+  defp settle(nodes, deadline) do
+    longest = nodes |> parallel(&rpc(&1, PresenceScale.Node, :queues, [])) |> Enum.max()
+
+    if longest > @settled_messages and System.monotonic_time(:millisecond) < deadline do
+      Process.sleep(250)
+      settle(nodes, deadline)
     end
   end
 

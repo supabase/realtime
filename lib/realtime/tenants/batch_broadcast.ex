@@ -155,7 +155,7 @@ defmodule Realtime.Tenants.BatchBroadcast do
     GenCounter.add(events_per_second_rate.id)
 
     TenantBroadcaster.pubsub_broadcast(
-      tenant.external_id,
+      Realtime.Telemetry.tenant_metadata(tenant),
       tenant_topic,
       broadcast,
       RealtimeChannel.MessageDispatcher,
@@ -170,6 +170,7 @@ defmodule Realtime.Tenants.BatchBroadcast do
       auth_params =
         auth_params
         |> Map.put(:topic, topic)
+        |> Map.put(:tenant_region, Realtime.Telemetry.tenant_region(tenant))
         |> Authorization.build_authorization_params()
 
       case Authorization.get_write_authorizations(db_conn, auth_params, :broadcast) do

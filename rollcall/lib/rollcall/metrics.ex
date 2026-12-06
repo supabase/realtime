@@ -81,21 +81,40 @@ defmodule Rollcall.Metrics do
       The tracker emits no event for a message that it drops, or for a request
       from a node that has no peer record.
 
-    * `tracker_publish/0` - the tracker published the changes of one partition.
-      The tracker emits one event for each call to
-      `Rollcall.Transport.publish/3`. The event measures the time of that call.
-      The time depends on the subscribers that the transport serves, so it is
-      apart from the time to apply a message.
+    * `tracker_changes/0` - the publisher of the tracker got changes from the
+      tracker. The publisher emits one event for each set of changes that the
+      tracker commits.
 
-      Measurements: `duration` and `entries`. The `duration` is in native time
-      units. `entries` is the number of joins plus the number of leaves in the
-      diff of the partition.
+      Measurement: `entries`, the number of joins plus the number of leaves in
+      the changes.
 
       Metadata: `scope` and `source`. The `source` is the cause of the changes:
       `:local` for a track, an untrack or a process that exited, `:peer` for a
       message from a peer, and `:purge` for the purge of a peer.
 
-      The tracker emits no event when there are no changes to publish.
+      The publisher holds changes and merges them before it publishes them, so
+      one diff can hold changes from more than one source. This event counts the
+      changes by source before the merge.
+
+    * `tracker_publish/0` - the publisher of the tracker published the changes
+      of one partition. The publisher emits one event for each call to
+      `Rollcall.Transport.publish/3`. The event measures the time of that call.
+      The time depends on the subscribers that the transport serves, so it is
+      apart from the time to apply a message.
+
+      Measurements:
+
+        * `duration` - the time of the call, in native time units.
+        * `entries` - the number of joins plus the number of leaves in the diff
+          of the partition.
+        * `longest_wait` - the time from when the tracker sent the oldest change
+          in the diff to the start of the call, in native time units. It
+          includes the time in the mailbox of the publisher and the time that
+          the publisher held the change.
+
+      Metadata: `scope`.
+
+      The publisher emits no event when there are no changes to publish.
 
     * `tracker_request_send/0` - a tick sent a request for a snapshot to a peer
       that is behind. The tracker emits one event for each request.
@@ -132,6 +151,10 @@ defmodule Rollcall.Metrics do
         * `process_bytes` - the memory of the tracker process, in bytes. It is the
           `:memory` value of `Process.info/2`.
         * `ets_bytes` - the memory of the view table, in bytes.
+        * `publisher_bytes` - the memory of the publisher process of the
+          tracker, in bytes. It is the `:memory` value of `Process.info/2`, so
+          it includes the changes that wait in the mailbox. It grows when the
+          publisher is behind the tracker.
         * `reductions` - the reductions that the tracker process used since the
           previous tick. For the first tick, it is the reductions since the
           tracker started.
@@ -153,6 +176,8 @@ defmodule Rollcall.Metrics do
   @tracker_heartbeat_send [:rollcall, :tracker, :heartbeat, :send]
 
   @tracker_heartbeat_apply [:rollcall, :tracker, :heartbeat, :apply]
+
+  @tracker_changes [:rollcall, :tracker, :changes]
 
   @tracker_publish [:rollcall, :tracker, :publish]
 
@@ -185,6 +210,10 @@ defmodule Rollcall.Metrics do
   @doc "Returns the name of the event for the time to apply a message from a peer. See the module doc."
   @spec tracker_heartbeat_apply() :: event_name()
   def tracker_heartbeat_apply, do: @tracker_heartbeat_apply
+
+  @doc "Returns the name of the event for the changes that the publisher gets. See the module doc."
+  @spec tracker_changes() :: event_name()
+  def tracker_changes, do: @tracker_changes
 
   @doc "Returns the name of the event for the time to publish changes. See the module doc."
   @spec tracker_publish() :: event_name()

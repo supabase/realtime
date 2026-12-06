@@ -67,6 +67,9 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
 
       subscribe(topic, sub_topic)
       subscribe(topic, sub_topic, RealtimeWeb.Socket.V2Serializer)
+      payload_size = [:realtime, :tenants, :payload, :size]
+      telemetry_ref = :telemetry_test.attach_event_handlers(self(), [payload_size])
+      external_id = tenant.external_id
 
       conn =
         conn
@@ -74,6 +77,9 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
         |> post(Routes.broadcast_single_path(conn, :broadcast, sub_topic, event), payload)
 
       assert conn.status == 202
+
+      assert_receive {^payload_size, ^telemetry_ref, _,
+                      %{tenant: ^external_id, tenant_region: "us-east-1", message_type: :broadcast}}
 
       message = assert_receive_message()
 
@@ -602,6 +608,9 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
       request_events_key = Tenants.requests_per_second_key(tenant)
 
       expect(GenCounter, :add, fn ^request_events_key -> :ok end)
+      write_check = [:realtime, :tenants, :write_authorization_check]
+      telemetry_ref = :telemetry_test.attach_event_handlers(self(), [write_check])
+      external_id = tenant.external_id
 
       sub_topic = "private:room"
       event = "secret"
@@ -615,6 +624,8 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
 
       assert conn.status == 403
       assert Jason.decode!(conn.resp_body)["message"] == "Unauthorized"
+
+      assert_receive {^write_check, ^telemetry_ref, _, %{tenant: ^external_id, tenant_region: "us-east-1"}}
     end
 
     test "returns 422 when authorization query is canceled", %{conn: conn, tenant: tenant} do

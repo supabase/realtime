@@ -650,6 +650,38 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
 
   # handle/3 and maybe_reply_error/2 return {channel_result, outcome}. The outcome is :success or
   # {kind, reason}, and it is the same with or without ack.
+  describe "telemetry" do
+    @tag policies: [:authenticated_read_broadcast, :authenticated_write_broadcast]
+    test "a private broadcast emits the payload size and the write check with the tenant region",
+         %{topic: topic, tenant: tenant, db_conn: db_conn} do
+      payload_size = [:realtime, :tenants, :payload, :size]
+      write_check = [:realtime, :tenants, :write_authorization_check]
+      ref = :telemetry_test.attach_event_handlers(self(), [payload_size, write_check])
+      external_id = tenant.external_id
+      socket = socket_fixture(tenant, topic)
+
+      {:reply, :ok, _socket} = handle(@payload, db_conn, socket)
+
+      assert_receive {^write_check, ^ref, _, %{tenant: ^external_id, tenant_region: "us-east-1"}}
+
+      assert_receive {^payload_size, ^ref, _,
+                      %{tenant: ^external_id, tenant_region: "us-east-1", message_type: :broadcast}}
+    end
+
+    test "a public broadcast emits the payload size with the tenant region",
+         %{topic: topic, tenant: tenant, db_conn: db_conn} do
+      payload_size = [:realtime, :tenants, :payload, :size]
+      ref = :telemetry_test.attach_event_handlers(self(), [payload_size])
+      external_id = tenant.external_id
+      socket = socket_fixture(tenant, topic, private?: false, policies: nil)
+
+      {:reply, :ok, _socket} = handle(@payload, db_conn, socket)
+
+      assert_receive {^payload_size, ^ref, _,
+                      %{tenant: ^external_id, tenant_region: "us-east-1", message_type: :broadcast}}
+    end
+  end
+
   describe "outcome" do
     test "a permitted private broadcast is a success",
          %{topic: topic, tenant: tenant, db_conn: db_conn} do
@@ -1344,7 +1376,8 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
         claims: claims,
         headers: [{"header-1", "value-1"}],
         role: claims.role,
-        sub: claims.sub
+        sub: claims.sub,
+        tenant_region: Realtime.Telemetry.tenant_region(tenant)
       })
 
     tenant_topic = "realtime:#{topic}"
@@ -1364,7 +1397,8 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
         policies: policies,
         authorization_context: authorization_context,
         private?: private?,
-        tenant: tenant.external_id
+        tenant: tenant.external_id,
+        tenant_region: Realtime.Telemetry.tenant_region(tenant)
       },
       private: %{persist_bucket: Keyword.get_lazy(opts, :persist_bucket, fn -> TokenBucket.per_second(500, 50) end)}
     }

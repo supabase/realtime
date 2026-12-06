@@ -121,8 +121,9 @@ defmodule RealtimeWeb.RealtimeChannel do
          {:ok, db_conn} <- Connect.lookup_or_start_connection(tenant_id),
          {:ok, socket} <- maybe_assign_policies(sub_topic, db_conn, socket),
          :ok <- can_replay?(params["config"], sub_topic, socket),
+         tenant_metadata = Realtime.Telemetry.tenant_metadata(tenant),
          {:ok, replayed_message_ids} <-
-           maybe_replay_messages(params["config"], sub_topic, db_conn, tenant_id, socket.assigns.private?) do
+           maybe_replay_messages(params["config"], sub_topic, db_conn, tenant_metadata, socket.assigns.private?) do
       tenant_topic = Tenants.tenant_topic(tenant_id, sub_topic, !socket.assigns.private?)
 
       # fastlane subscription
@@ -730,7 +731,7 @@ defmodule RealtimeWeb.RealtimeChannel do
   end
 
   defp count_join(tenant) do
-    :telemetry.execute([:realtime, :channel, :joins], %{count: 1}, %{tenant: tenant.external_id})
+    :telemetry.execute([:realtime, :channel, :joins], %{count: 1}, Realtime.Telemetry.tenant_metadata(tenant))
   end
 
   defp handle_private_broadcast(payload, %{assigns: %{tenant: tenant_id}} = socket) do
@@ -769,14 +770,13 @@ defmodule RealtimeWeb.RealtimeChannel do
   # transport keeps reading the client while the channel sleeps, so the client's messages queue up in the channel's
   # mailbox. Past twice the burst, the channel stops instead of sleeping, so the backlog stays bounded. The flag is
   # read on every broadcast so switching it off takes effect without reconnects
-  defp limit_socket_broadcasts(%{assigns: %{tenant: tenant_id}, private: %{broadcast_bucket: bucket}} = socket) do
+  defp limit_socket_broadcasts(%{assigns: %{tenant: tenant_id}, private: %{broadcast_bucket: bucket}}) do
     if FeatureFlags.enabled?(@socket_broadcast_limit_flag, tenant_id) and TokenBucket.take(bucket) == :error do
       {:message_queue_len, queued} = Process.info(self(), :message_queue_len)
 
       if queued > 2 * TokenBucket.burst(bucket) do
         {:error, :broadcast_backlog}
       else
-        log_error(socket, "MessagePerSecondRateLimitReached", "Too many broadcasts on this socket")
         wait_for_broadcast_token(bucket)
       end
     else
@@ -1124,6 +1124,7 @@ defmodule RealtimeWeb.RealtimeChannel do
     authorization_context =
       Authorization.build_authorization_params(%{
         tenant_id: socket.assigns.tenant,
+        tenant_region: Map.get(socket.assigns, :tenant_region),
         topic: topic,
         headers: Map.get(socket.assigns, :headers, []),
         claims: claims,
@@ -1242,7 +1243,13 @@ defmodule RealtimeWeb.RealtimeChannel do
     end
   end
 
-  defp maybe_replay_messages(%{"broadcast" => %{"replay" => _}}, _sub_topic, _db_conn, _tenant_id, false = _private?) do
+  defp maybe_replay_messages(
+         %{"broadcast" => %{"replay" => _}},
+         _sub_topic,
+         _db_conn,
+         _tenant_metadata,
+         false = _private?
+       ) do
     {:error, :invalid_replay_channel}
   end
 
@@ -1250,7 +1257,7 @@ defmodule RealtimeWeb.RealtimeChannel do
          %{"broadcast" => %{"replay" => replay_params}},
          sub_topic,
          db_conn,
-         tenant_id,
+         tenant_metadata,
          true = _private?
        )
        when is_map(replay_params) do
@@ -1259,7 +1266,7 @@ defmodule RealtimeWeb.RealtimeChannel do
     with {:ok, messages, message_ids} <-
            Realtime.Messages.replay(
              db_conn,
-             tenant_id,
+             tenant_metadata,
              sub_topic,
              replay_params["since"] || replay_defaults.since,
              replay_params["limit"] || replay_defaults.limit

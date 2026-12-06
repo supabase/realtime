@@ -28,6 +28,35 @@ defmodule Realtime.TenantsTest do
     end
   end
 
+  describe "rate counter telemetry" do
+    setup do
+      tenant = tenant_fixture()
+      on_exit(fn -> RateCounterHelper.stop(tenant.external_id) end)
+      %{tenant: tenant}
+    end
+
+    for {fun, event} <- [
+          events_per_second_rate: :events,
+          db_events_per_second_rate: :db_events,
+          presence_events_per_second_rate: :presence_events
+        ] do
+      test "#{fun}/1 emits its event with the tenant region", %{tenant: tenant} do
+        event = [:realtime, :rate_counter, :channel, unquote(event)]
+        ref = :telemetry_test.attach_event_handlers(self(), [event])
+        args = Tenants.unquote(fun)(tenant)
+        external_id = tenant.external_id
+        region = Tenants.region(tenant)
+
+        RateCounterHelper.new!(args)
+        GenCounter.add(args.id)
+        RateCounterHelper.tick!(args)
+
+        assert is_binary(region)
+        assert_receive {^event, ^ref, %{sum: 1}, %{tenant: ^external_id, tenant_region: ^region}}
+      end
+    end
+  end
+
   describe "region/1" do
     test "returns the region of the tenant" do
       attrs = %{

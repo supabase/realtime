@@ -5,6 +5,7 @@ defmodule RealtimeWeb.RealtimeChannel.Assigns do
 
   defstruct [
     :tenant,
+    :tenant_region,
     :log_level,
     :limits,
     :tenant_topic,
@@ -24,6 +25,7 @@ defmodule RealtimeWeb.RealtimeChannel.Assigns do
 
   @type t :: %__MODULE__{
           tenant: String.t(),
+          tenant_region: String.t(),
           log_level: Logger.level(),
           limits: %{
             max_events_per_second: integer(),

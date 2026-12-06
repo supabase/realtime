@@ -668,6 +668,31 @@ defmodule Realtime.Tenants.AuthorizationTest do
 
       assert_receive {[:realtime, :tenants, :write_authorization_check], ^ref, %{latency: _}, %{tenant: ^external_id}}
     end
+
+    @tag role: "authenticated",
+         policies: [
+           :authenticated_read_broadcast_and_presence,
+           :authenticated_write_broadcast_and_presence
+         ]
+    test "tags the events with the tenant region of the context", context do
+      ref =
+        :telemetry_test.attach_event_handlers(self(), [
+          [:realtime, :tenants, :write_authorization_check],
+          [:realtime, :tenants, :read_authorization_check]
+        ])
+
+      external_id = context.authorization_context.tenant_id
+      authorization_context = %{context.authorization_context | tenant_region: "us-east-1"}
+
+      {:ok, _} = Authorization.get_read_authorizations(%Policies{}, context.db_conn, authorization_context)
+      {:ok, _} = Authorization.get_write_authorizations(%Policies{}, context.db_conn, authorization_context, :broadcast)
+
+      assert_receive {[:realtime, :tenants, :read_authorization_check], ^ref, _,
+                      %{tenant: ^external_id, tenant_region: "us-east-1"}}
+
+      assert_receive {[:realtime, :tenants, :write_authorization_check], ^ref, _,
+                      %{tenant: ^external_id, tenant_region: "us-east-1"}}
+    end
   end
 
   defp write_authorizations(context, extensions) do

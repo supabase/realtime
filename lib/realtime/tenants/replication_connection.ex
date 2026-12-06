@@ -441,8 +441,10 @@ defmodule Realtime.Tenants.ReplicationConnection do
       RateCounter.get(events_per_second_rate)
       GenCounter.add(events_per_second_rate.id)
 
+      tenant_metadata = Telemetry.tenant_metadata(tenant)
+
       TenantBroadcaster.pubsub_broadcast(
-        tenant.external_id,
+        tenant_metadata,
         tenant_topic,
         broadcast,
         RealtimeChannel.MessageDispatcher,
@@ -454,7 +456,7 @@ defmodule Realtime.Tenants.ReplicationConnection do
       Telemetry.execute(
         [:realtime, :tenants, :broadcast_from_database],
         %{latency_committed_at: latency_committed_at, latency_inserted_at: latency_inserted_at},
-        %{tenant: tenant_id}
+        tenant_metadata
       )
 
       {:noreply, state}

@@ -28,10 +28,13 @@ defmodule Realtime.PromEx.Plugins.RollcallTest do
   @apply_duration "realtime_rollcall_heartbeat_apply_duration"
   @publish_duration "realtime_rollcall_publish_duration"
   @send_entries "realtime_rollcall_heartbeat_send_entries"
-  @publish_entries "realtime_rollcall_publish_entries"
+  @publish_size "realtime_rollcall_publish_size"
+  @publish_longest_wait "realtime_rollcall_publish_longest_wait"
+  @changes_entries "realtime_rollcall_changes_entries"
   @tracker_entries "realtime_rollcall_tracker_entries"
   @tracker_process_bytes "realtime_rollcall_tracker_process_bytes"
   @tracker_ets_bytes "realtime_rollcall_tracker_ets_bytes"
+  @tracker_publisher_bytes "realtime_rollcall_tracker_publisher_bytes"
   @tracker_reductions "realtime_rollcall_tracker_reductions"
   @request_sent "realtime_rollcall_request_sent"
   @reply_duration "realtime_rollcall_reply_send_duration"
@@ -142,19 +145,25 @@ defmodule Realtime.PromEx.Plugins.RollcallTest do
       assert metric_value(@apply_duration <> "_bucket", tags ++ [le: "100.0"]) == le_100_before + 1
     end
 
-    test "records the publish duration in microseconds, by source" do
-      tags = [source: "peer"]
+    test "records the publish duration in microseconds" do
       # Peep writes a bound of 1000 or more in scientific notation.
-      le_1000_before = metric_value(@publish_duration <> "_bucket", tags ++ [le: "1.0e3"]) || 0
-      le_2500_before = metric_value(@publish_duration <> "_bucket", tags ++ [le: "2.5e3"]) || 0
+      le_1000_before = metric_value(@publish_duration <> "_bucket", le: "1.0e3") || 0
+      le_2500_before = metric_value(@publish_duration <> "_bucket", le: "2.5e3") || 0
 
-      :telemetry.execute(Metrics.tracker_publish(), %{duration: native(2_000), entries: 3}, %{
-        scope: "tenant-a",
-        source: :peer
-      })
+      publish(duration: native(2_000))
 
-      assert metric_value(@publish_duration <> "_bucket", tags ++ [le: "2.5e3"]) == le_2500_before + 1
-      assert (metric_value(@publish_duration <> "_bucket", tags ++ [le: "1.0e3"]) || 0) == le_1000_before
+      assert metric_value(@publish_duration <> "_bucket", le: "2.5e3") == le_2500_before + 1
+      assert (metric_value(@publish_duration <> "_bucket", le: "1.0e3") || 0) == le_1000_before
+    end
+
+    test "records the longest wait of a publish in microseconds" do
+      le_150ms_before = metric_value(@publish_longest_wait <> "_bucket", le: "1.5e5") || 0
+      le_200ms_before = metric_value(@publish_longest_wait <> "_bucket", le: "2.0e5") || 0
+
+      publish(longest_wait: native(160_000))
+
+      assert metric_value(@publish_longest_wait <> "_bucket", le: "2.0e5") == le_200ms_before + 1
+      assert (metric_value(@publish_longest_wait <> "_bucket", le: "1.5e5") || 0) == le_150ms_before
     end
   end
 
@@ -184,17 +193,26 @@ defmodule Realtime.PromEx.Plugins.RollcallTest do
       assert metric_value(@send_entries <> "_bucket", tags ++ [le: "100.5"]) == le_100_before + 1
     end
 
-    test "sums the entries that a tracker publishes, by source" do
-      peer_before = metric_value(@publish_entries, source: "peer") || 0
-      local_before = metric_value(@publish_entries, source: "local") || 0
+    test "sums the entries of the changes that a publisher gets, by source" do
+      peer_before = metric_value(@changes_entries, source: "peer") || 0
+      local_before = metric_value(@changes_entries, source: "local") || 0
 
-      :telemetry.execute(Metrics.tracker_publish(), %{duration: native(50), entries: 3}, %{
-        scope: "tenant-a",
-        source: :peer
-      })
+      :telemetry.execute(Metrics.tracker_changes(), %{entries: 3}, %{scope: "tenant-a", source: :peer})
 
-      assert metric_value(@publish_entries, source: "peer") == peer_before + 3
-      assert (metric_value(@publish_entries, source: "local") || 0) == local_before
+      assert metric_value(@changes_entries, source: "peer") == peer_before + 3
+      assert (metric_value(@changes_entries, source: "local") || 0) == local_before
+    end
+
+    test "records the entries of each publish in a distribution" do
+      count_before = metric_value(@publish_size <> "_count") || 0
+      le_5_before = metric_value(@publish_size <> "_bucket", le: "5.5") || 0
+      le_1_before = metric_value(@publish_size <> "_bucket", le: "1.5") || 0
+
+      publish(entries: 3)
+
+      assert metric_value(@publish_size <> "_count") == count_before + 1
+      assert metric_value(@publish_size <> "_bucket", le: "5.5") == le_5_before + 1
+      assert (metric_value(@publish_size <> "_bucket", le: "1.5") || 0) == le_1_before
     end
   end
 
@@ -238,6 +256,18 @@ defmodule Realtime.PromEx.Plugins.RollcallTest do
       assert metric_value(@tracker_ets_bytes <> "_count") == count_before + 1
       assert metric_value(@tracker_ets_bytes <> "_bucket", le: "1.0e4") == le_10k_before + 1
       assert (metric_value(@tracker_ets_bytes <> "_bucket", le: "1.0e3") || 0) == le_1k_before
+    end
+
+    test "records the memory of the publisher in bytes" do
+      count_before = metric_value(@tracker_publisher_bytes <> "_count") || 0
+      le_10k_before = metric_value(@tracker_publisher_bytes <> "_bucket", le: "1.0e4") || 0
+      le_50k_before = metric_value(@tracker_publisher_bytes <> "_bucket", le: "5.0e4") || 0
+
+      usage(publisher_bytes: 20_000)
+
+      assert metric_value(@tracker_publisher_bytes <> "_count") == count_before + 1
+      assert metric_value(@tracker_publisher_bytes <> "_bucket", le: "5.0e4") == le_50k_before + 1
+      assert (metric_value(@tracker_publisher_bytes <> "_bucket", le: "1.0e4") || 0) == le_10k_before
     end
 
     test "records the reductions of each tick in a distribution" do
@@ -369,7 +399,8 @@ defmodule Realtime.PromEx.Plugins.RollcallTest do
       kind: :snapshot
     })
 
-    :telemetry.execute(Metrics.tracker_publish(), %{duration: native(50), entries: 1}, %{scope: scope, source: :local})
+    :telemetry.execute(Metrics.tracker_changes(), %{entries: 1}, %{scope: scope, source: :local})
+    publish([], scope)
     :telemetry.execute(Metrics.tracker_request_send(), %{}, %{scope: scope, node: :a@host})
 
     :telemetry.execute(Metrics.tracker_reply_send(), %{duration: native(50), entries: 1}, %{
@@ -385,6 +416,7 @@ defmodule Realtime.PromEx.Plugins.RollcallTest do
       @tracker_entries <> "_count",
       @tracker_process_bytes <> "_count",
       @tracker_ets_bytes <> "_count",
+      @tracker_publisher_bytes <> "_count",
       @tracker_reductions <> "_count",
       @started,
       @stopped,
@@ -395,8 +427,10 @@ defmodule Realtime.PromEx.Plugins.RollcallTest do
       @send_duration <> "_count",
       @apply_duration <> "_count",
       @send_entries <> "_count",
-      @publish_entries,
+      @changes_entries,
+      @publish_size <> "_count",
       @publish_duration <> "_count",
+      @publish_longest_wait <> "_count",
       @request_sent,
       @reply_duration <> "_count",
       @reply_entries <> "_count"
@@ -413,9 +447,17 @@ defmodule Realtime.PromEx.Plugins.RollcallTest do
   end
 
   defp usage(measurements, scope \\ "tenant-a") do
-    defaults = %{entries: 1, process_bytes: 20_000, ets_bytes: 2_000, reductions: 1_000}
+    defaults = %{entries: 1, process_bytes: 20_000, ets_bytes: 2_000, publisher_bytes: 5_000, reductions: 1_000}
 
     :telemetry.execute(Metrics.tracker_usage(), Map.merge(defaults, Map.new(measurements)), %{scope: scope})
+  end
+
+  # A publish event with the measurements of a publish of one entry that took 50 µs and waited 1 ms.
+  # A test sets the measurements that it checks.
+  defp publish(measurements, scope \\ "tenant-a") do
+    defaults = %{duration: native(50), entries: 1, longest_wait: native(1_000)}
+
+    :telemetry.execute(Metrics.tracker_publish(), Map.merge(defaults, Map.new(measurements)), %{scope: scope})
   end
 
   defp native(microseconds), do: System.convert_time_unit(microseconds, :microsecond, :native)
