@@ -18,6 +18,26 @@ defmodule Rollcall.MockTransportHelpers do
   @spec mock_transport(map()) :: :ok
   def mock_transport(context) do
     set_mox_global(context)
+    stub_mock(context)
+  end
+
+  @doc """
+  The setup callback for a test module that uses `async: true`. It uses the
+  private mode of Mox, so the stubs belong to the test process. A process that
+  calls the mock needs `Mox.allow/3` from the test, before the first call.
+
+  Use it only when the test starts the process that calls the transport, and
+  the process does not call the transport while it starts. A tracker calls
+  `init/2` of the transport when it starts, so a test of a tracker uses
+  `mock_transport/1`.
+  """
+  @spec private_mock_transport(map()) :: :ok
+  def private_mock_transport(context) do
+    set_mox_private(context)
+    stub_mock(context)
+  end
+
+  defp stub_mock(context) do
     verify_on_exit!(context)
 
     stub_with(Rollcall.MockTransport, Rollcall.Transport.PassThrough)
