@@ -334,6 +334,8 @@ defmodule Extensions.PostgresCdcRls.SubscriptionManager do
         %{ref: check_delete_queue(1_000), queue: q}
       end
 
+    resubscribe_missing(state)
+
     {:noreply, %{state | check_active_pids_ref: check_active_pids(), delete_queue: new_delete_queue}}
   end
 
@@ -369,6 +371,25 @@ defmodule Extensions.PostgresCdcRls.SubscriptionManager do
       :ets.delete_object(subscribers_pids_table, {pid, id, old_ref, node})
       :ets.insert(subscribers_pids_table, {pid, id, new_ref, node})
     end)
+  end
+
+  # During a node split, a manager started on the other side deletes the rows of our subscribers
+  defp resubscribe_missing(%State{conn: conn, subscribers_pids_table: subscribers_pids_table}) do
+    subscribers =
+      for {pid, id, _ref, _node} <- :ets.tab2list(subscribers_pids_table),
+          into: %{},
+          do: {UUID.string_to_binary!(id), pid}
+
+    with true <- subscribers != %{},
+         {:ok, ids} <- Subscriptions.fetch_missing_ids(conn, Map.keys(subscribers)) do
+      ids
+      |> Enum.map(&Map.fetch!(subscribers, &1))
+      |> Enum.uniq()
+      |> Enum.each(&send(&1, :postgres_subscribe))
+    else
+      false -> :ok
+      {:error, reason} -> log_error("CheckMissingSubscriptionsError", reason)
+    end
   end
 
   @spec pop_not_alive_pids([pid()], :ets.tid(), :ets.tid(), Telemetry.tenant_metadata()) :: [Ecto.UUID.t()]

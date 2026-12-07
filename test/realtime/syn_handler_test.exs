@@ -1,6 +1,7 @@
 defmodule Realtime.SynHandlerTest do
   use Realtime.DataCase, async: false
   import ExUnit.CaptureLog
+  alias Realtime.Syn.PostgresCdc
   alias Realtime.SynHandler
   alias Realtime.Tenants.Connect
   alias RealtimeWeb.Endpoint
@@ -231,6 +232,40 @@ defmodule Realtime.SynHandlerTest do
 
       assert log =~
                "Elixir.Realtime.Tenants.Connect terminated due to syn conflict resolution: \"#{tenant_id}\" #{inspect(local_pid)}"
+    end
+  end
+
+  describe "integration test with a PostgresCdc conflict name=test" do
+    setup do
+      {:ok, pid, node} =
+        Clustered.start_disconnected(nil, name: :test, extra_config: [{:realtime, :region, "ap-southeast-2"}])
+
+      %{peer_pid: pid, node: node}
+    end
+
+    @tag tenant_id: "tenant999"
+    test "subscribers on the surviving node re-subscribe", %{node: node, peer_pid: peer_pid, tenant_id: tenant_id} do
+      assert :erlang.phash2(tenant_id, 2) == 1
+      scope = PostgresCdc.scope(tenant_id)
+      local_pid = self()
+      remote_pid = :peer.call(peer_pid, :erlang, :spawn, [Process, :sleep, [:infinity]])
+
+      :ok = :syn.register(scope, tenant_id, local_pid, %{})
+      :ok = :peer.call(peer_pid, :syn, :register, [scope, tenant_id, remote_pid, %{}])
+
+      topic = PostgresCdc.down_topic(tenant_id)
+      event = PostgresCdc.down_event()
+      Endpoint.subscribe(topic)
+
+      capture_log(fn ->
+        # Connect to peer node to cause a conflict on syn
+        true = Node.connect(node)
+
+        assert_receive %Phoenix.Socket.Broadcast{topic: ^topic, event: ^event, payload: %{pid: ^remote_pid}}, 5000
+      end)
+
+      assert {^local_pid, _} = :syn.lookup(scope, tenant_id)
+      assert_eventually not :peer.call(peer_pid, Process, :alive?, [remote_pid])
     end
   end
 

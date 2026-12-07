@@ -374,6 +374,22 @@ defmodule Extensions.PostgresCdcRls.SubscriptionManagerTest do
       assert match?([{_, _, _, _}], :ets.tab2list(args["subscribers_pids_table"]))
     end
 
+    test "re-subscribes live subscribers whose rows were deleted", %{pid: pid, args: args, publication: publication} do
+      {:ok, ^pid, conn} = PostgresCdcRls.get_manager_conn(args["id"])
+      {_uuid, _bin_uuid, pg_change_params} = pg_change_params()
+      assert {:ok, _} = Subscriptions.create(conn, publication, [pg_change_params], pid, self())
+
+      send(pid, :check_active_pids)
+      :sys.get_state(pid)
+      refute_received :postgres_subscribe
+
+      # Another manager starting during a node split deletes every row
+      :ok = Subscriptions.delete_all_if_table_exists(conn)
+
+      send(pid, :check_active_pids)
+      assert_receive :postgres_subscribe, 1000
+    end
+
     test "logs error when subscription deletion fails during check_delete_queue", %{
       pid: pid,
       args: args,

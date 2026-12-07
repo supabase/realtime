@@ -3,6 +3,7 @@ defmodule Realtime.SynHandler do
   Custom defined Syn's callbacks
   """
   require Logger
+  alias Realtime.GenRpc
   alias Realtime.Syn.PostgresCdc
   alias Realtime.Tenants.Connect
   alias RealtimeWeb.Endpoint
@@ -105,17 +106,20 @@ defmodule Realtime.SynHandler do
         "Resolving conflict on scope #{inspect(mod)} for name #{inspect(name)} {#{node(pid1)}, #{inspect(pid1)}} vs {#{node(pid2)}, #{inspect(pid2)}}, stop local process: #{inspect(pid_to_stop)}"
       )
 
-      stop(pid_to_stop)
+      stop(mod, name, pid_to_stop)
     else
       log(
         "Resolving conflict on scope #{inspect(mod)} for name #{inspect(name)} {#{node(pid1)}, #{inspect(pid1)}} vs {#{node(pid2)}, #{inspect(pid2)}}, remote process will be stopped: #{inspect(pid_to_stop)}"
       )
+
+      # The stopping node may not be connected yet to every node on this side of the split
+      spawn(fn -> notify_down(Atom.to_string(mod), name, pid_to_stop) end)
     end
 
     pid_to_keep
   end
 
-  defp stop(pid_to_stop) do
+  defp stop(mod, name, pid_to_stop) do
     spawn(fn ->
       Process.monitor(pid_to_stop)
       Process.exit(pid_to_stop, {:shutdown, :syn_conflict_resolution})
@@ -127,9 +131,24 @@ defmodule Realtime.SynHandler do
         5000 ->
           log("Timed out while waiting for process #{inspect(pid_to_stop)} to stop. Sending kill exit signal")
           Process.exit(pid_to_stop, :kill)
+
+          receive do
+            {:DOWN, _ref, :process, ^pid_to_stop, _reason} -> :ok
+          end
       end
+
+      notify_down(Atom.to_string(mod), name, pid_to_stop)
     end)
   end
+
+  # The stopped tree deleted every subscription row when it started, so all nodes must re-subscribe.
+  # Not a PubSub broadcast: its region groups may not have merged yet after the split.
+  defp notify_down(@postgres_cdc_scope_prefix <> _, name, pid) do
+    payload = %{pid: pid, reason: :syn_conflict_resolution}
+    GenRpc.multicast(Endpoint, :local_broadcast, [PostgresCdc.down_topic(name), PostgresCdc.down_event(), payload])
+  end
+
+  defp notify_down(_scope, _name, _pid), do: :ok
 
   defp log(message), do: Logger.warning("SynHandler(#{node()}): #{message}")
 

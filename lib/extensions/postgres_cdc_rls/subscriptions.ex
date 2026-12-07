@@ -246,6 +246,20 @@ defmodule Extensions.PostgresCdcRls.Subscriptions do
     :exit, reason -> log_error("SubscriptionCleanupFailed", {:exit, reason})
   end
 
+  @spec fetch_missing_ids(conn(), [binary()]) :: {:ok, [binary()]} | {:error, term()}
+  def fetch_missing_ids(conn, ids) do
+    sql = "select ids.id from unnest($1::uuid[]) as ids(id)
+    where not exists (select 1 from realtime.subscription s where s.subscription_id = ids.id)"
+
+    case query(conn, sql, [ids]) do
+      {:ok, %{rows: rows}} -> {:ok, List.flatten(rows)}
+      {:error, reason} -> {:error, reason}
+    end
+  catch
+    :exit, reason ->
+      {:error, {:exit, reason}}
+  end
+
   @spec fetch_publication_tables(conn(), String.t()) ::
           {:ok,
            %{
