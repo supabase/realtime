@@ -1,12 +1,14 @@
 defmodule Rollcall.TelemetryTest do
-  use Rollcall.Case, async: true
+  use Rollcall.Case, async: false
 
+  import Mox, only: [stub: 3]
+  import Rollcall.MockTransportHelpers, only: [mock_transport: 1]
   import Rollcall.TrackerHelpers
   import Rollcall.TraceHelpers, only: [expire_grace: 1]
   import Rollcall.Tracker.Messages, only: [snapshot: 3, stamp: 2, wire_entry: 4]
 
   # The tracker emits the events of `Rollcall.Tracker`. A test listens for the events of its own
-  # scope, so the tests can run at the same time.
+  # scope.
   #
   # The tracker uses `Rollcall.Transport.PassThrough`. A test delivers a message with
   # `send(tracker, {:deliver, scope, message})`, and sends each `:tick` itself.
@@ -16,32 +18,11 @@ defmodule Rollcall.TelemetryTest do
   @purge Rollcall.Metrics.tracker_peer_purge()
   @peers Rollcall.Metrics.tracker_peers()
 
-  # A transport that raises on a snapshot. The tracker sends a snapshot only for the goodbye, because
-  # the tests turn the heartbeat timer off. The hello is a request, and the transport sends it.
-  defmodule GoodbyeFailsTransport do
-    @moduledoc false
-    @behaviour Rollcall.Transport
-
-    @impl true
-    def init(scope, _opts), do: {:ok, scope}
-
-    @impl true
-    def broadcast(_scope, {:request, _origin}), do: :ok
-    def broadcast(_scope, _message), do: raise("the transport cannot send")
-
-    @impl true
-    def send_to(_scope, _node, _message), do: :ok
-
-    @impl true
-    def publish(_scope, _partition, _diff), do: :ok
-
-    @impl true
-    def unwrap(_scope, _raw), do: :ignore
-  end
-
   @node_a :a@host
   @node_b :b@host
   @threshold 3
+
+  setup :mock_transport
 
   setup %{scope: scope} do
     id = {__MODULE__, make_ref()}
@@ -87,10 +68,17 @@ defmodule Rollcall.TelemetryTest do
 
     @tag :capture_log
     test "is emitted when the transport fails to send the goodbye", %{scope: scope, rollcall: rollcall} do
+      # The tracker sends a snapshot only for the goodbye, because the test turns the heartbeat timer
+      # off. The hello is a request, and the transport sends it.
+      stub(Rollcall.MockTransport, :broadcast, fn
+        _state, {:request, _origin} -> :ok
+        _state, _message -> raise "the transport cannot send"
+      end)
+
       tracker =
         start_supervised!(
           {Rollcall.Tracker,
-           {scope, name: rollcall, heartbeat_period_in_ms: :manual, transport: {GoodbyeFailsTransport, []}}}
+           {scope, name: rollcall, heartbeat_period_in_ms: :manual, transport: {Rollcall.MockTransport, []}}}
         )
 
       catch_exit(GenServer.stop(tracker, :boom))

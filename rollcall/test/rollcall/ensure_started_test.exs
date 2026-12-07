@@ -1,17 +1,18 @@
 defmodule Rollcall.EnsureStartedTest do
-  use Rollcall.Case, async: true
+  use Rollcall.Case, async: false
 
+  import Rollcall.MockTransportHelpers, only: [fail_next_init: 0, mock_transport: 1, set_active: 1]
   import Rollcall.Tracker.Messages, only: [snapshot: 3, stamp: 2, wire_entry: 4]
   import Rollcall.TraceHelpers, only: [expire_grace: 1]
   import Rollcall.TrackerHelpers, only: [remote_pid: 2]
 
   alias Rollcall.Tracker
-  alias Rollcall.Transport.FailInit
-  alias Rollcall.Transport.Active
 
   # `ensure_started/2` starts the tracker of a scope when none runs. A node that
   # has listeners and has never tracked calls it, so the node holds the state of
   # its peers.
+
+  setup :mock_transport
 
   describe "ensure_started/2" do
     test "starts a tracker when none runs", %{scope: scope, rollcall: rollcall} do
@@ -45,10 +46,10 @@ defmodule Rollcall.EnsureStartedTest do
     end
 
     test "returns the error when init/2 of the transport fails", %{scope: scope} do
-      counter = :atomics.new(1, [])
-      :atomics.put(counter, 1, 1)
+      # The mock fails once. A retry of the start would hide the error.
+      fail_next_init()
       rollcall = unique_name()
-      start_supervised!({Rollcall, name: rollcall, transport: {FailInit, failures: counter}})
+      start_supervised!({Rollcall, name: rollcall, transport: {Rollcall.MockTransport, []}})
 
       assert {:error, {%RuntimeError{message: "transport init failed"}, _stacktrace}} =
                Rollcall.ensure_started(rollcall, scope)
@@ -59,14 +60,14 @@ defmodule Rollcall.EnsureStartedTest do
 
   describe "a tracker that ensure_started/2 starts" do
     setup do
-      active = start_supervised!({Agent, fn -> true end})
+      set_active(true)
       rollcall = unique_name()
 
       start_supervised!(
-        {Rollcall, name: rollcall, heartbeat_period_in_ms: :manual, transport: {Active, active: active}}
+        {Rollcall, name: rollcall, heartbeat_period_in_ms: :manual, transport: {Rollcall.MockTransport, []}}
       )
 
-      {:ok, active: active, rollcall: rollcall}
+      {:ok, rollcall: rollcall}
     end
 
     # A node with listeners that never tracked locally.
@@ -84,8 +85,8 @@ defmodule Rollcall.EnsureStartedTest do
     end
 
     test "stops at the end of the grace period when the transport is not active", ctx do
-      %{scope: scope, rollcall: rollcall, active: active} = ctx
-      Agent.update(active, fn _ -> false end)
+      %{scope: scope, rollcall: rollcall} = ctx
+      set_active(false)
       :ok = Rollcall.ensure_started(rollcall, scope)
       tracker = Tracker.whereis(rollcall, scope)
       monitor = Process.monitor(tracker)

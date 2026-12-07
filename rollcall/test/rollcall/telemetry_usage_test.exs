@@ -1,6 +1,8 @@
 defmodule Rollcall.TelemetryUsageTest do
-  use Rollcall.Case, async: true
+  use Rollcall.Case, async: false
 
+  import Mox, only: [stub: 3]
+  import Rollcall.MockTransportHelpers, only: [mock_transport: 1]
   import Rollcall.NetworkHelpers, only: [start_client: 0, track: 4, tick: 1]
   import Rollcall.TrackerHelpers
   import Rollcall.Tracker.Messages, only: [snapshot: 3, stamp: 2, wire_entry: 4]
@@ -16,32 +18,7 @@ defmodule Rollcall.TelemetryUsageTest do
   @node_a :a@host
   @threshold 3
 
-  # A transport whose first `publish/3` sends `{:blocked, publisher}` to the `:to` pid and never
-  # returns. The changes after it wait in the mailbox of the publisher.
-  defmodule BlockedPublish do
-    @moduledoc false
-    @behaviour Rollcall.Transport
-
-    alias Rollcall.Transport.PassThrough
-
-    @impl true
-    def init(_scope, opts), do: {:ok, Keyword.fetch!(opts, :to)}
-
-    @impl true
-    def broadcast(_to, _message), do: :ok
-
-    @impl true
-    def send_to(_to, _node, _message), do: :ok
-
-    @impl true
-    def publish(to, _partition, _diff) do
-      send(to, {:blocked, self()})
-      Process.sleep(:infinity)
-    end
-
-    @impl true
-    defdelegate unwrap(to, raw), to: PassThrough
-  end
+  setup :mock_transport
 
   setup %{scope: scope} do
     id = {__MODULE__, make_ref()}
@@ -130,10 +107,19 @@ defmodule Rollcall.TelemetryUsageTest do
       scope: scope,
       rollcall: rollcall
     } do
+      # The first `publish/3` sends `{:blocked, publisher}` to the test and never returns. The
+      # changes after it wait in the mailbox of the publisher.
+      test = self()
+
+      stub(Rollcall.MockTransport, :publish, fn _scope, _partition, _diff ->
+        send(test, {:blocked, self()})
+        Process.sleep(:infinity)
+      end)
+
       tracker =
         start_supervised!(
           {Rollcall.Tracker,
-           {scope, name: rollcall, heartbeat_period_in_ms: :manual, transport: {BlockedPublish, to: self()}}}
+           {scope, name: rollcall, heartbeat_period_in_ms: :manual, transport: {Rollcall.MockTransport, []}}}
         )
 
       track(tracker, start_client(), "partition", "key_1")

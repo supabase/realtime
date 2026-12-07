@@ -1,6 +1,8 @@
 defmodule Rollcall.TelemetryTimingTest do
-  use Rollcall.Case, async: true
+  use Rollcall.Case, async: false
 
+  import Mox, only: [stub: 3]
+  import Rollcall.MockTransportHelpers, only: [mock_transport: 1]
   import Rollcall.NetworkHelpers, only: [start_client: 0, track: 4, untrack: 4, tick: 1, tick: 2]
   import Rollcall.TrackerHelpers
   import Rollcall.Tracker.Messages, only: [diff: 5, request: 1, snapshot: 3, stamp: 2, wire_entry: 4]
@@ -19,37 +21,7 @@ defmodule Rollcall.TelemetryTimingTest do
   @node_b :b@host
   @threshold 3
 
-  # A transport that waits in `broadcast/2` and in `publish/3`, so a test can tell which of them an
-  # event measures. It takes a message in the same way as `Rollcall.Transport.PassThrough`.
-  defmodule SlowTransport do
-    @moduledoc false
-    @behaviour Rollcall.Transport
-
-    @impl true
-    def init(scope, opts) do
-      {:ok,
-       %{scope: scope, heartbeat_ms: Keyword.get(opts, :heartbeat_ms, 0), publish_ms: Keyword.get(opts, :publish_ms, 0)}}
-    end
-
-    @impl true
-    def broadcast(%{heartbeat_ms: ms}, _message) do
-      Process.sleep(ms)
-      :ok
-    end
-
-    @impl true
-    def send_to(_state, _node, _message), do: :ok
-
-    @impl true
-    def publish(%{publish_ms: ms}, _partition, _diff) do
-      Process.sleep(ms)
-      :ok
-    end
-
-    @impl true
-    def unwrap(_state, {:deliver, scope, message}), do: {:ok, scope, message}
-    def unwrap(_state, _raw), do: :ignore
-  end
+  setup :mock_transport
 
   setup %{scope: scope} do
     id = {__MODULE__, make_ref()}
@@ -97,7 +69,7 @@ defmodule Rollcall.TelemetryTimingTest do
     end
 
     test "measures the call to the transport", %{scope: scope, rollcall: rollcall} do
-      tracker = start_tracker_with(rollcall, scope, {SlowTransport, heartbeat_ms: 30})
+      tracker = start_tracker_with(rollcall, scope, slow_transport(broadcast_ms: 30))
 
       tick(tracker)
 
@@ -144,7 +116,7 @@ defmodule Rollcall.TelemetryTimingTest do
     end
 
     test "does not include the publish", %{scope: scope, rollcall: rollcall} do
-      tracker = start_tracker_with(rollcall, scope, {SlowTransport, publish_ms: 200})
+      tracker = start_tracker_with(rollcall, scope, slow_transport(publish_ms: 200))
 
       deliver(tracker, scope, snapshot(remote_pid(@node_a, 1), stamp(1, 1), entries(["a"])))
 
@@ -233,6 +205,25 @@ defmodule Rollcall.TelemetryTimingTest do
       assert_receive {:telemetry, @publish, %{entries: 1}, %{scope: ^scope}}
       refute_receive {:telemetry, @publish, _, _}, 50
     end
+  end
+
+  # The mock transport, with a wait in `broadcast/2` and in `publish/3`, so a test can tell which of
+  # them an event measures.
+  defp slow_transport(opts) do
+    broadcast_ms = Keyword.get(opts, :broadcast_ms, 0)
+    publish_ms = Keyword.get(opts, :publish_ms, 0)
+
+    stub(Rollcall.MockTransport, :broadcast, fn _state, _message ->
+      Process.sleep(broadcast_ms)
+      :ok
+    end)
+
+    stub(Rollcall.MockTransport, :publish, fn _state, _partition, _diff ->
+      Process.sleep(publish_ms)
+      :ok
+    end)
+
+    {Rollcall.MockTransport, []}
   end
 
   defp start_tracker_with(rollcall, scope, transport) do

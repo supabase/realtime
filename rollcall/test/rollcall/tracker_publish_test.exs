@@ -1,16 +1,17 @@
 defmodule Rollcall.TrackerPublishTest do
-  use Rollcall.Case, async: true
+  use Rollcall.Case, async: false
 
+  import Rollcall.MockTransportHelpers, only: [mock_transport: 1, probe_publishes: 1, script_publish: 1]
   import Rollcall.NetworkHelpers
   import Rollcall.Tracker.Messages, only: [diff: 5, snapshot: 3, stamp: 2, wire_entry: 4]
   import Rollcall.TrackerHelpers, only: [remote_pid: 2]
 
   alias Rollcall.Tracker
-  alias Rollcall.Transport.PublishProbe
-  alias Rollcall.Transport.ScriptedPublish
 
   @node_a :a@host
   @probe :probe@host
+
+  setup :mock_transport
 
   describe "a local change" do
     setup :start_subscribed_node
@@ -138,7 +139,8 @@ defmodule Rollcall.TrackerPublishTest do
   # The tests in this describe start a tracker with a transport of the test, and no network.
   describe "a tracker with a transport of the test" do
     test "the view holds the change when the publisher publishes the diff", %{scope: scope, rollcall: rollcall} do
-      tracker = start_tracker(scope, rollcall, {PublishProbe, to: self(), rollcall: rollcall})
+      probe_publishes(rollcall)
+      tracker = start_tracker(scope, rollcall, {Rollcall.MockTransport, []})
 
       {:ok, ref} = Rollcall.track(rollcall, self(), scope, "p1", "key", %{})
       assert_receive {:published, "p1", {[{^ref, "key", %{}}], []}, [{^ref, "key", %{}}]}
@@ -155,7 +157,8 @@ defmodule Rollcall.TrackerPublishTest do
     # Each publish waits 20 ms, so the two tracks keep the publisher busy for 40 ms. A diff that does
     # not go through the publisher gets to the transport after 20 ms, before the second track.
     test "the transport gets the diffs in the order of the changes", %{scope: scope, rollcall: rollcall} do
-      tracker = start_tracker(scope, rollcall, {ScriptedPublish, to: self(), delay_ms: 20})
+      script_publish(to: self(), delay_ms: 20)
+      tracker = start_tracker(scope, rollcall, {Rollcall.MockTransport, []})
       peer = remote_pid(@probe, 1)
       client = start_client()
 
@@ -173,8 +176,10 @@ defmodule Rollcall.TrackerPublishTest do
     # The window is a tenth of the heartbeat period. The first track publishes at once, and the
     # publisher holds the tracks after it for the rest of the window.
     test "a heartbeat period of 1000 ms holds the changes for 100 ms", %{scope: scope, rollcall: rollcall} do
+      script_publish(to: self())
+
       tracker =
-        start_tracker(scope, rollcall, {ScriptedPublish, to: self()}, heartbeat_period_in_ms: 1_000)
+        start_tracker(scope, rollcall, {Rollcall.MockTransport, []}, heartbeat_period_in_ms: 1_000)
 
       ref_1 = track(tracker, start_client(), "p1", "key_1")
       assert_receive {:published, "p1", {[{^ref_1, "key_1", %{}}], []}}
@@ -195,7 +200,8 @@ defmodule Rollcall.TrackerPublishTest do
       scope: scope,
       rollcall: rollcall
     } do
-      tracker = start_tracker(scope, rollcall, {ScriptedPublish, result: :error})
+      script_publish(result: :error)
+      tracker = start_tracker(scope, rollcall, {Rollcall.MockTransport, []})
       publisher = publisher(scope)
       publisher_monitor = Process.monitor(publisher)
       tracker_monitor = Process.monitor(tracker)

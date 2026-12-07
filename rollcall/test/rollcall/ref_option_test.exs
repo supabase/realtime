@@ -1,7 +1,9 @@
 defmodule Rollcall.RefOptionTest do
-  use Rollcall.Case, async: true
+  use Rollcall.Case, async: false
 
-  alias Rollcall.Transport.PublishProbe
+  import Rollcall.MockTransportHelpers, only: [mock_transport: 1, probe_publishes: 1]
+
+  setup :mock_transport
 
   describe "track with the option :ref" do
     test "returns the ref and puts it in the state", %{scope: scope, rollcall: rollcall} do
@@ -16,8 +18,10 @@ defmodule Rollcall.RefOptionTest do
       name = unique_name()
       scope = unique_scope()
 
+      probe_publishes(name)
+
       start_supervised!(
-        {Rollcall, name: name, transport: {PublishProbe, to: self(), rollcall: name}, heartbeat_period_in_ms: :manual}
+        {Rollcall, name: name, transport: {Rollcall.MockTransport, []}, heartbeat_period_in_ms: :manual}
       )
 
       {:ok, _ref} = Rollcall.track(name, self(), scope, "partition", "key", %{n: 1}, ref: "caller-ref")

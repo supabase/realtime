@@ -1,15 +1,17 @@
 defmodule Rollcall.OptionsTest do
   # A test that needs options starts its own instance with `start_instance/1`.
-  use Rollcall.Case, async: true
+  use Rollcall.Case, async: false
 
+  import Rollcall.MockTransportHelpers, only: [fail_next_init: 0, mock_transport: 1]
   import Rollcall.NetworkHelpers
   import Rollcall.Tracker.Messages, only: [snapshot: 3, stamp: 2]
 
   alias Rollcall.Tracker
-  alias Rollcall.Transport.FailInit
   alias Rollcall.Transport.InMemory
 
   @probe :probe@host
+
+  setup :mock_transport
 
   describe "transport" do
     test "gives the transport to a tracker that track/6 starts", %{scope: scope} do
@@ -28,7 +30,7 @@ defmodule Rollcall.OptionsTest do
 
     # The transport fails once. A retry of the start would hide the error.
     test "track/6 returns the error when init/2 of the transport fails", %{scope: scope} do
-      rollcall = start_instance(transport: failing_transport(1))
+      rollcall = start_instance(transport: failing_transport())
 
       assert {:error, {%RuntimeError{message: "transport init failed"}, _stacktrace}} =
                Rollcall.track(rollcall, self(), scope, "partition", "key", %{})
@@ -37,7 +39,7 @@ defmodule Rollcall.OptionsTest do
     end
 
     test "track/6 starts a tracker after a start error", %{scope: scope} do
-      rollcall = start_instance(transport: failing_transport(1))
+      rollcall = start_instance(transport: failing_transport())
 
       assert {:error, _reason} = Rollcall.track(rollcall, self(), scope, "partition", "key", %{})
       assert {:ok, _ref} = Rollcall.track(rollcall, self(), scope, "partition", "key", %{})
@@ -152,12 +154,11 @@ defmodule Rollcall.OptionsTest do
 
   defp in_memory(network), do: {InMemory, network: network, node: :a@host}
 
-  # A transport whose `init/2` raises for the first `failures` starts.
-  defp failing_transport(failures) do
-    counter = :atomics.new(1, [])
-    :atomics.put(counter, 1, failures)
+  # The mock transport. Its `init/2` raises at the first start.
+  defp failing_transport do
+    fail_next_init()
 
-    {FailInit, failures: counter}
+    {Rollcall.MockTransport, []}
   end
 
   # The tracker starts the timer when its last entry leaves. The default length

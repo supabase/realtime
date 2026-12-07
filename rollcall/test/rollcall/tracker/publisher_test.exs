@@ -1,12 +1,18 @@
 defmodule Rollcall.Tracker.PublisherTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
   use ExUnitProperties
 
+  import Rollcall.MockTransportHelpers, only: [mock_transport: 1, script_publish: 1]
   import Rollcall.RefHelpers
 
   alias Rollcall.Tracker.CommittedChanges
   alias Rollcall.Tracker.Publisher
-  alias Rollcall.Transport.ScriptedPublish
+
+  setup :mock_transport
+
+  setup do
+    script_publish(to: self())
+  end
 
   # The test process is the tracker of the publisher. A test sends changes with
   # `Publisher.publish_changes/3`, as the tracker does. The transport sends each diff that the
@@ -289,12 +295,12 @@ defmodule Rollcall.Tracker.PublisherTest do
   defp unique_scope, do: "scope-#{System.unique_integer([:positive])}"
 
   defp args(window_ms, max_entries, scope) do
-    {:ok, transport_state} = ScriptedPublish.init(scope, to: self())
+    {:ok, transport_state} = Rollcall.MockTransport.init(scope, [])
 
     %{
       scope: scope,
       tracker: self(),
-      transport_module: ScriptedPublish,
+      transport_module: Rollcall.MockTransport,
       transport_state: transport_state,
       window_ms: window_ms,
       max_entries: max_entries
