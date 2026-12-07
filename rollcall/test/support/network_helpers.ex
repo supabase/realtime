@@ -32,10 +32,17 @@ defmodule Rollcall.NetworkHelpers do
   defaults: the in-memory transport on `network` and `heartbeat_period_in_ms: :manual`.
   The option `:id` sets the id of the tracker child, for a test that starts a
   second tracker for one node.
+
+  A tracker broadcasts a request when it starts. See `Rollcall.Tracker`. The
+  function waits for the request, and then removes it from the mailbox of the
+  caller, so a probe of the test does not receive it. The option
+  `flush_hello: false` keeps the request in the mailbox. This option is not an
+  option of the tracker.
   """
   @spec start_node(Rollcall.scope(), pid(), node(), keyword()) :: pid()
   def start_node(scope, network, node, opts \\ []) do
     {id, opts} = Keyword.pop(opts, :id, {scope, node})
+    {flush_hello, opts} = Keyword.pop(opts, :flush_hello, true)
     name = Rollcall.Case.unique_name()
 
     opts =
@@ -49,7 +56,23 @@ defmodule Rollcall.NetworkHelpers do
       )
 
     ExUnit.Callbacks.start_supervised!(Supervisor.child_spec({Rollcall, name: name}, id: {:instance, id}))
-    ExUnit.Callbacks.start_supervised!(Supervisor.child_spec({Tracker, {scope, opts}}, id: id))
+    tracker = ExUnit.Callbacks.start_supervised!(Supervisor.child_spec({Tracker, {scope, opts}}, id: id))
+
+    if flush_hello do
+      sync(tracker)
+      flush_requests()
+    end
+
+    tracker
+  end
+
+  # Removes each request that the in-memory network delivered to the test process.
+  defp flush_requests do
+    receive do
+      {:in_memory, _scope, _node, {:request, _origin}} -> flush_requests()
+    after
+      0 -> :ok
+    end
   end
 
   @doc "Stops the supervised tracker with `id`, as a supervisor shutdown does."

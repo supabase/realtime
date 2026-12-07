@@ -13,7 +13,7 @@ defmodule Rollcall.Transport do
   """
   alias Rollcall.Tracker.Messages
 
-  @type heartbeat_message :: Messages.snapshot() | Messages.diff()
+  @type heartbeat_message :: Messages.snapshot() | Messages.diff() | Messages.request()
 
   @doc """
   init is called when a tracker starts.

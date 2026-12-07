@@ -16,8 +16,8 @@ defmodule Rollcall.TelemetryTest do
   @purge Rollcall.Metrics.tracker_peer_purge()
   @peers Rollcall.Metrics.tracker_peers()
 
-  # A transport that raises on a heartbeat. The tracker sends a heartbeat only for the goodbye, because
-  # the tests turn the heartbeat timer off.
+  # A transport that raises on a snapshot. The tracker sends a snapshot only for the goodbye, because
+  # the tests turn the heartbeat timer off. The hello is a request, and the transport sends it.
   defmodule GoodbyeFailsTransport do
     @moduledoc false
     @behaviour Rollcall.Transport
@@ -26,6 +26,7 @@ defmodule Rollcall.TelemetryTest do
     def init(scope, _opts), do: {:ok, scope}
 
     @impl true
+    def heartbeat(_scope, {:request, _origin}), do: :ok
     def heartbeat(_scope, _message), do: raise("the transport cannot send")
 
     @impl true

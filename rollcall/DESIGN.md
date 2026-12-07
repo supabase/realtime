@@ -128,6 +128,11 @@ It sets `replied` for the requester to the current `version`. It does not
 change `sent`, because a reply is not a heartbeat. If the requester is not
 running, the reply has no receiver, and the transport discards it.
 
+When a tracker starts, it broadcasts a request to the trackers of its
+scope. This request is the hello. A peer replies as it does for any
+request, so it sets `replied` for the new tracker. The hello adds no
+message kind and no state on the sender.
+
 When a tracker stops, it broadcasts a snapshot with an empty set. This
 snapshot is the goodbye. When a tracker crashes, it sends nothing.
 
@@ -289,11 +294,18 @@ The design depends on these conditions:
     interested peer. A node with many tenants sends many small messages.
     Put the heartbeats for all tenants between two nodes into one message.
     The content for each tenant stays independent.
-11. A new tracker has no peers. It learns a peer from the first heartbeat
-    of that peer. If that heartbeat is a diff, the tracker is behind, and
-    it sends a request in the next period. The cold start takes one
-    heartbeat period and one request. A client that joins in this time
-    gets an empty state and then diffs.
+11. A new tracker has no peers. It broadcasts a request when it starts,
+    and each running peer replies with a snapshot. The tracker holds the
+    state of each peer after one round trip. If the hello or a reply is
+    lost, the tracker learns the peer from the first heartbeat of that
+    peer. If that heartbeat is a diff, the tracker is behind, and it sends
+    a request in the next period. A client that joins in this time gets an
+    empty state and then diffs.
+12. Each running peer sends a full snapshot for each hello. When trackers
+    start on many nodes at the same time, each peer sends one snapshot to
+    each new tracker. Before the hello, a new tracker caused one snapshot
+    heartbeat from each node, and a request only for a peer that was
+    behind.
 
 ## Decisions for the implementation
 
@@ -306,6 +318,11 @@ The model does not decide these items:
 - How to split messages by topic and how to handle payloads.
 - The heartbeat period and the silence threshold. The threshold rule
   applies.
+
+The model has no hello. A request carries no state. The rule of the
+receiver replies to any request from a running tracker and does not depend
+on why the sender sent it. The model already covers a request from a
+tracker that has no mark.
 
 ## Results of the model
 
