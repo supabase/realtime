@@ -5,9 +5,6 @@ defaults:
     working-directory: ./forum
 on:
   pull_request:
-    paths:
-      - "forum/**"
-      - ".github/workflows/forum_tests.yml"
 
   push:
     branches:
@@ -22,7 +19,7 @@ env:
 
 jobs:
   tests:
-    name: Tests & Lint
+    name: Forum Tests & Lint
     runs-on: blacksmith-4vcpu-ubuntu-2404
     permissions:
       contents: read
