@@ -5,9 +5,6 @@ defaults:
     working-directory: ./policy_eval
 on:
   pull_request:
-    paths:
-      - "policy_eval/**"
-      - ".github/workflows/policy_eval_tests.yml"
 
   push:
     branches:
@@ -22,7 +19,7 @@ env:
 
 jobs:
   tests:
-    name: Tests & Lint
+    name: Policy Eval Tests & Lint
     runs-on: blacksmith-4vcpu-ubuntu-2404
     permissions:
       contents: read
@@ -72,7 +69,7 @@ jobs:
   # The tests tagged :postgres, against the plain Postgres of policy_eval/compose.yml. The fixtures
   # test is excluded on 14, which has no fixture.
   postgres:
-    name: Tests against Postgres ${{ matrix.postgres }}
+    name: Policy Eval Tests against Postgres ${{ matrix.postgres }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     permissions:
       contents: read
