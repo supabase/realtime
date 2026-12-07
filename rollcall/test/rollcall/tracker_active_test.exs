@@ -1,5 +1,5 @@
 defmodule Rollcall.TrackerActiveTest do
-  use Rollcall.Case, async: false
+  use Rollcall.Case, async: true
 
   import Rollcall.MockTransportHelpers, only: [mock_transport: 1, set_active: 1]
   import Rollcall.NetworkHelpers, only: [start_client: 0]

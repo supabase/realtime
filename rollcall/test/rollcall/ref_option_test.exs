@@ -1,5 +1,5 @@
 defmodule Rollcall.RefOptionTest do
-  use Rollcall.Case, async: false
+  use Rollcall.Case, async: true
 
   import Rollcall.MockTransportHelpers, only: [mock_transport: 1, probe_publishes: 1]
 

@@ -1,5 +1,5 @@
 defmodule Rollcall.EnsureStartedTest do
-  use Rollcall.Case, async: false
+  use Rollcall.Case, async: true
 
   import Rollcall.MockTransportHelpers, only: [fail_next_init: 0, mock_transport: 1, set_active: 1]
   import Rollcall.Tracker.Messages, only: [snapshot: 3, stamp: 2, wire_entry: 4]

@@ -2,10 +2,17 @@ defmodule Rollcall.MockTransportHelpers do
   @moduledoc """
   Sets up `Rollcall.MockTransport` for a test.
 
-  Add `setup :mock_transport` to a test module. The module must use
-  `async: false`, because the setup uses the global mode of Mox. The tracker
-  and the publisher call the transport in their own processes, and the global
-  mode lets them use the stubs of the test.
+  Add `setup :mock_transport` to a test module. The module can use
+  `async: true`, because the setup uses the private mode of Mox: the stubs
+  belong to the test process.
+
+  The tracker and the publisher call the transport in their own processes, and
+  they need no `Mox.allow/3`. Mox walks the parents of the calling process
+  (`Process.info(pid, :parent)`, OTP 25 and later), and the test process is a
+  parent of each process under the test supervisor. A process that the test
+  starts with `start_supervised/1`, or that starts under such a process, can
+  therefore use the stubs of the test. A process outside that tree needs
+  `Mox.allow/3`.
 
   The mock behaves like `Rollcall.Transport.PassThrough`, and it is not active.
   A test changes one callback with `Mox.stub/3` or `Mox.expect/4`. Use
@@ -17,27 +24,7 @@ defmodule Rollcall.MockTransportHelpers do
   @doc "The setup callback. Stubs each callback of the mock like `PassThrough`."
   @spec mock_transport(map()) :: :ok
   def mock_transport(context) do
-    set_mox_global(context)
-    stub_mock(context)
-  end
-
-  @doc """
-  The setup callback for a test module that uses `async: true`. It uses the
-  private mode of Mox, so the stubs belong to the test process. A process that
-  calls the mock needs `Mox.allow/3` from the test, before the first call.
-
-  Use it only when the test starts the process that calls the transport, and
-  the process does not call the transport while it starts. A tracker calls
-  `init/2` of the transport when it starts, so a test of a tracker uses
-  `mock_transport/1`.
-  """
-  @spec private_mock_transport(map()) :: :ok
-  def private_mock_transport(context) do
     set_mox_private(context)
-    stub_mock(context)
-  end
-
-  defp stub_mock(context) do
     verify_on_exit!(context)
 
     stub_with(Rollcall.MockTransport, Rollcall.Transport.PassThrough)

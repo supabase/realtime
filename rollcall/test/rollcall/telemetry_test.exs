@@ -1,5 +1,5 @@
 defmodule Rollcall.TelemetryTest do
-  use Rollcall.Case, async: false
+  use Rollcall.Case, async: true
 
   import Mox, only: [stub: 3]
   import Rollcall.MockTransportHelpers, only: [mock_transport: 1]

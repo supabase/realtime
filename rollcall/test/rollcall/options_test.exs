@@ -1,6 +1,6 @@
 defmodule Rollcall.OptionsTest do
   # A test that needs options starts its own instance with `start_instance/1`.
-  use Rollcall.Case, async: false
+  use Rollcall.Case, async: true
 
   import Rollcall.MockTransportHelpers, only: [fail_next_init: 0, mock_transport: 1]
   import Rollcall.NetworkHelpers

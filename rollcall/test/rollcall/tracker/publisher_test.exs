@@ -2,13 +2,13 @@ defmodule Rollcall.Tracker.PublisherTest do
   use ExUnit.Case, async: true
   use ExUnitProperties
 
-  import Rollcall.MockTransportHelpers, only: [private_mock_transport: 1, script_publish: 1]
+  import Rollcall.MockTransportHelpers, only: [mock_transport: 1, script_publish: 1]
   import Rollcall.RefHelpers
 
   alias Rollcall.Tracker.CommittedChanges
   alias Rollcall.Tracker.Publisher
 
-  setup :private_mock_transport
+  setup :mock_transport
 
   setup do
     script_publish(to: self())
@@ -281,19 +281,13 @@ defmodule Rollcall.Tracker.PublisherTest do
     end
   end
 
-  # The publisher calls the mock transport in its own process. The test allows the process before
-  # the first change. The publisher does not call the transport while it starts.
   defp start_publisher(window_ms, max_entries, scope \\ unique_scope()) do
-    publisher = start_supervised!({Publisher, args(window_ms, max_entries, scope)})
-    Mox.allow(Rollcall.MockTransport, self(), publisher)
-    publisher
+    start_supervised!({Publisher, args(window_ms, max_entries, scope)})
   end
 
   # A property starts a publisher for each run. The test process stops it at the end of the run.
   defp start_unsupervised_publisher(window_ms, max_entries) do
-    {:ok, publisher} = Publisher.start_link(args(window_ms, max_entries, unique_scope()))
-    Mox.allow(Rollcall.MockTransport, self(), publisher)
-    {:ok, publisher}
+    Publisher.start_link(args(window_ms, max_entries, unique_scope()))
   end
 
   # The telemetry handler gets the events of each test in this module, so a test matches the
