@@ -414,7 +414,8 @@ that way.
 - Database-level or role-level defaults (`pg_db_role_setting`) for the settings that the policies
   read, or for `search_path`. The env holds the settings that the caller sets, not these defaults.
 - A revoked `EXECUTE` on an inlined function, or a revoked `USAGE` on its schema.
-- Triggers on the table.
+- Triggers on the table. An insert runs them: a trigger that raises fails it, and a `BEFORE ROW`
+  trigger can change the row before the policies are checked against it, or skip the row.
 - Other statements on the table as the role in the same call as a write, such as a `SELECT` or an
   `INSERT ... RETURNING`. Postgres plans the `SELECT` policies for them, and a policy that raises
   then fails the write. See `PolicyEval.PolicySet`.

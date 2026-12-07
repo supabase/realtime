@@ -54,7 +54,9 @@ defmodule Realtime.Tenants.PolicyEvalLoader do
   #     out. Roles that don't exist are not in pg_roles, so they are not considered.
   #   * triggers: a trigger on the table or one of its partitions, unless it is disabled.
   #     realtime.authorize inserts probe rows, so a trigger can skip or change the row, or fail the
-  #     call.
+  #     call. Every trigger counts, not only the ones for INSERT: telling them apart takes the bits
+  #     of tgtype, which https://www.postgresql.org/docs/current/catalog-pg-trigger.html doesn't
+  #     list.
   @unmodelled_setup_query """
   select
     exists(
@@ -147,7 +149,11 @@ defmodule Realtime.Tenants.PolicyEvalLoader do
       (https://www.postgresql.org/docs/current/sql-createpolicy.html). A role that bypasses RLS is
       left out, no policy applies to it
     * `:triggers`: a trigger on the table or a partition that isn't disabled. `realtime.authorize`
-      inserts probe rows, so it can change or fail the check
+      inserts probe rows, so the triggers run as part of the real check, and the library only
+      looks at the policies. A trigger that raises fails the check. A `BEFORE INSERT` trigger can
+      change the row before the policy is checked against it
+      (https://www.postgresql.org/docs/current/sql-createpolicy.html), or skip the row, and the
+      write then comes back allowed whatever the policies say
 
   The other limits that the library names for its caller are not checked. They take a superuser,
   which the owner of a Supabase project isn't (tried as that role on Postgres 15 and 17): it can't
