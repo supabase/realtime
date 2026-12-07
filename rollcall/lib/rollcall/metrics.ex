@@ -59,7 +59,7 @@ defmodule Rollcall.Metrics do
 
     * `tracker_heartbeat_send/0` - a tick sent a heartbeat. The event measures
       the time that the tracker spends to build the message and to call
-      `Rollcall.Transport.heartbeat/2`.
+      `Rollcall.Transport.broadcast/2`.
 
       Measurements: `duration` and `entries`. The `duration` is in native time
       units. `entries` is the number of entries in the message. For a diff, it

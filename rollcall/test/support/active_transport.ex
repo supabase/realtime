@@ -18,7 +18,7 @@ defmodule Rollcall.Transport.Active do
   def init(scope, opts), do: {:ok, %{scope: scope, active: Keyword.fetch!(opts, :active)}}
 
   @impl true
-  def heartbeat(_state, _message), do: :ok
+  def broadcast(_state, _message), do: :ok
 
   @impl true
   def send_to(_state, _node, _message), do: :ok

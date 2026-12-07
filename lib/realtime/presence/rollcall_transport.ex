@@ -28,7 +28,7 @@ defmodule Realtime.Presence.RollcallTransport do
   end
 
   @impl true
-  def heartbeat(%{scope: scope, pubsub: pubsub}, message) do
+  def broadcast(%{scope: scope, pubsub: pubsub}, message) do
     Phoenix.PubSub.broadcast_from(pubsub, self(), topic_for(scope), wrap(scope, message))
     :ok
   end

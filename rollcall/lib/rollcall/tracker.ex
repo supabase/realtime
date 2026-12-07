@@ -618,7 +618,7 @@ defmodule Rollcall.Tracker do
 
   @impl true
   def handle_continue(:hello, state) do
-    :ok = state.transport_module.heartbeat(state.transport_state, Messages.request(self()))
+    :ok = state.transport_module.broadcast(state.transport_state, Messages.request(self()))
 
     {:noreply, state}
   end
@@ -729,7 +729,7 @@ defmodule Rollcall.Tracker do
 
     :telemetry.execute(Metrics.tracker_stop(), %{}, %{scope: state.scope, reason: reason})
 
-    :ok = state.transport_module.heartbeat(state.transport_state, snapshot)
+    :ok = state.transport_module.broadcast(state.transport_state, snapshot)
 
     tp(:rollcall_tracker_goodbye_sent, %{scope: state.scope, origin: self(), version: goodbye_version})
   end
@@ -937,7 +937,7 @@ defmodule Rollcall.Tracker do
 
     snapshot = Messages.snapshot(self(), State.current_stamp(state), snapshot_entries)
 
-    :ok = state.transport_module.heartbeat(state.transport_state, snapshot)
+    :ok = state.transport_module.broadcast(state.transport_state, snapshot)
 
     tp(
       :rollcall_tracker_heartbeat_sent,
@@ -960,7 +960,7 @@ defmodule Rollcall.Tracker do
 
     diff = Messages.diff(self(), State.current_stamp(state), state.last_tick_version, joins, leaves)
 
-    :ok = state.transport_module.heartbeat(state.transport_state, diff)
+    :ok = state.transport_module.broadcast(state.transport_state, diff)
 
     tp(
       :rollcall_tracker_heartbeat_sent,

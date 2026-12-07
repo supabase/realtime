@@ -19,7 +19,7 @@ defmodule Rollcall.TelemetryTimingTest do
   @node_b :b@host
   @threshold 3
 
-  # A transport that waits in `heartbeat/2` and in `publish/3`, so a test can tell which of them an
+  # A transport that waits in `broadcast/2` and in `publish/3`, so a test can tell which of them an
   # event measures. It takes a message in the same way as `Rollcall.Transport.PassThrough`.
   defmodule SlowTransport do
     @moduledoc false
@@ -32,7 +32,7 @@ defmodule Rollcall.TelemetryTimingTest do
     end
 
     @impl true
-    def heartbeat(%{heartbeat_ms: ms}, _message) do
+    def broadcast(%{heartbeat_ms: ms}, _message) do
       Process.sleep(ms)
       :ok
     end

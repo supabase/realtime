@@ -16,7 +16,7 @@ defmodule Rollcall.Transport.PassThrough do
   def init(scope, _opts), do: {:ok, scope}
 
   @impl true
-  def heartbeat(_scope, _message), do: :ok
+  def broadcast(_scope, _message), do: :ok
 
   @impl true
   def send_to(_scope, _node, _message), do: :ok

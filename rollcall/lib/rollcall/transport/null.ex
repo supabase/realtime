@@ -15,7 +15,7 @@ defmodule Rollcall.Transport.Null do
   end
 
   @impl true
-  def heartbeat(_scope, _message) do
+  def broadcast(_scope, _message) do
     :ok
   end
 

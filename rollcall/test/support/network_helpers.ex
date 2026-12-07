@@ -165,7 +165,7 @@ defmodule Rollcall.NetworkHelpers do
 
   @doc "Sends `message` from the probe to the trackers of its scope."
   @spec send_from_probe(term(), term()) :: :ok
-  def send_from_probe(probe, message), do: InMemory.heartbeat(probe, message)
+  def send_from_probe(probe, message), do: InMemory.broadcast(probe, message)
 
   @doc """
   Returns the next message that a tracker sent to the probe. The origin of the

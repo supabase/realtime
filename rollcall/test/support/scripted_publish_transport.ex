@@ -29,7 +29,7 @@ defmodule Rollcall.Transport.ScriptedPublish do
   end
 
   @impl true
-  def heartbeat(_state, _message), do: :ok
+  def broadcast(_state, _message), do: :ok
 
   @impl true
   def send_to(_state, _node, _message), do: :ok

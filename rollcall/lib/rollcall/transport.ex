@@ -13,8 +13,6 @@ defmodule Rollcall.Transport do
   """
   alias Rollcall.Tracker.Messages
 
-  @type heartbeat_message :: Messages.snapshot() | Messages.diff() | Messages.request()
-
   @doc """
   init is called when a tracker starts.
 
@@ -23,9 +21,10 @@ defmodule Rollcall.Transport do
   """
   @callback init(scope :: Rollcall.scope(), opts :: Keyword.t()) :: {:ok, t :: any}
   @doc """
-  Called to send a heartbeat message.
+  Called to send one message to the trackers of the same scope on all other
+  nodes. Use `send_to/3` to send to one node.
   """
-  @callback heartbeat(t :: any, message :: heartbeat_message()) :: :ok
+  @callback broadcast(t :: any, message :: Messages.t()) :: :ok
 
   @doc """
   Called to publish a diff of a partition to the subscribers of that partition
@@ -51,7 +50,7 @@ defmodule Rollcall.Transport do
 
   @doc """
   Called to send one message to the tracker of the same scope on `node`. Use
-  `heartbeat/2` to send to all peers.
+  `broadcast/2` to send to all peers.
   """
   @callback send_to(t :: any(), node :: node(), message :: Messages.t()) :: :ok
 
