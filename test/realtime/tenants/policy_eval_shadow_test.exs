@@ -383,6 +383,24 @@ defmodule Realtime.Tenants.PolicyEvalShadowTest do
       assert decision_metadata.real == {:error, "22P02"}
     end
 
+    test "a topic Postgres rejects as input is a fallback, not a mismatch" do
+      tenant_id = unique_tenant_id()
+      expect(FeatureFlags, :enabled?, fn @flag, _tenant_id -> true end)
+      expect(PolicyEvalCache, :fetch, fn :fake_conn, _tenant_id -> {:ok, cached(always_allow_snapshot())} end)
+
+      decision_ref = attach(@read_decision)
+      timing_ref = attach(@read_timing)
+      ctx = context(tenant_id: tenant_id, topic: <<97, 224, 128, 98>>)
+      result = policy_error(:character_not_in_repertoire, "22021", ~s(invalid byte sequence for encoding "UTF8"))
+
+      assert :ok = PolicyEvalShadow.read(:fake_conn, ctx, [:broadcast], result)
+      assert_receive {:telemetry, ^timing_ref, _event, _measurements, %{tenant: ^tenant_id}}, 2000
+      assert_received {:telemetry, ^decision_ref, _event, _measurements, %{tenant: ^tenant_id} = decision_metadata}
+      assert decision_metadata.outcome == :fallback
+      assert decision_metadata.reason == :input
+      assert decision_metadata.real == {:error, "22021"}
+    end
+
     test "snapshot unavailable: records :unavailable, still emits timing, never raises" do
       tenant_id = unique_tenant_id()
       expect(FeatureFlags, :enabled?, fn @flag, _tenant_id -> true end)
