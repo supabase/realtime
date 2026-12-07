@@ -43,6 +43,46 @@ defmodule Realtime.Tenants.PolicyEvalLoader do
   from pg_roles r where r.rolname = any($1)
   """
 
+  # What the library doesn't model and the owner of a project can set up, one boolean each and both
+  # in one statement, so that a load pays one round trip for them. $1 is the roles the library
+  # decides for and the roles a policy can name. In the order of the columns:
+  #
+  #   * role membership: a role the library decides for that is a member of another role a policy
+  #     can name. Policies apply by inherited membership
+  #     (https://www.postgresql.org/docs/current/sql-createpolicy.html). A role that bypasses RLS
+  #     gets no policies applied, and pg_has_role is always true for a superuser, so those are left
+  #     out. Roles that don't exist are not in pg_roles, so they are not considered.
+  #   * triggers: a trigger on the table or one of its partitions, unless it is disabled.
+  #     realtime.authorize inserts probe rows, so a trigger can skip or change the row, or fail the
+  #     call. Every trigger counts, not only the ones for INSERT: telling them apart takes the bits
+  #     of tgtype, which https://www.postgresql.org/docs/current/catalog-pg-trigger.html doesn't
+  #     list.
+  @unmodelled_setup_query """
+  select
+    exists(
+      select 1
+      from pg_roles m
+      join pg_roles r on r.oid <> m.oid
+      where m.rolname = any($1) and r.rolname = any($1)
+        and not (m.rolsuper or m.rolbypassrls)
+        and pg_has_role(m.oid, r.oid, 'MEMBER')
+    ),
+    (
+      with recursive tables(oid) as (
+        select 'realtime.messages'::regclass::oid
+        union
+        select i.inhrelid from pg_inherits i join tables t on i.inhparent = t.oid
+      )
+      select exists(
+        select 1
+        from pg_trigger g
+        where g.tgrelid in (select oid from tables)
+          and not g.tgisinternal
+          and g.tgenabled <> 'D'
+      )
+    )
+  """
+
   @doc """
   Loads a tenant's snapshot: opens a transaction on `db_conn`, reads everything `PolicyEval.Snapshot.new/2`
   needs, and parses and resolves every policy expression once, outside the transaction, for the
@@ -100,6 +140,26 @@ defmodule Realtime.Tenants.PolicyEvalLoader do
   search_path, so it is pinned to `''` for the duration and restored after, the way
   `PolicyEval.Snapshot`'s moduledoc requires. Only has effect inside a transaction block, which is why
   this (and `read_functions/1`) must run inside one.
+
+  `unmodelled_setup` lists what the library doesn't model (`PolicyEval.Snapshot`) and the owner of a
+  Supabase project can set up, sorted. Any entry makes every decision fall back:
+
+    * `:role_membership`: a role the library decides for is a member of another role a policy can
+      name. Policies apply by inherited membership
+      (https://www.postgresql.org/docs/current/sql-createpolicy.html). A role that bypasses RLS is
+      left out, no policy applies to it
+    * `:triggers`: a trigger on the table or a partition that isn't disabled. `realtime.authorize`
+      inserts probe rows, so the triggers run as part of the real check, and the library only
+      looks at the policies. A trigger that raises fails the check. A `BEFORE INSERT` trigger can
+      change the row before the policy is checked against it
+      (https://www.postgresql.org/docs/current/sql-createpolicy.html), or skip the row, and the
+      write then comes back allowed whatever the policies say
+
+  The other limits that the library names for its caller are not checked. They take a superuser,
+  which the owner of a Supabase project isn't (tried as that role on Postgres 15 and 17): it can't
+  set a default for the settings the policies read, the `search_path` of the role Realtime connects
+  as isn't its to change and wins over a database default, it can't revoke privileges on the known
+  functions, and a database's encoding is fixed when it is created.
   """
   @spec read(DBConnection.t()) :: map()
   def read(conn) do
@@ -109,6 +169,7 @@ defmodule Realtime.Tenants.PolicyEvalLoader do
       %{rows: policies} = Postgrex.query!(conn, @policies_query, [])
 
       %{
+        unmodelled_setup: unmodelled_setup(conn),
         rls_enabled: rls_enabled,
         rls_forced: rls_forced,
         roles:
@@ -146,6 +207,14 @@ defmodule Realtime.Tenants.PolicyEvalLoader do
         }
       end
     end)
+  end
+
+  defp unmodelled_setup(conn) do
+    profile = PolicyEvalProfile.profile()
+    roles = Enum.uniq(profile.roles ++ profile.policy_roles)
+    %{rows: [[role_membership, triggers]]} = Postgrex.query!(conn, @unmodelled_setup_query, [roles])
+
+    for {kind, true} <- [role_membership: role_membership, triggers: triggers], do: kind
   end
 
   defp with_empty_search_path(conn, fun) do

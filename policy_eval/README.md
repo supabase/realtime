@@ -404,14 +404,18 @@ The env holds six settings: `role`, `app.team`, `app.user_id`, `app.user_role`, 
 ### Limits that the caller must cover
 
 The snapshot does not model these items. Before a caller uses an answer in place of the answer of
-the database, the caller must rule them out or fall back:
+the database, the caller must rule them out or fall back. The caller reports what it found through
+`unmodelled_setup` of the snapshot, a list of atoms. With any entry, every decision falls back with
+`{:unmodelled_setup, kind}`. The last item is not a fact about the table, so it is not reported
+that way.
 
 - Role membership. Policies match roles by inherited membership. The library assumes that none of
   the `policy_roles` is a member of another.
 - Database-level or role-level defaults (`pg_db_role_setting`) for the settings that the policies
   read, or for `search_path`. The env holds the settings that the caller sets, not these defaults.
 - A revoked `EXECUTE` on an inlined function, or a revoked `USAGE` on its schema.
-- Triggers on the table.
+- Triggers on the table. An insert runs them: a trigger that raises fails it, and a `BEFORE ROW`
+  trigger can change the row before the policies are checked against it, or skip the row.
 - Other statements on the table as the role in the same call as a write, such as a `SELECT` or an
   `INSERT ... RETURNING`. Postgres plans the `SELECT` policies for them, and a policy that raises
   then fails the write. See `PolicyEval.PolicySet`.
