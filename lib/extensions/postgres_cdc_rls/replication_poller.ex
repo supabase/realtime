@@ -277,7 +277,7 @@ defmodule Extensions.PostgresCdcRls.ReplicationPoller do
       {0, n} when n > 0 ->
         Logger.info("ReplicationPoller's publication went from 0 to #{n} tables, starting replication")
         # prepare_replication/1 cancels check_oid_ref and reschedules it on success.
-        prepare_replication(%{state | oids: new_oids})
+        prepare_replication(%{state | oids: new_oids, retry_count: 0, backoff: Backoff.reset(state.backoff)})
 
       {n, 0} when n > 0 ->
         Logger.info("ReplicationPoller's publication went from #{n} to 0 tables, stopping replication")
@@ -343,9 +343,8 @@ defmodule Extensions.PostgresCdcRls.ReplicationPoller do
       send(self(), :poll)
 
       cancel_timer(check_oid_ref)
-      # A successful prepare ends the failure streak: drop any pending retry and
-      # reset the backoff/retry_count so the next :poll error starts fresh rather
-      # than inheriting an inflated backoff or prematurely hitting @max_retries.
+      # Keep the backoff/retry_count: prepare also succeeds when another session
+      # holds the slot, so only a successful :poll ends the failure streak.
       cancel_timer(state.retry_ref)
 
       {:noreply,
@@ -354,9 +353,7 @@ defmodule Extensions.PostgresCdcRls.ReplicationPoller do
          | synchronous_standby: supported_standby(synchronous_standby, orioledb),
            oids: oids,
            check_oid_ref: schedule_check_oids(),
-           retry_ref: nil,
-           retry_count: 0,
-           backoff: Backoff.reset(state.backoff)
+           retry_ref: nil
        }}
     else
       {:ok, oids} ->

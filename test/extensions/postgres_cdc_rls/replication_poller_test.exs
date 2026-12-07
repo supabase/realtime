@@ -168,6 +168,44 @@ defmodule Extensions.PostgresCdcRls.ReplicationPollerTest do
       assert_receive {:telemetry, [:realtime, :replication, :poller, :query, :stop], _, %{tenant: ^tenant_id}}, 2000
     end
 
+    test "a successful prepare does not reset the failure streak while the slot is in use", %{args: args} do
+      tenant_id = args["id"]
+      parent = self()
+
+      slot_in_use_error =
+        {:error,
+         %Postgrex.Error{
+           postgres: %{
+             code: :object_in_use,
+             message: "replication slot is active for PID 12345"
+           }
+         }}
+
+      stub(Replications, :prepare_replication, fn _, _ -> {:ok, %Postgrex.Result{}} end)
+      stub(Replications, :get_pg_stat_activity_diff, fn _conn, _pid -> {:ok, 42} end)
+      stub(Replications, :list_changes, fn _, _ -> slot_in_use_error end)
+
+      stub(Replications, :terminate_backend, fn _conn, _slot ->
+        send(parent, :backend_terminated)
+        {:ok, :terminated}
+      end)
+
+      pid = start_supervised!({Poller, args}, restart: :temporary)
+      ref = Process.monitor(pid)
+
+      # Send each :retry right away instead of waiting for the backoff
+      for _ <- 1..6 do
+        assert_receive {:telemetry, [:realtime, :replication, :poller, :query, :exception], %{},
+                        %{tenant: ^tenant_id, reason: :object_in_use}},
+                       1000
+
+        send(pid, :retry)
+      end
+
+      assert_receive :backend_terminated, 1000
+      assert_receive {:DOWN, ^ref, :process, ^pid, {:shutdown, :max_retries_reached}}, 1000
+    end
+
     test "gives up and stops after max retries", %{args: args} do
       tenant_id = args["id"]
       error = {:error, %Postgrex.Error{message: "boom"}}
