@@ -563,6 +563,30 @@ defmodule Extensions.PostgresCdcRls.ReplicationPollerTest do
       refute_receive {:telemetry, [:realtime, :replication, :poller, :query, :stop], _, %{tenant: ^tenant_id}}, 200
     end
 
+    test "drops replication slot when a retry finds that tables vanished", %{args: args} do
+      tenant_id = args["id"]
+      parent = self()
+
+      stub(Replications, :list_changes, fn _, _ -> {:error, %Postgrex.Error{message: "boom"}} end)
+
+      stub(Replications, :drop_replication_slot, fn _conn, _slot ->
+        send(parent, :slot_dropped)
+        {:ok, :dropped}
+      end)
+
+      pid = start_link_supervised!({Poller, args})
+
+      # The slot exists and the failed poll schedules a :retry.
+      assert_receive {:telemetry, [:realtime, :replication, :poller, :query, :exception], _, %{tenant: ^tenant_id}}, 500
+
+      stub(Subscriptions, :fetch_publication_tables, fn _, _ -> {:ok, %{}} end)
+      send(pid, :retry)
+
+      assert_receive :slot_dropped, 1000
+      assert %{oids: oids, retry_ref: nil, retry_count: 0} = :sys.get_state(pid)
+      assert oids == %{}
+    end
+
     test "resumes polling when tables appear via :check_oids", %{args: args} do
       tenant_id = args["id"]
 

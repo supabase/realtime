@@ -274,7 +274,7 @@ defmodule Extensions.PostgresCdcRls.ReplicationPoller do
     end
   end
 
-  defp check_oids(new_oids, %{conn: conn, oids: old_oids} = state) do
+  defp check_oids(new_oids, %{oids: old_oids} = state) do
     case {map_size(old_oids), map_size(new_oids)} do
       {0, n} when n > 0 ->
         Logger.info("ReplicationPoller's publication went from 0 to #{n} tables, starting replication")
@@ -283,37 +283,41 @@ defmodule Extensions.PostgresCdcRls.ReplicationPoller do
 
       {n, 0} when n > 0 ->
         Logger.info("ReplicationPoller's publication went from #{n} to 0 tables, stopping replication")
-        cancel_timer(state.poll_ref)
-        # Cancel any pending :retry too: a retry left over from a prior
-        # list_changes/5 error would otherwise fire after the slot is dropped and
-        # re-run prepare_replication/1, recreating work (and possibly the slot).
-        cancel_timer(state.retry_ref)
-        update_slot_ready(state, false)
-
-        case Replications.drop_replication_slot(conn, state.slot_name) do
-          {:error, reason} when reason != :slot_not_found ->
-            # The slot is a temporary logical replication slot tied to this connection,
-            # so stopping the process releases it without leaking WAL.
-            log_error("DropReplicationSlotFailed", reason)
-            {:stop, {:shutdown, :drop_replication_slot_failed}, state}
-
-          _ ->
-            cancel_timer(state.check_oid_ref)
-
-            {:noreply,
-             %{
-               state
-               | oids: new_oids,
-                 poll_ref: nil,
-                 retry_ref: nil,
-                 retry_count: 0,
-                 check_oid_ref: schedule_check_oids()
-             }}
-        end
+        stop_replication(state)
 
       _ ->
         cancel_timer(state.check_oid_ref)
         {:noreply, %{state | oids: new_oids, check_oid_ref: schedule_check_oids()}}
+    end
+  end
+
+  defp stop_replication(%{conn: conn} = state) do
+    cancel_timer(state.poll_ref)
+    # Cancel any pending :retry too: a retry left over from a prior
+    # list_changes/5 error would otherwise fire after the slot is dropped and
+    # re-run prepare_replication/1, recreating work (and possibly the slot).
+    cancel_timer(state.retry_ref)
+    update_slot_ready(state, false)
+
+    case Replications.drop_replication_slot(conn, state.slot_name) do
+      {:error, reason} when reason != :slot_not_found ->
+        # The slot is a temporary logical replication slot tied to this connection,
+        # so stopping the process releases it without leaking WAL.
+        log_error("DropReplicationSlotFailed", reason)
+        {:stop, {:shutdown, :drop_replication_slot_failed}, state}
+
+      _ ->
+        cancel_timer(state.check_oid_ref)
+
+        {:noreply,
+         %{
+           state
+           | oids: %{},
+             poll_ref: nil,
+             retry_ref: nil,
+             retry_count: 0,
+             check_oid_ref: schedule_check_oids()
+         }}
     end
   end
 
@@ -359,6 +363,10 @@ defmodule Extensions.PostgresCdcRls.ReplicationPoller do
            retry_ref: nil
        }}
     else
+      {:ok, _oids} when map_size(state.oids) > 0 or state.retry_count > 0 ->
+        # An earlier attempt may have created the slot, even if it failed afterwards.
+        stop_replication(state)
+
       {:ok, oids} ->
         # Empty publication: don't create a slot (it would retain WAL with nothing
         # to consume it). Wait for :check_oids to observe tables appearing.
