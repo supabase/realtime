@@ -66,20 +66,23 @@ defmodule Realtime.Presence.RollcallBackendTest do
     {:ok, :track, ref} = RollcallBackend.track(pid, tenant, topic, "alice", %{"status" => "online"})
 
     assert_receive %Broadcast{
-      topic: ^topic,
-      event: "presence_diff",
-      payload: %{joins: %{"alice" => %{metas: [%{"status" => "online", phx_ref: ^ref}]}}, leaves: leaves}
-    }
+                     topic: ^topic,
+                     event: "presence_diff",
+                     payload: %{joins: %{"alice" => %{metas: [%{"status" => "online", phx_ref: ^ref}]}}, leaves: leaves}
+                   },
+                   1_000
 
     assert leaves == %{}
 
     :ok = RollcallBackend.untrack(pid, tenant, topic, "alice")
 
+    # We wait a bit to publish changes and on a busy CI this can be even worse --> wait a bit longer
     assert_receive %Broadcast{
-      topic: ^topic,
-      event: "presence_diff",
-      payload: %{joins: joins, leaves: %{"alice" => %{metas: [%{phx_ref: ^ref}]}}}
-    }
+                     topic: ^topic,
+                     event: "presence_diff",
+                     payload: %{joins: joins, leaves: %{"alice" => %{metas: [%{phx_ref: ^ref}]}}}
+                   },
+                   1_000
 
     assert joins == %{}
   end
