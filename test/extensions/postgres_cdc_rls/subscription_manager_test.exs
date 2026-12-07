@@ -358,6 +358,28 @@ defmodule Extensions.PostgresCdcRls.SubscriptionManagerTest do
       assert :ets.tab2list(args["subscribers_nodes_table"]) == []
     end
 
+    test "re-subscribes a subscriber whose :subscribed arrives after publication oids change", %{
+      pid: pid,
+      args: args,
+      publication: publication
+    } do
+      {:ok, ^pid, conn} = PostgresCdcRls.get_manager_conn(args["id"])
+      {uuid, _bin_uuid, pg_change_params} = pg_change_params()
+      subscriber = self()
+
+      # The test gets :subscribed in place of the manager, to deliver it after the wipe
+      assert {:ok, _} = Subscriptions.create(conn, publication, [pg_change_params], self(), subscriber)
+      assert_received {:subscribed, {^subscriber, ^uuid}} = subscribed
+
+      :sys.replace_state(pid, fn state -> %{state | oids: %{fake: :oids_that_dont_match}} end)
+      send(pid, :check_oids)
+      :sys.get_state(pid)
+      refute_received :postgres_subscribe
+
+      send(pid, subscribed)
+      assert_receive :postgres_subscribe, 5000
+    end
+
     test "keeps subscribers and oids when :check_oids fetch errors", %{pid: pid, args: args} do
       old_oids = :sys.get_state(pid).oids
       :ets.insert(args["subscribers_pids_table"], {self(), UUID.uuid1(), make_ref(), node()})
