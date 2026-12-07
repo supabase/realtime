@@ -24,6 +24,12 @@
 #
 #     dev/scripts/presence-scale.sh --report _build/presence_scale/latest.json --compare _build/presence_scale/main.json
 #
+# `--compare` takes more than one baseline, separated by commas. The report shows the first as
+# dashed lines and the second as dotted lines.
+#
+#     dev/scripts/presence-scale.sh --report _build/presence_scale/latest.json \
+#       --compare _build/presence_scale/main.json,_build/presence_scale/previous.json
+#
 # The workload
 #
 # A channel is a process that is bound to one topic. It does what a Realtime channel does. It
@@ -157,7 +163,8 @@
 #   --out               path of the results file
 #   --label             the name of this run in a report. The default is the ticket id in the name
 #                       of the branch, such as REAL-1332, or the name of the branch.
-#   --compare           path of the results file of a baseline
+#   --compare           path of the results file of a baseline, or a comma-separated list of paths.
+#                       The first baseline has dashed lines in the report, the second dotted lines.
 #   --report            path of a results file. The script renders its report and runs nothing.
 #
 # The results record the commit, the branch and whether tracked files had changes.
@@ -267,19 +274,19 @@ defmodule PresenceScale do
 
   def main(argv) do
     settings = parse_settings(argv)
-    baseline = settings.compare && read_results(settings.compare)
+    baselines = if settings.compare, do: settings.compare |> String.split(",") |> Enum.map(&read_results/1), else: []
 
     if settings.report do
-      html = settings.report |> read_results() |> Report.render(baseline)
+      html = settings.report |> read_results() |> Report.render(baselines)
       path = Path.rootname(settings.report) <> ".html"
       File.write!(path, html)
       step("Report written to #{path}")
     else
-      run_all(settings, baseline)
+      run_all(settings, baselines)
     end
   end
 
-  defp run_all(settings, baseline) do
+  defp run_all(settings, baselines) do
     code = code()
 
     # The app config reads PRESENCE_POOL_SIZE, and its default is 10. The peers copy this config.
@@ -310,23 +317,23 @@ defmodule PresenceScale do
       for run <- settings.runs, steps = steps(run, settings), backend <- settings.backends, reduce: result do
         result ->
           result = %{result | runs: result.runs ++ [run(run, backend, steps, settings)]}
-          write(result, settings, baseline)
+          write(result, settings, baselines)
           result
       end
 
-    {json, html} = write(result, settings, baseline)
+    {json, html} = write(result, settings, baselines)
     step("Results written to #{json}")
     step("Report written to #{html}")
   end
 
-  defp write(result, settings, baseline) do
+  defp write(result, settings, baselines) do
     json = settings.out || Path.join([File.cwd!(), "_build", "presence_scale", "latest.json"])
     html = Path.rootname(json) <> ".html"
     result = result |> Jason.encode!() |> Jason.decode!()
 
     File.mkdir_p!(Path.dirname(json))
     File.write!(json, Jason.encode!(result, pretty: true))
-    File.write!(html, Report.render(result, baseline))
+    File.write!(html, Report.render(result, baselines))
     {json, html}
   end
 
