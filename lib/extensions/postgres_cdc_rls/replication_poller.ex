@@ -119,7 +119,7 @@ defmodule Extensions.PostgresCdcRls.ReplicationPoller do
       check_oid_ref: nil
     }
 
-    {:ok, _} = Registry.register(__MODULE__.Registry, tenant_id, %{})
+    {:ok, _} = Registry.register(__MODULE__.Registry, tenant_id, %{slot_ready: false})
     {:ok, state, {:continue, {:connect, tenant}}}
   end
 
@@ -195,6 +195,8 @@ defmodule Extensions.PostgresCdcRls.ReplicationPoller do
     case handle_list_changes_result(list_changes, subscribers_nodes_table, tenant_metadata, rate_counter_args) do
       {:ok, {processed_count, slot_changes_count}} ->
         backoff = Backoff.reset(backoff)
+        # Not set on prepare, as it also succeeds when another session holds the slot
+        update_slot_ready(state, true)
 
         pool_ref =
           cond do
@@ -286,6 +288,7 @@ defmodule Extensions.PostgresCdcRls.ReplicationPoller do
         # list_changes/5 error would otherwise fire after the slot is dropped and
         # re-run prepare_replication/1, recreating work (and possibly the slot).
         cancel_timer(state.retry_ref)
+        update_slot_ready(state, false)
 
         case Replications.drop_replication_slot(conn, state.slot_name) do
           {:error, reason} when reason != :slot_not_found ->
@@ -385,9 +388,14 @@ defmodule Extensions.PostgresCdcRls.ReplicationPoller do
   end
 
   defp retry_or_stop(%{backoff: backoff, retry_count: retry_count} = state, _reason) do
+    update_slot_ready(state, false)
     {timeout, backoff} = Backoff.backoff(backoff)
     retry_ref = Process.send_after(self(), :retry, timeout)
     {:noreply, %{state | backoff: backoff, retry_ref: retry_ref, retry_count: retry_count + 1}}
+  end
+
+  defp update_slot_ready(%{tenant_id: tenant_id}, slot_ready) do
+    Registry.update_value(__MODULE__.Registry, tenant_id, &Map.put(&1, :slot_ready, slot_ready))
   end
 
   defp schedule_check_oids, do: Process.send_after(self(), :check_oids, @check_oids_interval)

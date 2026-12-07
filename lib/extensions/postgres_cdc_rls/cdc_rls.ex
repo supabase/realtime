@@ -33,9 +33,27 @@ defmodule Extensions.PostgresCdcRls do
     with {:ok, subscription_list} <- subscription_list(params_list) do
       pool_size = Map.get(settings, "subcriber_pool_size", 4)
       publication = settings["publication"]
-      create_subscription(conn, tenant, publication, pool_size, subscription_list, manager_pid, self())
+
+      with {:ok, _} = response <-
+             create_subscription(conn, tenant, publication, pool_size, subscription_list, manager_pid, self()),
+           :ok <- check_slot_ready(settings, conn, tenant) do
+        response
+      end
     end
   end
+
+  # The slot only has the changes committed after its creation
+  defp check_slot_ready(%{"wait_for_slot" => true}, conn, tenant) do
+    case GenRpc.call(node(conn), Registry, :lookup, [Rls.ReplicationPoller.Registry, tenant], tenant_id: tenant) do
+      [{_pid, %{slot_ready: false}}] -> {:error, "Replication slot is not ready"}
+      [] -> {:error, "Replication poller is not running"}
+      # A node on an older version has no slot_ready
+      [{_pid, _meta}] -> :ok
+      error -> error
+    end
+  end
+
+  defp check_slot_ready(_settings, _conn, _tenant), do: :ok
 
   @database_timeout_reason "Too many database timeouts"
 

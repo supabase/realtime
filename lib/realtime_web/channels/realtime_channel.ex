@@ -1032,11 +1032,12 @@ defmodule RealtimeWeb.RealtimeChannel do
     pg_change_params
   end
 
-  @spec postgres_subscribe_attempt(Tenant.t(), list()) ::
+  @spec postgres_subscribe_attempt(Tenant.t(), list(), map()) ::
           {:ok, term()} | {:error, :not_connected} | {:error, :fatal | :retry, term()}
-  defp postgres_subscribe_attempt(%Tenant{external_id: tenant_id} = tenant, pg_change_params) do
+  defp postgres_subscribe_attempt(%Tenant{external_id: tenant_id} = tenant, pg_change_params, extra_settings \\ %{}) do
     {:ok, module} = PostgresCdc.driver(tenant.postgres_cdc_default)
     settings = PostgresCdc.filter_settings(tenant.postgres_cdc_default, tenant.extensions)
+    settings = Map.merge(settings, extra_settings)
     args = %{"region" => settings["region"], "id" => tenant_id}
 
     with {:ok, connection} <- PostgresCdc.connect(module, args),
@@ -1074,7 +1075,7 @@ defmodule RealtimeWeb.RealtimeChannel do
   end
 
   defp await_postgres_subscribe(socket, %{tenant: tenant, pg_change_params: pg_change_params} = wait) do
-    case postgres_subscribe_attempt(tenant, pg_change_params) do
+    case postgres_subscribe_attempt(tenant, pg_change_params, %{"wait_for_slot" => true}) do
       {:ok, _response} ->
         send(self(), :postgres_changes_subscribed)
         :ok

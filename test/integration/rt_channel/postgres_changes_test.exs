@@ -10,7 +10,6 @@ defmodule Realtime.Integration.RtChannel.PostgresChangesTest do
   import Generators
 
   alias Extensions.PostgresCdcRls
-  alias Extensions.PostgresCdcRls.ReplicationPoller
   alias Phoenix.Socket.Message
   alias Postgrex
   alias Realtime.Database
@@ -128,9 +127,6 @@ defmodule Realtime.Integration.RtChannel.PostgresChangesTest do
 
       {:ok, _, conn} = PostgresCdcRls.get_manager_conn(tenant.external_id)
 
-      [{poller_pid, _}] = Registry.lookup(ReplicationPoller.Registry, tenant.external_id)
-      wait_for_poller_oids(poller_pid)
-
       %{rows: [[id]]} = Postgrex.query!(conn, "insert into test (details) values ('test') returning id", [])
 
       assert_receive %Message{
@@ -140,6 +136,40 @@ defmodule Realtime.Integration.RtChannel.PostgresChangesTest do
                          "ids" => [^sub_id]
                        },
                        ref: nil,
+                       topic: ^topic
+                     },
+                     2000
+    end
+
+    test "join is not accepted before the replication slot exists", %{tenant: tenant, serializer: serializer} do
+      assert_cdc_stopped(tenant)
+
+      {socket, _} = get_connection(tenant, serializer)
+      {:ok, conn} = Database.connect(tenant, "realtime_test")
+      topic = "realtime:any"
+
+      config = %{
+        postgres_changes: [%{event: "INSERT", schema: "public"}],
+        postgres_changes_options: %{wait: true, timeout: 15_000}
+      }
+
+      # Postgres does not finish creating the slot while this transaction is open
+      Postgrex.transaction(conn, fn tx_conn ->
+        Postgrex.query!(tx_conn, "select txid_current()", [])
+
+        WebsocketClient.join(socket, topic, %{config: config})
+
+        assert_eventually {:ok, _, _} = PostgresCdcRls.get_manager_conn(tenant.external_id)
+        refute_receive %Message{event: "phx_reply", topic: ^topic}, 2000
+      end)
+
+      assert_receive %Message{event: "phx_reply", payload: %{"status" => "ok"}, topic: ^topic}, 20_000
+
+      %{rows: [[id]]} = Postgrex.query!(conn, "insert into test (details) values ('test') returning id", [])
+
+      assert_receive %Message{
+                       event: "postgres_changes",
+                       payload: %{"data" => %{"record" => %{"id" => ^id}, "type" => "INSERT"}},
                        topic: ^topic
                      },
                      2000
@@ -1000,15 +1030,5 @@ defmodule Realtime.Integration.RtChannel.PostgresChangesTest do
   defp assert_cdc_stopped(tenant) do
     PostgresCdcRls.handle_stop(tenant.external_id, 5000)
     assert_eventually PostgresCdcRls.get_manager_conn(tenant.external_id) == {:error, nil}
-  end
-
-  # The subscription reply only reflects the SubscriptionManager being ready — the
-  # ReplicationPoller creates its logical slot independently, so poll until it's done.
-  defp wait_for_poller_oids(poller_pid) do
-    case_wait :sys.get_state(poller_pid) do
-      %{oids: oids} = state when map_size(oids) > 0 -> state
-    else
-      state -> flunk("ReplicationPoller oids never populated. Last state: #{inspect(state)}")
-    end
   end
 end
