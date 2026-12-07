@@ -7,13 +7,6 @@ defmodule Rollcall.Tracker do
   node and the view. It exchanges heartbeats with the trackers of the same scope
   on other nodes.
 
-  ## Not built yet
-
-  This module describes the finished design. The tracker does not yet do this:
-
-    * send a snapshot with `c:Rollcall.Transport.send_to/3` to a peer that got a
-      reply, when the next diff does not apply to that peer. See "Requests".
-
   ## Process monitoring
 
   The tracker always monitors a process that has an entry. The monitor tells
@@ -96,12 +89,22 @@ defmodule Rollcall.Tracker do
   also when it holds no record for that node, and it creates no record. A reply
   does not count as a heartbeat.
 
+  A tracker also broadcasts a request to the trackers of its scope when it
+  starts. Each peer replies as it does for any request, and it sets `replied` 
+  for the new tracker. The new tracker holds the state of each peer after one 
+  round trip. It does not wait for the first heartbeat of the peer. 
+
+  A tick that sends a diff also sends a snapshot to each peer whose reply is
+  newer than the last heartbeat and older than the current version. The diff
+  does not apply to that peer. The snapshot has the current stamp. It goes to
+  that peer only.
+
   ## Grace period
 
   A stop of a tracker costs work on every node. The tracker sends a goodbye
   snapshot. The next tracker has a new incarnation, so each peer replaces its
-  replica. The new tracker has no peers. It learns each peer from a heartbeat,
-  then asks for a snapshot. A scope that loses its last process and gets a new
+  replica. The new tracker has no peers. It broadcasts a hello, and each peer
+  replies with a snapshot. A scope that loses its last process and gets a new
   process soon after pays this cost on each cycle.
 
   The tracker waits for a grace period before it stops. It starts a timer when
@@ -484,7 +487,7 @@ defmodule Rollcall.Tracker do
   end
 
   @impl true
-  @spec init({Rollcall.scope(), keyword()}) :: {:ok, State.t()}
+  @spec init({Rollcall.scope(), keyword()}) :: {:ok, State.t(), {:continue, :hello}}
   def init({scope, opts}) do
     Process.set_label({:rollcall_tracker, scope})
 
@@ -539,7 +542,7 @@ defmodule Rollcall.Tracker do
 
     :telemetry.execute(Metrics.tracker_start(), %{}, %{scope: scope})
 
-    {:ok, state}
+    {:ok, state, {:continue, :hello}}
   end
 
   # The messages that `track/7`, `untrack/5` and `get_state/2` send.
@@ -611,6 +614,13 @@ defmodule Rollcall.Tracker do
     )
 
     {:reply, :ok, state}
+  end
+
+  @impl true
+  def handle_continue(:hello, state) do
+    :ok = state.transport_module.heartbeat(state.transport_state, Messages.request(self()))
+
+    {:noreply, state}
   end
 
   @impl true

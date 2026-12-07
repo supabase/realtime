@@ -19,7 +19,8 @@ defmodule Rollcall.OptionsTest do
 
       {:ok, _ref} = Rollcall.track(rollcall, self(), scope, "partition", "key", %{})
       tracker = Tracker.whereis(rollcall, scope)
-      # The goodbye is the first message that a stopped tracker sends.
+      # The first message of a tracker is the hello, and the goodbye follows.
+      assert {:request, _origin} = receive_message(probe)
       :ok = GenServer.stop(tracker)
 
       assert {:snapshot, _origin, _stamp, []} = receive_message(probe)
@@ -51,6 +52,7 @@ defmodule Rollcall.OptionsTest do
       probe = join_probe(network, scope, @probe)
 
       {:ok, _ref} = Rollcall.track(rollcall, self(), scope, "partition", "key", %{})
+      assert {:request, _origin} = receive_message(probe)
 
       # The default period is 1500 ms. A tick inside 500 ms shows that the option is in use.
       assert {:snapshot, _origin, _stamp, _entries} = receive_message(probe, 500)
