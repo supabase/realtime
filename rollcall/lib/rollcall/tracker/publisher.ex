@@ -18,11 +18,7 @@ defmodule Rollcall.Tracker.Publisher do
           transport_module: module(),
           transport_state: term(),
           max_entries: pos_integer(),
-          window_ms: pos_integer() | -1,
-          changes: CommittedChanges.t(),
-          last_flush: integer() | nil,
-          timer_ref: reference(),
-          oldest_change_in_buffer: integer()
+          window_ms: pos_integer() | -1
         }
 
   @doc """
