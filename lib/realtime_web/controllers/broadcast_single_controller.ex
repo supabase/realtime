@@ -93,6 +93,7 @@ defmodule RealtimeWeb.BroadcastSingleController do
     responses: %{
       202 => EmptyResponse.response(),
       401 => EmptyResponse.response(),
+      403 => EmptyResponse.response(),
       415 => EmptyResponse.response(),
       422 => UnprocessableEntityResponse.response(),
       429 => TooManyRequestsResponse.response()

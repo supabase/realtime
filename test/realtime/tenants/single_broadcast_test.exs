@@ -305,6 +305,34 @@ defmodule Realtime.Tenants.SingleBroadcastTest do
     end
   end
 
+  describe "private-only tenant" do
+    test "refuses a public message before it counts", %{tenant: tenant} do
+      tenant = %{tenant | private_only: true}
+      reject(&GenCounter.add/1)
+      reject(&TenantBroadcaster.pubsub_broadcast/5)
+
+      assert {{:error, :forbidden, "This project only allows private channels"}, {:rejected, :private_only}} =
+               SingleBroadcast.broadcast(%Authorization{}, tenant, random_string(), "event", %{"a" => "b"}, :json)
+    end
+
+    test "broadcasts a permitted private message", %{tenant: tenant} do
+      tenant = %{tenant | private_only: true}
+      broadcast_events_key = Tenants.events_per_second_key(tenant)
+
+      expect(GenCounter, :add, fn ^broadcast_events_key -> :ok end)
+
+      expect(Authorization, :get_write_authorizations, fn _, _, [:broadcast] ->
+        {:ok, %Policies{broadcast: %BroadcastPolicies{write: true}}}
+      end)
+
+      expect(TenantBroadcaster, :pubsub_broadcast, fn _, _, _, _, _ -> :ok end)
+
+      auth_params = %Authorization{tenant_id: tenant.external_id, role: "authenticated"}
+
+      assert :ok = broadcast(auth_params, tenant, random_string(), "event", %{"a" => "b"}, :json, private: true)
+    end
+  end
+
   describe "rate limiting" do
     test "rejects broadcast when rate limit is exceeded", %{tenant: tenant} do
       events_per_second_rate = Tenants.events_per_second_rate(tenant)

@@ -84,6 +84,7 @@ defmodule RealtimeWeb.RequestMetrics do
       :unauthorized -> {:rejected, code}
       :invalid_request -> {:rejected, code}
       :tenant_suspended -> {:rejected, code}
+      :private_only -> {:rejected, code}
       :rate_limit_exceeded -> {:rejected, code}
       :payload_size_exceeded -> {:rejected, code}
       :persistence_invalid_ttl -> {:rejected, code}

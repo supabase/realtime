@@ -451,6 +451,54 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
     end
   end
 
+  describe "private-only tenant" do
+    test "refuses the whole batch when one message is public, before it counts", %{tenant: tenant} do
+      tenant = %{tenant | private_only: true}
+
+      messages = %{
+        messages: [
+          %{topic: random_string(), payload: %{"data" => "test1"}, event: "event1", private: true},
+          %{topic: random_string(), payload: %{"data" => "test2"}, event: "event2"}
+        ]
+      }
+
+      reject(&Authorization.get_write_authorizations/3)
+      reject(&GenCounter.add/1)
+      reject(&TenantBroadcaster.pubsub_broadcast/5)
+
+      assert {{:error, :forbidden, "This project only allows private channels"},
+              [{:rejected, :batch_rejected}, {:rejected, :private_only}]} =
+               BatchBroadcast.broadcast(nil, tenant, messages, false)
+    end
+
+    test "refuses public messages from a super user", %{tenant: tenant} do
+      tenant = %{tenant | private_only: true}
+      messages = %{messages: [%{topic: random_string(), payload: %{"data" => "test"}, event: "event1"}]}
+
+      reject(&TenantBroadcaster.pubsub_broadcast/5)
+
+      assert {:error, :forbidden, "This project only allows private channels"} =
+               broadcast(nil, tenant, messages, true)
+    end
+
+    test "broadcasts private messages", %{tenant: tenant} do
+      tenant = %{tenant | private_only: true}
+
+      messages = %{
+        messages: [%{topic: random_string(), payload: %{"data" => "test"}, event: "event1", private: true}]
+      }
+
+      expect(GenCounter, :add, fn _ -> :ok end)
+
+      expect(TenantBroadcaster, :pubsub_broadcast, fn _, topic, _, _, _ ->
+        assert String.contains?(topic, "-private")
+        :ok
+      end)
+
+      assert {:ok, [:success]} = BatchBroadcast.broadcast(nil, tenant, messages, true)
+    end
+  end
+
   describe "rate limiting" do
     test "rejects broadcast when rate limit is exceeded", %{tenant: tenant} do
       events_per_second_rate = Tenants.events_per_second_rate(tenant)

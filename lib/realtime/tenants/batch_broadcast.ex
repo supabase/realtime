@@ -65,6 +65,7 @@ defmodule Realtime.Tenants.BatchBroadcast do
   def broadcast(auth_params, %Tenant{} = tenant, messages, super_user) do
     with %Ecto.Changeset{valid?: true} = changeset <- changeset(%__MODULE__{}, messages, tenant),
          %Ecto.Changeset{changes: %{messages: messages}} = changeset,
+         :ok <- check_private_only(tenant, messages),
          events_per_second_rate = Tenants.events_per_second_rate(tenant),
          :ok <- check_rate_limit(events_per_second_rate, tenant, length(messages)) do
       events =
@@ -101,6 +102,9 @@ defmodule Realtime.Tenants.BatchBroadcast do
     else
       %Ecto.Changeset{valid?: false} = changeset ->
         {{:error, changeset}, changeset_outcomes(changeset, messages)}
+
+      {:error, :private_only, messages} ->
+        {{:error, :forbidden, "This project only allows private channels"}, private_only_outcomes(messages)}
 
       {:error, :too_many_requests, _} = error ->
         with_outcome(error, :rate_limit_exceeded, messages)
@@ -179,6 +183,22 @@ defmodule Realtime.Tenants.BatchBroadcast do
         error -> error
       end
     end
+  end
+
+  defp check_private_only(%Tenant{private_only: true}, messages) do
+    if Enum.any?(messages, &public_message?/1), do: {:error, :private_only, messages}, else: :ok
+  end
+
+  defp check_private_only(_tenant, _messages), do: :ok
+
+  defp public_message?(%Ecto.Changeset{} = message), do: get_field(message, :private) == false
+
+  defp private_only_outcomes(messages) do
+    Enum.map(messages, fn message ->
+      if public_message?(message),
+        do: RequestMetrics.classify_broadcast_error(:private_only),
+        else: RequestMetrics.classify_broadcast_error(:batch_rejected)
+    end)
   end
 
   defp check_rate_limit(events_per_second_rate, %Tenant{} = tenant, total_messages_to_broadcast) do
