@@ -56,6 +56,18 @@ defmodule Realtime.Tenants.ConnectTest do
     end
   end
 
+  describe "process labels" do
+    test "labels Connect and the replication connection with the tenant", %{tenant: tenant} do
+      tenant_id = tenant.external_id
+      assert {:ok, _} = Connect.lookup_or_start_connection(tenant_id)
+
+      assert :proc_lib.get_label(Connect.whereis(tenant_id)) == {Connect, tenant_id}
+
+      assert_eventually ReplicationConnection.whereis(tenant_id), @replication_wait
+      assert :proc_lib.get_label(ReplicationConnection.whereis(tenant_id)) == {ReplicationConnection, tenant_id}
+    end
+  end
+
   describe "database connection resilience" do
     test "a momentary database blip does not tear down the pool or Connect", %{tenant: tenant} do
       assert {:ok, db_conn} = Connect.lookup_or_start_connection(tenant.external_id)

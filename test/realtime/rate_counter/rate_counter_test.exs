@@ -27,6 +27,8 @@ defmodule Realtime.RateCounterTest do
                telemetry: %{emit: false},
                limit: %{log: false}
              } = :sys.get_state(pid)
+
+      assert :proc_lib.get_label(pid) == {RateCounter, id}
     end
 
     test "starts a new rate counter with telemetry" do

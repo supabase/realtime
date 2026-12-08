@@ -410,6 +410,16 @@ defmodule Realtime.Messages.PersistTest do
     end
   end
 
+  describe "process labels" do
+    test "labels the producer and the consumer with the tenant", %{conn: conn, tenant_id: tenant_id} do
+      [{producer, _}] = Registry.lookup(Realtime.Registry.Unique, {Producer, conn})
+      %{state: %{consumer: consumer}} = :sys.get_state(producer)
+
+      assert :proc_lib.get_label(producer) == {Producer, tenant_id}
+      assert :proc_lib.get_label(consumer) == {Realtime.Messages.Consumer, tenant_id}
+    end
+  end
+
   describe "enqueue/4" do
     test "sends persistence_unavailable to reply_to when the database connection stopped", %{
       conn: conn,

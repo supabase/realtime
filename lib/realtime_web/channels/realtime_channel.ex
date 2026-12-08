@@ -60,6 +60,8 @@ defmodule RealtimeWeb.RealtimeChannel do
 
   # The socket's join bucket is checked before anything else
   def join("realtime:" <> _ = topic, params, socket) do
+    Process.set_label({__MODULE__, socket.assigns[:tenant], topic})
+
     case take_join_token(socket) do
       :ok ->
         join_topic(topic, params, socket)

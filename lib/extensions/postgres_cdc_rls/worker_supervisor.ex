@@ -15,6 +15,7 @@ defmodule Extensions.PostgresCdcRls.WorkerSupervisor do
 
   @impl true
   def init(%{"id" => tenant} = args) when is_binary(tenant) do
+    Process.set_label({__MODULE__, tenant})
     Logger.metadata(external_id: tenant, project: tenant)
     unless Cache.get_tenant_by_external_id(tenant), do: raise(Exception)
 

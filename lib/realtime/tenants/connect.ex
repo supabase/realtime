@@ -338,6 +338,7 @@ defmodule Realtime.Tenants.Connect do
   # Needs to be done on init/1 to guarantee the GenServer only starts if we are able to connect to the database
   @impl GenServer
   def init(%{tenant_id: tenant_id} = state) do
+    Process.set_label({__MODULE__, tenant_id})
     Logger.metadata(external_id: tenant_id, project: tenant_id)
 
     {:ok, state, {:continue, :db_connect}}

@@ -217,6 +217,8 @@ defmodule Realtime.Tenants.ReplicationConnection do
     # But ReplicationConnection does not interact with DbConnection so we don't
     # want to trap exits
     Process.flag(:trap_exit, false)
+    # Postgrex.Protocol.connect/1 also replaces the process label with its own
+    Process.set_label({__MODULE__, state.tenant_id})
     replication_slot_name = replication_slot_name(@schema, @table)
     Logger.info("Checking if replication slot #{replication_slot_name} exists")
 
