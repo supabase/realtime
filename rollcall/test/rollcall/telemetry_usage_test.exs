@@ -28,7 +28,7 @@ defmodule Rollcall.TelemetryUsageTest do
     def init(_scope, opts), do: {:ok, Keyword.fetch!(opts, :to)}
 
     @impl true
-    def heartbeat(_to, _message), do: :ok
+    def broadcast(_to, _message), do: :ok
 
     @impl true
     def send_to(_to, _node, _message), do: :ok

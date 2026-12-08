@@ -23,7 +23,7 @@ defmodule Rollcall.Transport.FailInit do
   end
 
   @impl true
-  defdelegate heartbeat(state, message), to: PassThrough
+  defdelegate broadcast(state, message), to: PassThrough
 
   @impl true
   defdelegate send_to(state, node, message), to: PassThrough

@@ -18,7 +18,7 @@ defmodule Rollcall.Transport.Recording do
   def init(scope, opts), do: {:ok, %{scope: scope, to: Keyword.fetch!(opts, :to)}}
 
   @impl true
-  def heartbeat(_state, _message), do: :ok
+  def broadcast(_state, _message), do: :ok
 
   @impl true
   def send_to(%{to: to}, node, message) do

@@ -26,8 +26,8 @@ defmodule Rollcall.TelemetryTest do
     def init(scope, _opts), do: {:ok, scope}
 
     @impl true
-    def heartbeat(_scope, {:request, _origin}), do: :ok
-    def heartbeat(_scope, _message), do: raise("the transport cannot send")
+    def broadcast(_scope, {:request, _origin}), do: :ok
+    def broadcast(_scope, _message), do: raise("the transport cannot send")
 
     @impl true
     def send_to(_scope, _node, _message), do: :ok

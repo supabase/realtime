@@ -32,7 +32,7 @@ defmodule Rollcall.Transport.InMemory do
   end
 
   @impl true
-  def heartbeat(%{network: network, scope: scope, node: node}, message) do
+  def broadcast(%{network: network, scope: scope, node: node}, message) do
     Network.broadcast(network, scope, self(), node, message)
   end
 

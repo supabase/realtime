@@ -76,7 +76,7 @@ defmodule Realtime.Presence.RollcallTransportTest do
     start_supervised!(Supervisor.child_spec({Task, fn -> Process.sleep(:infinity) end}, id: make_ref()))
   end
 
-  describe "heartbeat/2" do
+  describe "broadcast/2" do
     setup %{scope: scope} do
       {:ok, state} = RollcallTransport.init(scope, pubsub: Realtime.PubSub)
       {:ok, state: state}
@@ -90,7 +90,7 @@ defmodule Realtime.Presence.RollcallTransportTest do
       subscribe_from_other_process(topic)
       message = snapshot()
 
-      assert :ok = RollcallTransport.heartbeat(state, message)
+      assert :ok = RollcallTransport.broadcast(state, message)
 
       assert_receive {:relayed, {:tb, ^scope, ^message}}
     end
@@ -98,7 +98,7 @@ defmodule Realtime.Presence.RollcallTransportTest do
     test "does not deliver the message to the sender", %{state: state, topic: topic} do
       subscribe_from_other_process(topic)
 
-      :ok = RollcallTransport.heartbeat(state, snapshot())
+      :ok = RollcallTransport.broadcast(state, snapshot())
 
       # The other subscriber got the message, so the broadcast is complete.
       assert_receive {:relayed, {:tb, _scope, _message}}
@@ -109,7 +109,7 @@ defmodule Realtime.Presence.RollcallTransportTest do
       subscribe_from_other_process("rollcall:other-#{scope}")
       subscribe_from_other_process("rollcall:" <> scope)
 
-      :ok = RollcallTransport.heartbeat(state, snapshot())
+      :ok = RollcallTransport.broadcast(state, snapshot())
 
       # One subscriber relays the message. The subscriber of the other scope relays nothing.
       assert_receive {:relayed, {:tb, ^scope, _message}}
