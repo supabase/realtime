@@ -1,5 +1,6 @@
 defmodule RealtimeWeb.UserSocketTest do
   use ExUnit.Case, async: true
+  use Mimic
   import ExUnit.CaptureLog
   import Plug.Test
 
@@ -224,6 +225,30 @@ defmodule RealtimeWeb.UserSocketTest do
     end
   end
 
+  describe "init/1 max heap size" do
+    test "does not count shared binaries when websocket_heap_shared_binaries is off" do
+      stub_heap_shared_binaries_flag(false)
+
+      assert {:ok, _state} = UserSocket.init(@state)
+
+      assert {:max_heap_size, %{size: size, kill: true, include_shared_binaries: false}} =
+               Process.info(self(), :max_heap_size)
+
+      assert size == :persistent_term.get({UserSocket, :websocket_max_heap_size})
+    end
+
+    test "counts shared binaries when websocket_heap_shared_binaries is on" do
+      stub_heap_shared_binaries_flag(true)
+
+      assert {:ok, _state} = UserSocket.init(@state)
+
+      assert {:max_heap_size, %{size: size, kill: true, error_logger: true, include_shared_binaries: true}} =
+               Process.info(self(), :max_heap_size)
+
+      assert size == :persistent_term.get({UserSocket, :websocket_max_heap_size})
+    end
+  end
+
   describe "no channels timer" do
     test "closes a socket without channels when its timer fires" do
       timer = make_ref()
@@ -353,5 +378,12 @@ defmodule RealtimeWeb.UserSocketTest do
       assert conn.status == 500
       assert Jason.decode!(conn.resp_body) == %{"error" => "Error connecting to Realtime"}
     end
+  end
+
+  defp stub_heap_shared_binaries_flag(enabled) do
+    stub(Realtime.FeatureFlags, :enabled?, fn
+      "websocket_heap_shared_binaries", "test-tenant" -> enabled
+      flag, tenant_id -> Mimic.call_original(Realtime.FeatureFlags, :enabled?, [flag, tenant_id])
+    end)
   end
 end

@@ -8,6 +8,7 @@ defmodule RealtimeWeb.UserSocket do
 
   alias Realtime.Api.Tenant
   alias Realtime.Database
+  alias Realtime.FeatureFlags
   alias Realtime.GenRpc
   alias Realtime.Tenants
   alias Realtime.TokenBucket
@@ -23,6 +24,7 @@ defmodule RealtimeWeb.UserSocket do
   channel "realtime:*", RealtimeChannel
 
   @default_log_level :error
+  @heap_shared_binaries_flag "websocket_heap_shared_binaries"
 
   ## Transport callbacks
   #
@@ -32,11 +34,23 @@ defmodule RealtimeWeb.UserSocket do
 
   @impl Phoenix.Socket.Transport
   def init(state) do
-    Process.flag(:max_heap_size, :persistent_term.get({__MODULE__, :websocket_max_heap_size}))
     Process.send_after(self(), {:measure_traffic, 0, 0}, measure_traffic_interval_in_ms())
 
     {:ok, {state, socket}} = super(state)
+    set_max_heap_size(socket.assigns.tenant)
     {:ok, {state, start_no_channels_timer(socket, no_channel_timeout_in_ms())}}
+  end
+
+  # With the flag on, off-heap binaries count toward the limit. A queued message then counts its whole
+  # payload, so a client that reads too slowly is killed once its backlog reaches the limit in bytes
+  defp set_max_heap_size(tenant_id) do
+    size = :persistent_term.get({__MODULE__, :websocket_max_heap_size})
+
+    if FeatureFlags.enabled?(@heap_shared_binaries_flag, tenant_id) do
+      Process.flag(:max_heap_size, %{size: size, kill: true, error_logger: true, include_shared_binaries: true})
+    else
+      Process.flag(:max_heap_size, size)
+    end
   end
 
   @impl Phoenix.Socket.Transport
