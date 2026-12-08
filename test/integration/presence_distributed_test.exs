@@ -151,11 +151,34 @@ defmodule Realtime.Integration.PresenceDistributedTest do
 
       for {tag, socket} <- sockets, do: ClusterPresence.track(socket, topic, %{name: "name-#{tag}"})
 
-      # Each client receives the join of each of the other two.
-      for {tag, _node} <- clients, other <- Keyword.keys(clients) -- [tag] do
-        key = "key-#{other}"
+      # Each client receives the join of each of the other two. The publisher of a node can merge
+      # both joins into one diff, so the test collects the joins over the diffs of a client.
+      for {tag, _node} <- clients do
+        expected_keys = MapSet.new(Keyword.keys(clients) -- [tag], &"key-#{&1}")
+        assert_receive_joins(tag, expected_keys)
+      end
+    end
+  end
 
-        assert_receive {^tag, %Message{event: "presence_diff", payload: %{"joins" => %{^key => _}}}}, @remote_timeout
+  # Receives the diffs of the client `tag` until they hold a join of each key in `expected_keys`.
+  defp assert_receive_joins(tag, expected_keys) do
+    assert MapSet.size(expected_keys) > 0, "expected_keys must not be empty"
+    assert_receive_joins(tag, expected_keys, [])
+  end
+
+  defp assert_receive_joins(tag, missing_keys, joined_keys_per_diff) do
+    if MapSet.size(missing_keys) > 0 do
+      receive do
+        {^tag, %Message{event: "presence_diff", payload: %{"joins" => joins}}} ->
+          joined_keys = Map.keys(joins)
+          missing_keys = MapSet.difference(missing_keys, MapSet.new(joined_keys))
+          assert_receive_joins(tag, missing_keys, joined_keys_per_diff ++ [joined_keys])
+      after
+        @remote_timeout ->
+          flunk("""
+          Client #{inspect(tag)} received no join of #{inspect(MapSet.to_list(missing_keys))} within #{@remote_timeout}ms.
+          The joined keys of each diff it received: #{inspect(joined_keys_per_diff)}
+          """)
       end
     end
   end
