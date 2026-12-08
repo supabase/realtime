@@ -81,6 +81,7 @@ defmodule Realtime.Tenants.SingleBroadcast do
 
     with %Ecto.Changeset{valid?: true} <-
            validate_message(topic, event, private, payload, content_type, persist, tenant),
+         :ok <- check_private_only(tenant, private),
          events_per_second_rate = Tenants.events_per_second_rate(tenant),
          :ok <- check_rate_limit(events_per_second_rate, tenant) do
       if private do
@@ -102,10 +103,18 @@ defmodule Realtime.Tenants.SingleBroadcast do
       %Ecto.Changeset{valid?: false} = changeset ->
         with_outcome({:error, changeset}, changeset_error_code(changeset))
 
+      {:error, :forbidden, _} = error ->
+        with_outcome(error, :private_only)
+
       {:error, :too_many_requests, _} = error ->
         with_outcome(error, :rate_limit_exceeded)
     end
   end
+
+  defp check_private_only(%Tenant{private_only: true}, false),
+    do: {:error, :forbidden, "This project only allows private channels"}
+
+  defp check_private_only(_tenant, _private), do: :ok
 
   defp validate_message(topic, event, private, payload, content_type, persist, tenant) do
     %__MODULE__{}
