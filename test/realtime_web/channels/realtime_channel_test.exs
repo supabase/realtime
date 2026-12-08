@@ -69,6 +69,16 @@ defmodule RealtimeWeb.RealtimeChannelTest do
 
       assert Process.info(socket.channel_pid, :fullsweep_after) == {:fullsweep_after, 20}
     end
+
+    test "channel process is labeled with the tenant and topic", %{tenant: tenant} do
+      jwt = Generators.generate_jwt_token(tenant)
+      {:ok, %Socket{} = socket} = connect(UserSocket, %{}, conn_opts(tenant, jwt))
+
+      assert {:ok, _, socket} = subscribe_and_join(socket, "realtime:test", %{})
+
+      assert :proc_lib.get_label(socket.channel_pid) ==
+               {RealtimeWeb.RealtimeChannel, tenant.external_id, "realtime:test"}
+    end
   end
 
   describe "postgres changes" do

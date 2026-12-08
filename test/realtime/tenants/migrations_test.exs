@@ -39,6 +39,21 @@ defmodule Realtime.Tenants.MigrationsTest do
       assert [:ok] = res
     end
 
+    test "the migrations process is labeled with the tenant" do
+      tenant = TestTenantDb.checkout_tenant()
+      test_pid = self()
+
+      stub(Migrations, :load_db_dump?, fn migrations_ran, repo ->
+        send(test_pid, {:label, :proc_lib.get_label(self())})
+        call_original(Migrations, :load_db_dump?, [migrations_ran, repo])
+      end)
+
+      assert Migrations.run_migrations(tenant) == :ok
+
+      tenant_id = tenant.external_id
+      assert_receive {:label, {Migrations, ^tenant_id}}
+    end
+
     test "migrations run if tenant has migrations_ran set to 0" do
       tenant = TestTenantDb.checkout_tenant()
 

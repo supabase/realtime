@@ -87,6 +87,7 @@ defmodule Extensions.PostgresCdcRls.ReplicationPoller do
   def init(args) do
     Process.flag(:fullsweep_after, 20)
     tenant_id = args["id"]
+    Process.set_label({__MODULE__, tenant_id})
     Logger.metadata(external_id: tenant_id, project: tenant_id)
 
     %Realtime.Api.Tenant{} = tenant = Tenants.Cache.get_tenant_by_external_id(tenant_id)

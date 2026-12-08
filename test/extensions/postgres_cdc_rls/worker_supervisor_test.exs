@@ -30,6 +30,17 @@ defmodule Extensions.PostgresCdcRls.WorkerSupervisorTest do
       assert SubscriptionManager in child_ids
     end
 
+    test "labels the supervisor and its children with the tenant", %{args: args, tenant: tenant} do
+      tenant_id = tenant.external_id
+      pid = start_link_supervised!({WorkerSupervisor, args})
+
+      assert :proc_lib.get_label(pid) == {WorkerSupervisor, tenant_id}
+
+      for {module, child_pid, _, _} <- Supervisor.which_children(pid) do
+        assert :proc_lib.get_label(child_pid) == {module, tenant_id}
+      end
+    end
+
     test "creates ETS tables for subscribers", %{args: args} do
       pid = start_link_supervised!({WorkerSupervisor, args})
 

@@ -200,6 +200,7 @@ defmodule Realtime.Tenants.Migrations do
   end
 
   def init(%__MODULE__{tenant_external_id: tenant_external_id, settings: settings, migrations_ran: migrations_ran}) do
+    Process.set_label({__MODULE__, tenant_external_id})
     Logger.metadata(external_id: tenant_external_id, project: tenant_external_id)
 
     case migrate(tenant_external_id, settings, migrations_ran) do

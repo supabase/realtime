@@ -75,6 +75,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionManager do
   @impl true
   def init(args) do
     %{"id" => id} = args
+    Process.set_label({__MODULE__, id})
     Logger.metadata(external_id: id, project: id)
     {:ok, nil, {:continue, {:connect, args}}}
   end
