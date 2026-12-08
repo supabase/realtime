@@ -6,4 +6,6 @@
    end, []}
 )
 
+Mox.defmock(Rollcall.MockTransport, for: Rollcall.Transport)
+
 ExUnit.start()

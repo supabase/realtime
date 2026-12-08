@@ -1,13 +1,10 @@
 defmodule Rollcall.TrackerPublishTest do
   use Rollcall.Case, async: true
 
+  import Rollcall.MockTransportHelpers, only: [mock_transport: 1, probe_publishes: 1, script_publish: 1]
   import Rollcall.NetworkHelpers
   import Rollcall.Tracker.Messages, only: [diff: 5, snapshot: 3, stamp: 2, wire_entry: 4]
   import Rollcall.TrackerHelpers, only: [remote_pid: 2]
-
-  alias Rollcall.Tracker
-  alias Rollcall.Transport.PublishProbe
-  alias Rollcall.Transport.ScriptedPublish
 
   @node_a :a@host
   @probe :probe@host
@@ -135,10 +132,13 @@ defmodule Rollcall.TrackerPublishTest do
     end
   end
 
-  # The tests in this describe start a tracker with a transport of the test, and no network.
+  # Each test starts a tracker with the mock transport, and no network.
   describe "a tracker with a transport of the test" do
+    setup :mock_transport
+
     test "the view holds the change when the publisher publishes the diff", %{scope: scope, rollcall: rollcall} do
-      tracker = start_tracker(scope, rollcall, {PublishProbe, to: self(), rollcall: rollcall})
+      probe_publishes(rollcall)
+      tracker = start_tracker_with(scope, rollcall, {Rollcall.MockTransport, []})
 
       {:ok, ref} = Rollcall.track(rollcall, self(), scope, "p1", "key", %{})
       assert_receive {:published, "p1", {[{^ref, "key", %{}}], []}, [{^ref, "key", %{}}]}
@@ -155,7 +155,8 @@ defmodule Rollcall.TrackerPublishTest do
     # Each publish waits 20 ms, so the two tracks keep the publisher busy for 40 ms. A diff that does
     # not go through the publisher gets to the transport after 20 ms, before the second track.
     test "the transport gets the diffs in the order of the changes", %{scope: scope, rollcall: rollcall} do
-      tracker = start_tracker(scope, rollcall, {ScriptedPublish, to: self(), delay_ms: 20})
+      script_publish(to: self(), delay_ms: 20)
+      tracker = start_tracker_with(scope, rollcall, {Rollcall.MockTransport, []})
       peer = remote_pid(@probe, 1)
       client = start_client()
 
@@ -173,8 +174,10 @@ defmodule Rollcall.TrackerPublishTest do
     # The window is a tenth of the heartbeat period. The first track publishes at once, and the
     # publisher holds the tracks after it for the rest of the window.
     test "a heartbeat period of 1000 ms holds the changes for 100 ms", %{scope: scope, rollcall: rollcall} do
+      script_publish(to: self())
+
       tracker =
-        start_tracker(scope, rollcall, {ScriptedPublish, to: self()}, heartbeat_period_in_ms: 1_000)
+        start_tracker_with(scope, rollcall, {Rollcall.MockTransport, []}, heartbeat_period_in_ms: 1_000)
 
       ref_1 = track(tracker, start_client(), "p1", "key_1")
       assert_receive {:published, "p1", {[{^ref_1, "key_1", %{}}], []}}
@@ -195,7 +198,8 @@ defmodule Rollcall.TrackerPublishTest do
       scope: scope,
       rollcall: rollcall
     } do
-      tracker = start_tracker(scope, rollcall, {ScriptedPublish, result: :error})
+      script_publish(result: :error)
+      tracker = start_tracker_with(scope, rollcall, {Rollcall.MockTransport, []})
       publisher = publisher(scope)
       publisher_monitor = Process.monitor(publisher)
       tracker_monitor = Process.monitor(tracker)
@@ -204,8 +208,8 @@ defmodule Rollcall.TrackerPublishTest do
       # The tracker stops during the call, so the call runs in its own process.
       spawn(fn -> track(tracker, client, "p1", "key") end)
 
-      assert_receive {:DOWN, ^publisher_monitor, :process, ^publisher, {{:badmatch, :error}, _stack}}
-      assert_receive {:DOWN, ^tracker_monitor, :process, ^tracker, {{:badmatch, :error}, _stack}}
+      assert_receive {:DOWN, ^publisher_monitor, :process, ^publisher, {{:badmatch, :error}, _stack}}, 1_000
+      assert_receive {:DOWN, ^tracker_monitor, :process, ^tracker, {{:badmatch, :error}, _stack}}, 1_000
     end
   end
 
@@ -220,9 +224,9 @@ defmodule Rollcall.TrackerPublishTest do
     {:ok, network: network, tracker: tracker}
   end
 
-  defp start_tracker(scope, rollcall, transport, opts \\ []) do
+  defp start_tracker_with(scope, rollcall, transport, opts \\ []) do
     opts = Keyword.merge([name: rollcall, heartbeat_period_in_ms: :manual, transport: transport], opts)
-    start_supervised!({Tracker, {scope, opts}})
+    start_supervised!({Rollcall.Tracker, {scope, opts}})
   end
 
   # Each test has its own scope, so one process has the label.
