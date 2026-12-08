@@ -282,6 +282,43 @@ defmodule Extensions.PostgresCdcRls.ReplicationPollerTest do
       assert %{retry_count: 0} = :sys.get_state(pid)
     end
 
+    test "a slot held by another session leads to terminate_backend and then a stop", %{args: args} do
+      test_pid = self()
+
+      slot_in_use_error =
+        {:error,
+         %Postgrex.Error{
+           postgres: %{code: :object_in_use, message: "replication slot is active for PID 12345"}
+         }}
+
+      # Start idle so the backoff can be shrunk before the first poll.
+      expect(Subscriptions, :fetch_publication_tables, fn _, _ -> {:ok, %{}} end)
+
+      # The slot exists, so every prepare succeeds, and every poll finds it held.
+      stub(Replications, :prepare_replication, fn _, _ -> {:ok, %Postgrex.Result{}} end)
+      stub(Replications, :list_changes, fn _, _ -> slot_in_use_error end)
+      stub(Replications, :get_pg_stat_activity_diff, fn _conn, _pid -> {:ok, 42} end)
+
+      stub(Replications, :terminate_backend, fn _conn, slot_name ->
+        send(test_pid, {:terminate_backend, slot_name})
+        # The holder stays alive, as when the backend of a dead node is not yet gone.
+        {:error, :slot_not_found}
+      end)
+
+      pid = start_supervised!({Poller, args}, restart: :temporary)
+      ref = Process.monitor(pid)
+
+      :sys.replace_state(pid, fn state ->
+        %{state | backoff: DBConnection.Backoff.new(backoff_min: 1, backoff_max: 5, backoff_type: :rand_exp)}
+      end)
+
+      # The real :check_oids -> prepare -> :poll -> :retry loop runs on its own from here.
+      send(pid, :check_oids)
+
+      assert_receive {:terminate_backend, _slot_name}, 2000
+      assert_receive {:DOWN, ^ref, :process, ^pid, {:shutdown, :max_retries_reached}}, 2000
+    end
+
     test "handles no new changes", %{args: args, tenant: tenant} do
       tenant_id = args["id"]
       reject(&TenantBroadcaster.pubsub_direct_broadcast/6)
