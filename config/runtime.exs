@@ -24,6 +24,7 @@ client_persisted_broadcasts_per_second =
 
 client_presence_max_calls = Env.get_integer("CLIENT_PRESENCE_MAX_CALLS", 5)
 client_presence_window_ms = Env.get_integer("CLIENT_PRESENCE_WINDOW_MS", 30_000)
+presence_key_max_bytes = Env.get_integer("PRESENCE_KEY_MAX_BYTES", 1024)
 access_token_throttle_ms = Env.get_integer("ACCESS_TOKEN_THROTTLE_MS", to_timeout(second: 10))
 connect_error_backoff_ms = Env.get_integer("CONNECT_ERROR_BACKOFF_MS", to_timeout(second: 2))
 connect_partition_slots = Env.get_integer("CONNECT_PARTITION_SLOTS", System.schedulers_online() * 2)
@@ -341,6 +342,7 @@ config :realtime,
     max_calls: client_presence_max_calls,
     window_ms: client_presence_window_ms
   ],
+  presence_key_max_bytes: presence_key_max_bytes,
   log_throttle_janitor_interval_ms: log_throttle_janitor_interval_in_ms,
   disable_healthcheck_logging: disable_healthcheck_logging,
   metrics_pusher_enabled: metrics_pusher_enabled,
