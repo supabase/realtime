@@ -35,7 +35,7 @@ defmodule RealtimeWeb.Channels.Payloads.Join do
     end
   end
 
-  def presence_enabled?(%__MODULE__{config: %Config{presence: %Presence{enabled: enabled}}}), do: enabled
+  def presence_enabled?(%__MODULE__{config: %Config{presence: %Presence{enabled: enabled}}}), do: enabled == true
   def presence_enabled?(_), do: false
 
   def presence_key(%__MODULE__{config: %Config{presence: %Presence{key: key}}}) do
@@ -47,10 +47,10 @@ defmodule RealtimeWeb.Channels.Payloads.Join do
 
   def presence_key(_), do: UUID.uuid1()
 
-  def ack_broadcast?(%__MODULE__{config: %Config{broadcast: %Broadcast{ack: ack}}}), do: ack
+  def ack_broadcast?(%__MODULE__{config: %Config{broadcast: %Broadcast{ack: ack}}}), do: ack == true
   def ack_broadcast?(_), do: false
 
-  def self_broadcast?(%__MODULE__{config: %Config{broadcast: %Broadcast{self: self}}}), do: self
+  def self_broadcast?(%__MODULE__{config: %Config{broadcast: %Broadcast{self: self}}}), do: self == true
   def self_broadcast?(_), do: false
 
   @doc """
@@ -59,7 +59,9 @@ defmodule RealtimeWeb.Channels.Payloads.Join do
   The value is cast by `RealtimeWeb.Channels.Payloads.FlexibleBoolean`.
   """
   @spec replication_ready?(t() | any()) :: boolean()
-  def replication_ready?(%__MODULE__{config: %Config{broadcast: %Broadcast{replication_ready: ready}}}), do: ready
+  def replication_ready?(%__MODULE__{config: %Config{broadcast: %Broadcast{replication_ready: ready}}}),
+    do: ready == true
+
   def replication_ready?(_), do: false
 
   @doc """
@@ -68,7 +70,7 @@ defmodule RealtimeWeb.Channels.Payloads.Join do
   The value is cast by `RealtimeWeb.Channels.Payloads.FlexibleBoolean`.
   """
   @spec private?(t() | any()) :: boolean()
-  def private?(%__MODULE__{config: %Config{private: private}}), do: private
+  def private?(%__MODULE__{config: %Config{private: private}}), do: private == true
   def private?(_), do: false
 
   @doc """
