@@ -44,7 +44,7 @@ defmodule RealtimeWeb.RealtimeChannelTest do
           assert {:error, %{reason: "TenantNotFound: " <> _}} = subscribe_and_join(socket, "realtime:test", %{})
         end)
 
-      assert log =~ "TenantNotFound"
+      assert log =~ "TenantNotFound: Tenant with the given ID does not exist"
       assert_received %Phoenix.Socket.Broadcast{event: "disconnect"}
     end
   end
@@ -543,8 +543,13 @@ defmodule RealtimeWeb.RealtimeChannelTest do
         }
       }
 
-      assert {:error, %{reason: "UnableToReplayMessages: Replay params are not valid"}} =
-               subscribe_and_join(socket, "realtime:test", %{"config" => config})
+      log =
+        capture_log(fn ->
+          assert {:error, %{reason: "UnableToReplayMessages: Replay params are not valid"}} =
+                   subscribe_and_join(socket, "realtime:test", %{"config" => config})
+        end)
+
+      assert log =~ "UnableToReplayMessages: Replay params are not valid"
 
       config = %{
         "private" => true,
@@ -637,8 +642,13 @@ defmodule RealtimeWeb.RealtimeChannelTest do
       Connect.lookup_or_start_connection(tenant.external_id)
       {:ok, _} = :syn.update_registry(Connect, tenant.external_id, fn _pid, meta -> %{meta | conn: conn} end)
 
-      assert {:error, %{reason: "UnableToReplayMessages: Realtime was unable to replay messages"}} =
-               subscribe_and_join(socket, "realtime:test", %{"config" => config})
+      log =
+        capture_log(fn ->
+          assert {:error, %{reason: "UnableToReplayMessages: Realtime was unable to replay messages"}} =
+                   subscribe_and_join(socket, "realtime:test", %{"config" => config})
+        end)
+
+      assert log =~ "UnableToReplayMessages: Realtime was unable to replay messages"
     end
 
     test "replay messages on public topic not allowed", %{tenant: tenant} do
@@ -649,10 +659,15 @@ defmodule RealtimeWeb.RealtimeChannelTest do
         "broadcast" => %{"replay" => %{"limit" => 2, "since" => :erlang.system_time(:millisecond) - 5 * 60000}}
       }
 
-      assert {
-               :error,
-               %{reason: "UnableToReplayMessages: Replay is not allowed for public channels"}
-             } = subscribe_and_join(socket, "realtime:test", %{"config" => config})
+      log =
+        capture_log(fn ->
+          assert {
+                   :error,
+                   %{reason: "UnableToReplayMessages: Replay is not allowed for public channels"}
+                 } = subscribe_and_join(socket, "realtime:test", %{"config" => config})
+        end)
+
+      assert log =~ "UnableToReplayMessages: Replay is not allowed for public channels"
 
       refute_receive %Socket.Message{}
       refute_receive %Socket.Reply{}
@@ -1238,36 +1253,33 @@ defmodule RealtimeWeb.RealtimeChannelTest do
       assert capture_log(fn ->
                assert {:error, %{reason: "Unknown Error on Channel"}} =
                         subscribe_and_join(socket, "realtime:test", %{"config" => %{"private" => true}})
-             end) =~ "UnknownErrorOnChannel"
+             end) =~ "UnknownErrorOnChannel: unexpected error"
     end
 
     test "struct error while setting policies logs UnableToSetPolicies", %{tenant: tenant} do
       jwt = Generators.generate_jwt_token(tenant)
       {:ok, %Socket{} = socket} = connect(UserSocket, %{}, conn_opts(tenant, jwt))
 
-      expect(Authorization, :get_read_authorizations, fn _, _, _, _ ->
-        {:error, %DBConnection.ConnectionError{message: "unexpected error", reason: :error, severity: :error}}
-      end)
+      error = %DBConnection.ConnectionError{message: "unexpected error", reason: :error, severity: :error}
+      expect(Authorization, :get_read_authorizations, fn _, _, _, _ -> {:error, error} end)
 
       assert capture_log(fn ->
                assert {:error, %{reason: "Realtime was unable to connect to the project database"}} =
                         subscribe_and_join(socket, "realtime:test", %{"config" => %{"private" => true}})
-             end) =~ "UnableToSetPolicies"
+             end) =~ "UnableToSetPolicies: #{inspect(error, pretty: true)}"
     end
 
     test "query canceled during join logs QueryCanceled", %{tenant: tenant} do
       jwt = Generators.generate_jwt_token(tenant)
       {:ok, %Socket{} = socket} = connect(UserSocket, %{}, conn_opts(tenant, jwt))
 
-      expect(Authorization, :get_read_authorizations, fn _, _, _, _ ->
-        {:error, :query_canceled,
-         %Postgrex.Error{postgres: %{code: :query_canceled, message: "canceling statement due to user request"}}}
-      end)
+      error = %Postgrex.Error{postgres: %{code: :query_canceled, message: "canceling statement due to user request"}}
+      expect(Authorization, :get_read_authorizations, fn _, _, _, _ -> {:error, :query_canceled, error} end)
 
       assert capture_log(fn ->
                assert {:error, _} =
                         subscribe_and_join(socket, "realtime:test", %{"config" => %{"private" => true}})
-             end) =~ "QueryCanceled"
+             end) =~ "QueryCanceled: #{inspect(error, pretty: true)}"
     end
 
     test "missing partition during join logs MissingPartition", %{tenant: tenant} do
@@ -1279,7 +1291,7 @@ defmodule RealtimeWeb.RealtimeChannelTest do
       assert capture_log(fn ->
                assert {:error, _} =
                         subscribe_and_join(socket, "realtime:test", %{"config" => %{"private" => true}})
-             end) =~ "MissingPartition"
+             end) =~ "MissingPartition: Realtime was unable to find the expected messages partition"
     end
   end
 
@@ -1295,7 +1307,7 @@ defmodule RealtimeWeb.RealtimeChannelTest do
           assert {:ok, _, _} = subscribe_and_join(socket, "realtime:test", %{})
         end)
 
-      assert log =~ "ChannelRateLimitReached"
+      assert log =~ "ChannelRateLimitReached: Too many channels"
     end
 
     @tag :client_contract
@@ -1366,7 +1378,7 @@ defmodule RealtimeWeb.RealtimeChannelTest do
                    subscribe_and_join(socket, "realtime:test3", %{})
         end)
 
-      assert log =~ "SocketJoinRateLimitReached"
+      assert log =~ "SocketJoinRateLimitReached: Too many joins on this socket"
       assert Process.alive?(channel_pid)
       refute_received %Phoenix.Socket.Broadcast{event: "disconnect"}
     end
@@ -1768,8 +1780,13 @@ defmodule RealtimeWeb.RealtimeChannelTest do
       pid = spawn_link(fn -> Process.sleep(:infinity) end)
       Realtime.UsersCounter.add(pid, tenant.external_id)
 
-      assert {:error, %{reason: "ConnectionRateLimitReached: Too many connected users"}} =
-               subscribe_and_join(socket, "realtime:test", %{})
+      log =
+        capture_log(fn ->
+          assert {:error, %{reason: "ConnectionRateLimitReached: Too many connected users"}} =
+                   subscribe_and_join(socket, "realtime:test", %{})
+        end)
+
+      assert log =~ "ConnectionRateLimitReached: Too many connected users"
 
       pid = spawn_link(fn -> Process.sleep(:infinity) end)
       Realtime.UsersCounter.add(pid, tenant.external_id)
@@ -1812,8 +1829,13 @@ defmodule RealtimeWeb.RealtimeChannelTest do
       {:ok, %Socket{} = socket} = connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, jwt))
       use_up_node_join_budget(tenant)
 
-      assert {:error, %{reason: "JoinsRateLimitReached: Too many joins per second"}} =
-               subscribe_and_join(socket, "realtime:test", %{})
+      log =
+        capture_log(fn ->
+          assert {:error, %{reason: "JoinsRateLimitReached: Too many joins per second"}} =
+                   subscribe_and_join(socket, "realtime:test", %{})
+        end)
+
+      assert log =~ "JoinsRateLimitReached: Too many joins per second"
 
       tenant_id = tenant.external_id
 
@@ -1943,8 +1965,7 @@ defmodule RealtimeWeb.RealtimeChannelTest do
           assert reason =~ "timed out"
         end)
 
-      assert log =~ "MusterJoinError"
-      assert log =~ "timed out"
+      assert log =~ "MusterJoinError: timed out after 4000ms"
     end
   end
 
@@ -1967,8 +1988,11 @@ defmodule RealtimeWeb.RealtimeChannelTest do
           assert_process_down(socket.channel_pid)
         end)
 
-      assert log =~ "JwtSignerError"
-      assert log =~ "key-id-1"
+      message =
+        "Failed to generate JWT signer for key ID (kid) \"key-id-1\", check your JWT secret or JWKS configuration"
+
+      assert log =~ "JwtSignerError: #{message}"
+      assert log =~ "ChannelShutdown: #{message}"
     end
 
     test "connects with a Vercel OIDC token issued for this tenant", %{tenant: tenant} do
@@ -2006,6 +2030,7 @@ defmodule RealtimeWeb.RealtimeChannelTest do
                    subscribe_and_join(socket, "realtime:test", %{"access_token" => token})
         end)
 
+      assert log =~ "InvalidJWTToken: JWT claim `sub` is invalid"
       refute log =~ "UnknownErrorOnChannel"
     end
 
@@ -2129,16 +2154,21 @@ defmodule RealtimeWeb.RealtimeChannelTest do
       clean_table(db_conn, "realtime", "messages")
       create_rls_policies(db_conn, [:authenticated_read_broadcast], %{topic: "test"})
 
-      push(socket, "access_token", %{"access_token" => new_token})
+      log =
+        capture_log(fn ->
+          push(socket, "access_token", %{"access_token" => new_token})
 
-      assert_push "system", %{
-        extension: "system",
-        status: "error",
-        message: "You no longer have permission to read from this Channel topic: test"
-      }
+          assert_push "system", %{
+            extension: "system",
+            status: "error",
+            message: "You no longer have permission to read from this Channel topic: test"
+          }
 
-      # Channel closes
-      assert_process_down(socket.channel_pid)
+          # Channel closes
+          assert_process_down(socket.channel_pid)
+        end)
+
+      assert log =~ "ChannelShutdown: You no longer have permission to read from this Channel topic: test"
     end
 
     test "new valid access_token but Connect timed out", %{tenant: tenant} do
@@ -2167,7 +2197,7 @@ defmodule RealtimeWeb.RealtimeChannelTest do
           assert_process_down(channel_pid)
         end)
 
-      assert log =~ "Node request timeout"
+      assert log =~ "ChannelShutdown: Node request timeout"
     end
 
     test "new valid access_token but Connect had an error", %{tenant: tenant} do
@@ -2196,7 +2226,7 @@ defmodule RealtimeWeb.RealtimeChannelTest do
           assert_process_down(channel_pid)
         end)
 
-      assert log =~ "RPC call error: {:EXIT, :actual_error}"
+      assert log =~ "ChannelShutdown: RPC call error: {:EXIT, :actual_error}"
     end
 
     test "new broken access_token", %{tenant: tenant} do
@@ -2207,10 +2237,15 @@ defmodule RealtimeWeb.RealtimeChannelTest do
 
       new_token = "not even a JWT"
 
-      push(socket, "access_token", %{"access_token" => new_token})
+      log =
+        capture_log(fn ->
+          push(socket, "access_token", %{"access_token" => new_token})
 
-      # Channel closes
-      assert_process_down(channel_pid)
+          # Channel closes
+          assert_process_down(channel_pid)
+        end)
+
+      assert log =~ "ChannelShutdown: The token provided is not a valid JWT"
 
       assert_receive %Socket.Message{
         topic: "realtime:test",
@@ -2235,10 +2270,15 @@ defmodule RealtimeWeb.RealtimeChannelTest do
 
       new_token = Generators.generate_jwt_token(tenant, %{exp: System.system_time(:second) + 10_000})
 
-      push(socket, "access_token", %{"access_token" => new_token})
+      log =
+        capture_log(fn ->
+          push(socket, "access_token", %{"access_token" => new_token})
 
-      # Channel closes
-      assert_process_down(channel_pid)
+          # Channel closes
+          assert_process_down(channel_pid)
+        end)
+
+      assert log =~ "ChannelShutdown: Fields `role` and `exp` are required in JWT"
 
       assert_receive %Socket.Message{
         topic: "realtime:test",
@@ -2500,8 +2540,13 @@ defmodule RealtimeWeb.RealtimeChannelTest do
 
       assert {:ok, socket} = connect(UserSocket, %{}, conn_opts(tenant, api_key))
 
-      assert {:error, %{reason: "JwtSignatureError: " <> _}} =
-               subscribe_and_join(socket, "realtime:test", %{"access_token" => jwt})
+      log =
+        capture_log(fn ->
+          assert {:error, %{reason: "JwtSignatureError: " <> _}} =
+                   subscribe_and_join(socket, "realtime:test", %{"access_token" => jwt})
+        end)
+
+      assert log =~ "JwtSignatureError: Failed to validate JWT signature"
     end
 
     @tag :client_contract
@@ -2511,7 +2556,12 @@ defmodule RealtimeWeb.RealtimeChannelTest do
 
       expect(RealtimeWeb.ChannelsAuthorization, :authorize_conn, fn _, _, _, _ -> {:error, :error_generating_signer} end)
 
-      assert {:error, %{reason: "JwtSignerError: " <> _}} = subscribe_and_join(socket, "realtime:test", %{})
+      log =
+        capture_log(fn ->
+          assert {:error, %{reason: "JwtSignerError: " <> _}} = subscribe_and_join(socket, "realtime:test", %{})
+        end)
+
+      assert log =~ "JwtSignerError: Failed to generate JWT signer, check your JWT secret or JWKS configuration"
     end
 
     test "access_token has exp and iat in decimal format", %{tenant: tenant} do
@@ -2668,7 +2718,7 @@ defmodule RealtimeWeb.RealtimeChannelTest do
                    subscribe_and_join(socket, "realtime:test", %{"access_token" => jwt})
         end)
 
-      assert log =~ "InvalidJWTToken: Token has expired"
+      assert log =~ ~r/InvalidJWTToken: Token has expired \d+ seconds ago/
       assert log =~ "sub=#{sub}"
     end
   end
@@ -2900,7 +2950,9 @@ defmodule RealtimeWeb.RealtimeChannelTest do
           assert_process_down(channel_pid)
         end)
 
-      assert log =~ "JwtSignerError"
+      message = "Failed to generate JWT signer, check your JWT secret or JWKS configuration"
+      assert log =~ "JwtSignerError: #{message}"
+      assert log =~ "ChannelShutdown: #{message}"
 
       assert_receive %Socket.Message{
         event: "system",
@@ -2950,7 +3002,13 @@ defmodule RealtimeWeb.RealtimeChannelTest do
 
       expect(Connect, :lookup_or_start_connection, fn _ -> {:error, :tenant_suspended} end)
 
-      assert {:error, %{reason: "RealtimeDisabledForTenant: " <> _}} = subscribe_and_join(socket, "realtime:test", %{})
+      log =
+        capture_log(fn ->
+          assert {:error, %{reason: "RealtimeDisabledForTenant: " <> _}} =
+                   subscribe_and_join(socket, "realtime:test", %{})
+        end)
+
+      assert log =~ "RealtimeDisabledForTenant: Realtime disabled for this tenant"
     end
 
     @tag :client_contract
@@ -2960,8 +3018,13 @@ defmodule RealtimeWeb.RealtimeChannelTest do
 
       expect(Connect, :lookup_or_start_connection, fn _ -> {:error, :connect_rate_limit_reached} end)
 
-      assert {:error, %{reason: "DatabaseConnectionRateLimitReached: " <> _}} =
-               subscribe_and_join(socket, "realtime:test", %{})
+      log =
+        capture_log(fn ->
+          assert {:error, %{reason: "DatabaseConnectionRateLimitReached: " <> _}} =
+                   subscribe_and_join(socket, "realtime:test", %{})
+        end)
+
+      assert log =~ "DatabaseConnectionRateLimitReached: Too many database connections attempts per second"
     end
 
     test "unsuccessful connection halts join", %{tenant: tenant} do
@@ -2984,8 +3047,13 @@ defmodule RealtimeWeb.RealtimeChannelTest do
       jwt = Generators.generate_jwt_token(tenant)
       {:ok, %Socket{} = socket} = connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, jwt))
 
-      assert {:error, %{reason: "UnableToConnectToProject: Realtime was unable to connect to the project database"}} =
-               subscribe_and_join(socket, "realtime:test", %{"config" => %{"private" => true}})
+      log =
+        capture_log(fn ->
+          assert {:error, %{reason: "UnableToConnectToProject: Realtime was unable to connect to the project database"}} =
+                   subscribe_and_join(socket, "realtime:test", %{"config" => %{"private" => true}})
+        end)
+
+      assert log =~ "UnableToConnectToProject: Realtime was unable to connect to the project database"
     end
 
     test "lack of connections halts join", %{tenant: tenant} do
@@ -3013,9 +3081,14 @@ defmodule RealtimeWeb.RealtimeChannelTest do
       jwt = Generators.generate_jwt_token(tenant)
       {:ok, %Socket{} = socket} = connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, jwt))
 
-      assert {:error,
-              %{reason: "DatabaseLackOfConnections: Database can't accept more connections, Realtime won't connect"}} =
-               subscribe_and_join(socket, "realtime:test", %{"config" => %{"private" => true}})
+      log =
+        capture_log(fn ->
+          assert {:error,
+                  %{reason: "DatabaseLackOfConnections: Database can't accept more connections, Realtime won't connect"}} =
+                   subscribe_and_join(socket, "realtime:test", %{"config" => %{"private" => true}})
+        end)
+
+      assert log =~ "DatabaseLackOfConnections: Database can't accept more connections, Realtime won't connect"
     end
   end
 
