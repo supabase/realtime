@@ -2,6 +2,10 @@ start_time = :os.system_time(:millisecond)
 
 alias Realtime.Api
 
+# Defines Peep.Test.insert_metric/4. Peep 5 removed Peep.insert_metric/4 and ships this
+# helper with its shared storage suite instead.
+Code.require_file("../deps/peep/test/shared/test_helpers.ex", __DIR__)
+
 # USE_EXTERNAL_TENANT_DB=true swaps per-test docker containers for pre-existing servers listed
 # in EXTERNAL_TENANT_DB_PORTS. Resolved once here; the rest read Backend.current().
 backend = TestTenantDb.Backend.resolve!()

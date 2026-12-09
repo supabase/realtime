@@ -7,7 +7,7 @@ defmodule Realtime.Monitoring.TenantRegionLabelTest do
     tenant_metrics =
       for collector <- @collectors,
           persistent = Peep.Persistent.fetch(collector.__metrics_collector_name__()),
-          {_id, metric} <- Peep.Persistent.ids_to_metrics(persistent),
+          metric <- Tuple.to_list(Peep.Persistent.ids_to_metrics(persistent)),
           :tenant in metric.tags,
           do: metric
 

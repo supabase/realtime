@@ -103,7 +103,7 @@ defmodule Realtime.MixProject do
       {:libcluster_postgres, "~> 0.2"},
       {:uuid, "~> 1.1"},
       {:prom_ex, "~> 1.10"},
-      {:peep, "~> 4.4.0"},
+      {:peep, "~> 5.1", override: true},
       {:joken, "~> 2.6"},
       {:nimble_zta, "~> 0.1"},
       {:ex_json_schema, "~> 0.11"},

@@ -61,6 +61,11 @@ defmodule Realtime.Monitoring.Peep.PartitionedTables do
     }
   end
 
+  # Routing needs the tags, which `resolve/1` never sees, so the table is picked in
+  # `insert_metric/5`.
+  @impl true
+  def resolve(state), do: state
+
   @impl true
   def insert_metric({tids, routing_tag}, id, %Metrics.Counter{}, _value, %{} = tags) do
     tid = get_tid(tids, routing_tag, tags)
@@ -116,7 +121,7 @@ defmodule Realtime.Monitoring.Peep.PartitionedTables do
     |> Tuple.to_list()
     |> Enum.flat_map(&:ets.tab2list/1)
     |> Enum.reduce(%{}, fn {{id, tags}, value}, acc ->
-      %{^id => metric} = itm
+      metric = elem(itm, id)
       put_in(acc, [Access.key(metric, %{}), tags], to_value(value))
     end)
   end
