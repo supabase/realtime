@@ -313,6 +313,7 @@ defmodule RealtimeWeb.UserSocketTest do
           {:too_many_connections, 429, "Too many connected users"},
           {:too_many_node_joins, 429, "Too many joins per second"}
         ] do
+      @tag :client_contract
       test "maps #{reason} to a #{status} JSON response" do
         conn = UserSocket.handle_error(conn(:get, "/socket/websocket"), unquote(reason))
 

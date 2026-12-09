@@ -254,6 +254,7 @@ defmodule Realtime.Integration.RtChannel.BroadcastTest do
     end
 
     @tag policies: [:authenticated_read_broadcast_and_presence]
+    @tag :client_contract
     test "private broadcast with ack and no write permissions replies with an unauthorized error", %{
       tenant: tenant,
       topic: topic,
@@ -272,14 +273,16 @@ defmodule Realtime.Integration.RtChannel.BroadcastTest do
       assert_receive %Message{
                        topic: ^topic,
                        event: "phx_reply",
-                       payload: %{"response" => %{"error" => "unauthorized"}, "status" => "error"}
+                       payload: %{"response" => response, "status" => "error"}
                      },
                      500
 
+      assert response == %{"error" => "unauthorized"}
       refute_receive %Message{event: "broadcast", payload: ^payload, topic: ^topic}, 500
     end
 
     @tag policies: []
+    @tag :client_contract
     test "private broadcast with valid channel and no read permissions won't join", %{
       tenant: tenant,
       topic: topic,
@@ -545,6 +548,7 @@ defmodule Realtime.Integration.RtChannel.BroadcastTest do
     end
 
     @tag serializer: RealtimeWeb.Socket.V2Serializer
+    @tag :client_contract
     test "asking to persist on a topic the policy denies is delivered, not stored, and acks the error", %{
       tenant: tenant,
       db_conn: db_conn,
@@ -619,6 +623,7 @@ defmodule Realtime.Integration.RtChannel.BroadcastTest do
     end
 
     @tag serializer: RealtimeWeb.Socket.V2Serializer
+    @tag :client_contract
     test "dropping the persistence policy stops new broadcasts from being stored", %{
       tenant: tenant,
       db_conn: db_conn,
