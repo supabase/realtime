@@ -28,8 +28,8 @@ defmodule RealtimeWeb.RealtimeChannel.MessageDispatcher do
   This dispatch function caches encoded messages if fastlane is used and it can conditionally log.
 
   Non presence messages delivered through fastlane are counted in bulk against the tenant's events
-  rate counter. Channel processes are only messaged (`:check_rate_counter`) when that counter has
-  triggered its limit, so they can shut down, or when it is not running, so they can restart it.
+  rate counter for reporting. The dispatcher does not enforce the limit. When that counter is not
+  running on this node, one delivered channel process gets `:ensure_rate_counter` so it can start it.
 
   fastlane_pid is the actual socket transport pid
   """
@@ -39,6 +39,7 @@ defmodule RealtimeWeb.RealtimeChannel.MessageDispatcher do
           Broadcast.t()
           | UserBroadcast.t()
           | {:tb, String.t(), Broadcast.t() | UserBroadcast.t()}
+          | {:tb, String.t(), Realtime.Broadcast.Metrics.stamped(Broadcast.t() | UserBroadcast.t())}
         ) :: :ok
   # Broadcast messages are tagged with their tenant_id by RealtimeWeb.TenantBroadcaster so the
   # receiving node can attribute the fan-out before delivery. Strip the tag here so every
@@ -46,8 +47,19 @@ defmodule RealtimeWeb.RealtimeChannel.MessageDispatcher do
   def dispatch(subscribers, from, {:tb, _tenant_id, %Broadcast{event: @presence_diff} = msg}),
     do: dispatch(subscribers, from, msg)
 
-  def dispatch(subscribers, from, {:tb, tenant_id, msg}),
-    do: do_dispatch(subscribers, from, msg, tenant_id)
+  def dispatch(subscribers, from, {:tb, tenant_id, {:delivery_stamp, sent_at, origin_node, msg}}) do
+    received_at = System.system_time(:microsecond)
+
+    if do_dispatch(subscribers, from, msg, tenant_id) > 0,
+      do: Realtime.Broadcast.Metrics.record(tenant_id, sent_at, origin_node, received_at)
+
+    :ok
+  end
+
+  def dispatch(subscribers, from, {:tb, tenant_id, msg}) do
+    do_dispatch(subscribers, from, msg, tenant_id)
+    :ok
+  end
 
   def dispatch(subscribers, from, %Broadcast{event: @presence_diff} = original_msg) do
     {msg, envelopes} = Realtime.Presence.Metrics.strip_diff(original_msg)
@@ -98,33 +110,38 @@ defmodule RealtimeWeb.RealtimeChannel.MessageDispatcher do
     :ok
   end
 
-  def dispatch(subscribers, from, msg), do: do_dispatch(subscribers, from, msg, tenant_id(subscribers))
+  def dispatch(subscribers, from, msg) do
+    do_dispatch(subscribers, from, msg, tenant_id(subscribers))
+    :ok
+  end
 
+  # Returns the number of fastlane subscribers the message was sent to
   defp do_dispatch(subscribers, from, msg, tenant_id) do
     message_id = message_id(msg)
     broadcast? = broadcast?(msg)
-    check_rate_counter? = check_rate_counter?(tenant_id)
+    ensure_rate_counter? = rate_counter_missing?(tenant_id)
 
-    {_encoded_cache, count} =
-      Enum.reduce(subscribers, {%{}, 0}, fn
+    {_encoded_cache, count, _ensure_rate_counter?} =
+      Enum.reduce(subscribers, {%{}, 0, ensure_rate_counter?}, fn
         {pid, _}, acc when pid == from ->
           acc
 
         {pid,
          {:rc_fastlane, fastlane_pid, serializer, join_topic, log_level, tenant_id, replayed_message_ids,
           _presence_read?, broadcast_read?}},
-        {encoded_cache, count} = acc ->
+        {encoded_cache, count, ensure_rate_counter?} = acc ->
           if (broadcast? and broadcast_read? != true) or already_replayed?(message_id, replayed_message_ids) do
             acc
           else
-            if check_rate_counter?, do: send(pid, :check_rate_counter)
+            # One channel is enough to start the counter again
+            if ensure_rate_counter?, do: send(pid, :ensure_rate_counter)
 
             maybe_log(log_level, join_topic, msg, tenant_id)
 
             encoded_cache =
               fastlane_dispatch(msg, fastlane_pid, serializer, join_topic, encoded_cache, tenant_id, log_level)
 
-            {encoded_cache, count + 1}
+            {encoded_cache, count + 1, false}
           end
 
         {pid, _}, acc ->
@@ -134,7 +151,7 @@ defmodule RealtimeWeb.RealtimeChannel.MessageDispatcher do
 
     increment_events_counter(tenant_id, count)
 
-    :ok
+    count
   end
 
   defp broadcast?(%UserBroadcast{}), do: true
@@ -206,15 +223,13 @@ defmodule RealtimeWeb.RealtimeChannel.MessageDispatcher do
   defp tenant_id([{_pid, {:rc_fastlane, _, _, _, _, tenant_id, _, _, _}} | _]), do: tenant_id
   defp tenant_id(_), do: nil
 
-  defp check_rate_counter?(tenant_id) when is_binary(tenant_id) do
-    case tenant_id |> Realtime.Tenants.events_per_second_key() |> Realtime.RateCounter.find() do
-      {:ok, %{limit: %{triggered: true}}} -> true
-      {:ok, _} -> false
-      {:error, :not_found} -> true
-    end
+  defp rate_counter_missing?(tenant_id) when is_binary(tenant_id) do
+    tenant_id
+    |> Realtime.Tenants.events_per_second_key()
+    |> Realtime.RateCounter.find() == {:error, :not_found}
   end
 
-  defp check_rate_counter?(_tenant_id), do: false
+  defp rate_counter_missing?(_tenant_id), do: false
 
   defp increment_events_counter(tenant_id, count) when is_binary(tenant_id) and count > 0 do
     tenant_id

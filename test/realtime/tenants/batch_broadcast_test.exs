@@ -6,7 +6,6 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
 
   import Ecto.Query, only: [from: 2]
 
-  alias Realtime.FeatureFlags
   alias Realtime.Api.Message
   alias Realtime.Database
   alias Realtime.GenCounter
@@ -287,6 +286,47 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
     end
   end
 
+  describe "telemetry" do
+    setup %{tenant: tenant} do
+      {:ok, db_conn} = Database.connect(tenant, "realtime_test", :stop)
+      %{db_conn: db_conn}
+    end
+
+    test "a private broadcast emits the write check and the payload size with the tenant region", %{
+      tenant: tenant,
+      db_conn: db_conn
+    } do
+      topic = random_string()
+      sub = random_string()
+      role = "authenticated"
+      external_id = tenant.external_id
+      payload_size = [:realtime, :tenants, :payload, :size]
+      write_check = [:realtime, :tenants, :write_authorization_check]
+      ref = :telemetry_test.attach_event_handlers(self(), [payload_size, write_check])
+
+      create_rls_policies(db_conn, [:authenticated_write_broadcast], %{topic: topic})
+      expect(Connect, :lookup_or_start_connection, fn _ -> {:ok, db_conn} end)
+
+      auth_params = %{
+        tenant_id: external_id,
+        topic: topic,
+        headers: [{"header-1", "value-1"}],
+        claims: %{"sub" => sub, "role" => role, "exp" => Joken.current_time() + 1_000},
+        role: role,
+        sub: sub
+      }
+
+      messages = %{messages: [%{topic: topic, payload: %{"data" => "private"}, event: "event1", private: true}]}
+
+      assert :ok = broadcast(auth_params, tenant, messages, false)
+
+      assert_receive {^write_check, ^ref, _, %{tenant: ^external_id, tenant_region: "us-east-1"}}
+
+      assert_receive {^payload_size, ^ref, _,
+                      %{tenant: ^external_id, tenant_region: "us-east-1", message_type: :broadcast}}
+    end
+  end
+
   describe "mixed public and private messages" do
     setup %{tenant: tenant} do
       {:ok, db_conn} = Database.connect(tenant, "realtime_test", :stop)
@@ -411,6 +451,54 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
     end
   end
 
+  describe "private-only tenant" do
+    test "refuses the whole batch when one message is public, before it counts", %{tenant: tenant} do
+      tenant = %{tenant | private_only: true}
+
+      messages = %{
+        messages: [
+          %{topic: random_string(), payload: %{"data" => "test1"}, event: "event1", private: true},
+          %{topic: random_string(), payload: %{"data" => "test2"}, event: "event2"}
+        ]
+      }
+
+      reject(&Authorization.get_write_authorizations/3)
+      reject(&GenCounter.add/1)
+      reject(&TenantBroadcaster.pubsub_broadcast/5)
+
+      assert {{:error, :forbidden, "This project only allows private channels"},
+              [{:rejected, :batch_rejected}, {:rejected, :private_only}]} =
+               BatchBroadcast.broadcast(nil, tenant, messages, false)
+    end
+
+    test "refuses public messages from a super user", %{tenant: tenant} do
+      tenant = %{tenant | private_only: true}
+      messages = %{messages: [%{topic: random_string(), payload: %{"data" => "test"}, event: "event1"}]}
+
+      reject(&TenantBroadcaster.pubsub_broadcast/5)
+
+      assert {:error, :forbidden, "This project only allows private channels"} =
+               broadcast(nil, tenant, messages, true)
+    end
+
+    test "broadcasts private messages", %{tenant: tenant} do
+      tenant = %{tenant | private_only: true}
+
+      messages = %{
+        messages: [%{topic: random_string(), payload: %{"data" => "test"}, event: "event1", private: true}]
+      }
+
+      expect(GenCounter, :add, fn _ -> :ok end)
+
+      expect(TenantBroadcaster, :pubsub_broadcast, fn _, topic, _, _, _ ->
+        assert String.contains?(topic, "-private")
+        :ok
+      end)
+
+      assert {:ok, [:success]} = BatchBroadcast.broadcast(nil, tenant, messages, true)
+    end
+  end
+
   describe "rate limiting" do
     test "rejects broadcast when rate limit is exceeded", %{tenant: tenant} do
       events_per_second_rate = Tenants.events_per_second_rate(tenant)
@@ -501,11 +589,6 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
 
   describe "message persistence" do
     setup %{tenant: tenant} do
-      stub(FeatureFlags, :enabled?, fn
-        "broadcast_persistence", _tenant_id -> true
-        flag, tenant_id -> call_original(FeatureFlags, :enabled?, [flag, tenant_id])
-      end)
-
       {:ok, db_conn} = Database.connect(tenant, "realtime_test", :stop)
       Tenants.create_messages_partitions(db_conn)
 

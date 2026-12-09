@@ -51,7 +51,7 @@ defmodule RealtimeWeb.MetricsControllerTest do
     {"realtime_channel_events", "realtime_channel_events", [tenant: "test_tenant"]},
     {"realtime_channel_presence_events", "realtime_channel_presence_events", [tenant: "test_tenant"]},
     {"realtime_channel_db_events", "realtime_channel_db_events", [tenant: "test_tenant"]},
-    {"realtime_channel_joins", "realtime_channel_joins", [tenant: "test_tenant"]},
+    {"realtime_channel_joins", "realtime_channel_joins", [tenant: "test_tenant", tenant_region: "us-east-1"]},
     {"realtime_channel_input_bytes", "realtime_channel_input_bytes", [tenant: "test_tenant"]},
     {"realtime_channel_output_bytes", "realtime_channel_output_bytes", [tenant: "test_tenant"]},
     # Per-tenant distributions — value lives under _count suffix
@@ -68,8 +68,10 @@ defmodule RealtimeWeb.MetricsControllerTest do
     {"realtime_tenants_broadcast_from_database_latency_inserted_at",
      "realtime_tenants_broadcast_from_database_latency_inserted_at_count", [tenant: "test_tenant"]},
     {"realtime_tenants_replay", "realtime_tenants_replay_count", [tenant: "test_tenant"]},
+    {"realtime_broadcast_replay_messages", "realtime_broadcast_replay_messages", [tenant: "test_tenant"]},
     # Per-tenant errors
-    {"realtime_channel_error", "realtime_channel_error", [code: "TestError", tenant: "test_tenant"]}
+    {"realtime_channel_error", "realtime_channel_error",
+     [code: "TestError", tenant: "test_tenant", tenant_region: "us-east-1"]}
   ]
 
   # `beam_system_schedulers_online_info` (which we check for)
@@ -86,13 +88,13 @@ defmodule RealtimeWeb.MetricsControllerTest do
 
   # Fires every telemetry event needed to populate all event-based metrics
   defp fire_all_tenant_events do
-    tenant_meta = %{tenant: "test_tenant"}
+    tenant_meta = %{tenant: "test_tenant", tenant_region: "us-east-1"}
 
-    :telemetry.execute([:realtime, :channel, :error], %{count: 1}, %{code: "TestError", tenant: "test_tenant"})
+    :telemetry.execute([:realtime, :channel, :error], %{count: 1}, Map.put(tenant_meta, :code, "TestError"))
     :telemetry.execute([:realtime, :rate_counter, :channel, :events], %{sum: 5}, tenant_meta)
     :telemetry.execute([:realtime, :rate_counter, :channel, :presence_events], %{sum: 3}, tenant_meta)
     :telemetry.execute([:realtime, :rate_counter, :channel, :db_events], %{sum: 2}, tenant_meta)
-    :telemetry.execute([:realtime, :rate_counter, :channel, :joins], %{sum: 1}, tenant_meta)
+    :telemetry.execute([:realtime, :channel, :joins], %{count: 1}, tenant_meta)
     :telemetry.execute([:realtime, :channel, :input_bytes], %{size: 1024}, tenant_meta)
     :telemetry.execute([:realtime, :channel, :output_bytes], %{size: 2048}, tenant_meta)
 
@@ -112,7 +114,7 @@ defmodule RealtimeWeb.MetricsControllerTest do
       tenant_meta
     )
 
-    :telemetry.execute([:realtime, :tenants, :replay], %{latency: 20}, tenant_meta)
+    :telemetry.execute([:realtime, :broadcast, :replay], %{latency: 20, messages: 3}, tenant_meta)
     :telemetry.execute([:realtime, :rpc], %{latency: 5}, %{success: true, mechanism: :erpc})
 
     :telemetry.execute([:phoenix, :channel_joined], %{}, %{

@@ -113,7 +113,11 @@ defmodule Realtime.Tenants.Migrations do
     {20_261_022_120_000, Migrations.MessagesReplayIndex},
     {20_261_027_120_000, Migrations.HashSubscriptionFiltersIndex},
     {20_261_029_120_000, Migrations.RevokeSchemaMigrationsGrants},
-    {20_261_103_130_000, Migrations.FilterOnRawWalValues}
+    {20_261_103_130_000, Migrations.FilterOnRawWalValues},
+    {20_261_107_120_000, Migrations.BroadcastSendNonObjectPayloads},
+    {20_261_111_120_000, Migrations.AuthorizeWritesSkipSelect},
+    {20_261_203_120_000, Migrations.KeepCharAndBitLengthInCasts},
+    {20_261_207_120_000, Migrations.FixApplyRlsVisibilityRescan}
   ]
 
   defstruct [:tenant_external_id, :settings, migrations_ran: 0]
@@ -196,6 +200,7 @@ defmodule Realtime.Tenants.Migrations do
   end
 
   def init(%__MODULE__{tenant_external_id: tenant_external_id, settings: settings, migrations_ran: migrations_ran}) do
+    Process.set_label({__MODULE__, tenant_external_id})
     Logger.metadata(external_id: tenant_external_id, project: tenant_external_id)
 
     case migrate(tenant_external_id, settings, migrations_ran) do

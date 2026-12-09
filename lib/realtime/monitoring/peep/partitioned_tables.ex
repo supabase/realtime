@@ -19,6 +19,8 @@ defmodule Realtime.Monitoring.Peep.PartitionedTables do
       {Realtime.Monitoring.Peep.PartitionedTables, [tables: 4, routing_tag: :tenant_id]}
   """
 
+  require Peep.Storage.Atomics
+
   alias Peep.Storage
   alias Telemetry.Metrics
 
@@ -36,7 +38,7 @@ defmodule Realtime.Monitoring.Peep.PartitionedTables do
     ets_opts = [
       :public,
       read_concurrency: false,
-      write_concurrency: true,
+      write_concurrency: :auto,
       decentralized_counters: true
     ]
 
@@ -58,6 +60,9 @@ defmodule Realtime.Monitoring.Peep.PartitionedTables do
       memory: memory * :erlang.system_info(:wordsize)
     }
   end
+
+  @impl true
+  def resolve(state), do: state
 
   @impl true
   def insert_metric({tids, routing_tag}, id, %Metrics.Counter{}, _value, %{} = tags) do
@@ -107,40 +112,17 @@ defmodule Realtime.Monitoring.Peep.PartitionedTables do
   end
 
   @impl true
-  def get_all_metrics({tids, _routing_tag}, %Peep.Persistent{ids_to_metrics: itm}) do
+  def get_all_metrics({tids, _routing_tag}, persistent) do
+    itm = Peep.Persistent.ids_to_metrics(persistent)
+
     tids
     |> Tuple.to_list()
     |> Enum.flat_map(&:ets.tab2list/1)
     |> Enum.reduce(%{}, fn {{id, tags}, value}, acc ->
-      %{^id => metric} = itm
+      metric = elem(itm, id)
       put_in(acc, [Access.key(metric, %{}), tags], to_value(value))
     end)
   end
-
-  @impl true
-  def get_metric({tids, routing_tag}, id, %Metrics.Distribution{}, tags) do
-    tid = get_tid(tids, routing_tag, tags)
-    key = {id, tags}
-
-    case :ets.lookup(tid, key) do
-      [] -> nil
-      [{_key, atomics}] -> Storage.Atomics.values(atomics)
-    end
-  end
-
-  def get_metric({tids, routing_tag}, id, metric, tags) do
-    tid = get_tid(tids, routing_tag, tags)
-    key = {id, tags}
-
-    case :ets.lookup(tid, key) do
-      [] -> empty_value(metric)
-      [{_, value}] -> value
-    end
-  end
-
-  defp empty_value(%Metrics.Counter{}), do: 0
-  defp empty_value(%Metrics.Sum{}), do: 0
-  defp empty_value(%Metrics.LastValue{}), do: nil
 
   @impl true
   def prune_tags({tids, routing_tag}, patterns) do
@@ -163,6 +145,6 @@ defmodule Realtime.Monitoring.Peep.PartitionedTables do
     end
   end
 
-  defp to_value(%Storage.Atomics{} = atomics), do: Storage.Atomics.values(atomics)
+  defp to_value(Storage.Atomics.atomic() = atomics), do: Storage.Atomics.values(atomics)
   defp to_value(value), do: value
 end

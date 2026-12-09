@@ -7,15 +7,6 @@ defmodule Rollcall.Tracker do
   node and the view. It exchanges heartbeats with the trackers of the same scope
   on other nodes.
 
-  ## Not built yet
-
-  This module describes the finished design. The tracker does not yet do these
-  things:
-
-    * send a request
-    * reply to a request with a snapshot
-    * hold `sent`, the state at the last heartbeat
-
   ## Process monitoring
 
   The tracker always monitors a process that has an entry. The monitor tells
@@ -50,27 +41,82 @@ defmodule Rollcall.Tracker do
   The `:transport` option of `start_link/1` is `{module, opts}`. The default is
   `{Rollcall.Transport.Null, []}`.
 
+  ## Publisher
+
+  Each tracker starts one `Rollcall.Tracker.Publisher`. The tracker writes each
+  change to the view, then sends the change to the publisher. The publisher
+  calls `c:Rollcall.Transport.publish/3` once for each partition of the change.
+
+  The fan-out to the subscribers of a large partition takes a long time. The
+  publisher does it in its own process, so the fan-out does not delay the
+  calls, the ticks or the peer messages of the tracker. The publisher handles
+  the changes in the order that the tracker sent them.
+
+  The tracker and the publisher stop together. The publisher links to the
+  tracker, so a crash of the publisher stops the tracker. The publisher also
+  monitors the tracker. A linked process that does not trap exits ignores the
+  exit reason `:normal`, and the tracker stops with `:normal` when its grace
+  period ends.
+
+  The publisher has the process label `{:rollcall_publisher, scope}`.
+
   ## Heartbeat
 
-  A tick sends one snapshot of `local` to the peers and counts one quiet period
-  for each peer record. The `:heartbeat_period_in_ms` option of `start_link/1` sets the
-  time between ticks, in milliseconds. The default is 1500. 
+  A tick sends one heartbeat to the peers and counts one quiet period for each
+  peer record. The first heartbeat after the tracker starts is a snapshot of
+  `local`. Each later heartbeat is a diff: the net change since the previous
+  heartbeat. An entry that joined and left in that time is not in the diff. A
+  diff with no entry is the keepalive. The `:heartbeat_period_in_ms` option of
+  `start_link/1` sets the time between ticks, in milliseconds. The default is 1500. 
 
   A tracker that stops sends a goodbye from `terminate/2`. The tracker traps
   exits, so a supervisor shutdown also reaches `terminate/2`. The goodbye is a
-  snapshot with no entries, and a peer clears its replica when it arrives. 
+  snapshot with no entries, and a peer clears its replica when it arrives.
+
+  ## Requests
+
+  A peer is behind when a diff arrives that the tracker cannot apply. A tick
+  sends a request to the node of each peer that is behind. The tracker sends the
+  request again in each tick until a snapshot of the peer clears the flag. A lost
+  request needs no extra state.
+
+  The request goes through `c:Rollcall.Transport.send_to/3`. The tracker does not
+  wait for a reply. The reply arrives as a snapshot message, and the snapshot
+  rule of the peer applies it in the same way as a heartbeat snapshot.
+
+  A tracker that receives a request replies at once with a snapshot of `local` at
+  the current stamp. It sends the reply to the node of the requester. It replies
+  also when it holds no record for that node, and it creates no record. A reply
+  does not count as a heartbeat.
+
+  A tracker also broadcasts a request to the trackers of its scope when it
+  starts. Each peer replies as it does for any request, and it sets `replied` 
+  for the new tracker. The new tracker holds the state of each peer after one 
+  round trip. It does not wait for the first heartbeat of the peer. 
+
+  A tick that sends a diff also sends a snapshot to each peer whose reply is
+  newer than the last heartbeat and older than the current version. The diff
+  does not apply to that peer. The snapshot has the current stamp. It goes to
+  that peer only.
 
   ## Grace period
 
   A stop of a tracker costs work on every node. The tracker sends a goodbye
   snapshot. The next tracker has a new incarnation, so each peer replaces its
-  replica. The new tracker has no peers. It learns each peer from a heartbeat,
-  then asks for a snapshot. A scope that loses its last process and gets a new
+  replica. The new tracker has no peers. It broadcasts a hello, and each peer
+  replies with a snapshot. A scope that loses its last process and gets a new
   process soon after pays this cost on each cycle.
 
   The tracker waits for a grace period before it stops. It starts a timer when
   it holds no entry. A `track` cancels the timer. When the timer expires, the
-  tracker stops.
+  tracker asks the transport with `c:Rollcall.Transport.active?/1`. The
+  tracker stops when the transport is not active. It starts the timer again
+  when the transport is active. A transport that does not implement the
+  callback is not active.
+
+  The tracker holds the entries of its peers. A node that has listeners and no
+  entry of its own needs them. A stop would leave the listeners with no state
+  and no diffs.
 
   The cost of the wait is an idle tracker. It still sends a heartbeat in each
   period. The best length depends on the heartbeat period.
@@ -90,12 +136,23 @@ defmodule Rollcall.Tracker do
       the grace period started.
     * `:rollcall_tracker_stopped` - the timer expired. The tracker stops after
       the event.
-    * `:rollcall_tracker_heartbeat_sent` - a tick sent a snapshot. The event has
-      the keys `scope`, `origin`, `kind`, `version` and `refs`. `kind` is
-      `:snapshot`. `refs` lists the refs of the entries in the message.
+    * `:rollcall_tracker_heartbeat_sent` - a tick sent a heartbeat. The event has
+      the keys `scope`, `origin`, `kind` and `version`. `kind` is `:snapshot` or
+      `:diff`. A snapshot has the key `refs`: the refs of the entries in the
+      message. A diff has the keys `from`, `joins` and `leaves`. `from` is the
+      version of the previous heartbeat. `joins` and `leaves` list the refs.
     * `:rollcall_tracker_goodbye_sent` - the tracker sent the goodbye. The event
       has the keys `scope`, `origin` and `version`. The `version` is the version
       of the goodbye message.
+    * `:rollcall_tracker_request_sent` - a tick sent a request to a peer that is
+      behind. The event has the keys `scope` and `node`. The tracker emits one
+      event for each request.
+    * `:rollcall_tracker_reply_sent` - the tracker sent a snapshot to one peer,
+      as the reply to a request or as a targeted snapshot in a tick. The event
+      has the keys `scope`, `node`, `version`, `refs` and `trigger`. `node` is
+      the node of the peer. `version` is the version of the snapshot. `refs`
+      lists the refs of the entries in the snapshot. `trigger` is `:request`
+      for a reply to a request and `:tick` for a targeted snapshot.
     * `:rollcall_tracker_track` - a `track` call changed `local`. The event has
       the keys `pid`, `partition`, `key`, `version`, `joins` and `leaves`. The
       `version` is the version after the call. `joins` and `leaves` are lists of
@@ -122,21 +179,25 @@ defmodule Rollcall.Tracker do
 
   use GenServer, restart: :temporary
   use Snabbkaffex, only: :trace
-  alias Rollcall.Tracker.Entry
-  alias Rollcall.Tracker.Local
+  alias Rollcall.Metrics
   alias Rollcall.Tracker.Changes
+  alias Rollcall.Tracker.CommittedChanges
+  alias Rollcall.Tracker.Local
   alias Rollcall.Tracker.Messages
   alias Rollcall.Tracker.Peer
+  alias Rollcall.Tracker.Publisher
   alias Rollcall.Tracker.State
   alias Rollcall.Tracker.View
 
   @max_retries 3
+  @default_call_timeout :timer.seconds(5)
   @default_empty_grace_in_ms :timer.seconds(5)
   # Default to sending a heartbeat every 1.5 seconds
   @default_heartbeat_period_in_ms 1500
   # this how many heartbeat period before we assume a peer is dead
   @default_silence_threshold 10
   @default_transport {Rollcall.Transport.Null, []}
+  @publisher_max_entries 1000
 
   @init_options [:transport, :heartbeat_period_in_ms, :silence_threshold, :empty_grace_in_ms]
 
@@ -165,6 +226,10 @@ defmodule Rollcall.Tracker do
   The function sends the message again at most #{@max_retries} times. The limit
   stops an endless loop when a tracker exits without a reply. After the limit,
   the function exits with the reason of the last failure.
+
+  The option `:timeout` sets the milliseconds that the function waits for the
+  reply. The default is #{@default_call_timeout}. The function exits with
+  `{:timeout, _}` when the tracker does not reply in time. 
   """
   @spec track(
           Rollcall.name(),
@@ -177,24 +242,33 @@ defmodule Rollcall.Tracker do
         ) ::
           {:ok, Rollcall.ref()} | {:error, term()}
   def track(name, scope, pid, partition, key, meta, opts \\ []) when is_pid(pid) and is_map(meta) do
-    call_or_start(name, scope, {:track, pid, partition, key, meta, opts}, @max_retries)
+    timeout = Keyword.get(opts, :timeout, @default_call_timeout)
+
+    call_or_start(name, scope, {:track, pid, partition, key, meta, opts}, timeout, @max_retries)
   end
 
   # Calls the tracker for `scope`. Starts a tracker and sends the message again
   # when none runs, at most `retries` times.
-  defp call_or_start(name, scope, message, retries) do
-    GenServer.call(via(name, scope), message)
+  defp call_or_start(name, scope, message, timeout, retries) do
+    GenServer.call(via(name, scope), message, timeout)
   catch
     :exit, {reason, _} = caught when reason in @gone ->
       if retries == 0, do: exit(caught)
 
       case start(name, scope) do
-        :ok -> call_or_start(name, scope, message, retries - 1)
+        :ok -> call_or_start(name, scope, message, timeout, retries - 1)
         error -> error
       end
   end
 
-  defp start(name, scope) do
+  @doc """
+  Starts the tracker for `scope` in the instance `name`.
+
+  Returns `:ok` also when a tracker runs already. Call `Rollcall.ensure_started/2`
+  instead. It does not start a child when a tracker runs.
+  """
+  @spec start(Rollcall.name(), Rollcall.scope()) :: :ok | {:error, term()}
+  def start(name, scope) do
     # The options of the library, stored in the registry by `Rollcall.start_link/1`.
     {:ok, opts} = Registry.meta(name, :tracker_options)
     {:ok, tracker_supervisor} = Registry.meta(name, :tracker_supervisor)
@@ -216,17 +290,21 @@ defmodule Rollcall.Tracker do
 
   The function does not start a tracker. A tracker that starts only to find
   nothing to remove would stop again after the grace period.
+
+  The option `:timeout` works as it does for `track/7`.
   """
-  @spec untrack(Rollcall.name(), Rollcall.scope(), pid(), Rollcall.partition(), Rollcall.key()) :: :ok
-  def untrack(name, scope, pid, partition, key) do
-    call_if_running(name, scope, {:untrack, pid, partition, key}, :ok)
+  @spec untrack(Rollcall.name(), Rollcall.scope(), pid(), Rollcall.partition(), Rollcall.key(), Keyword.t()) :: :ok
+  def untrack(name, scope, pid, partition, key, opts \\ []) do
+    timeout = Keyword.get(opts, :timeout, @default_call_timeout)
+
+    call_if_running(name, scope, {:untrack, pid, partition, key}, timeout, :ok)
   end
 
   # Calls the tracker for `scope`. Returns `default` when no tracker runs, when
   # the tracker stops before it replies, or when the instance does not run.
-  defp call_if_running(name, scope, message, default) do
+  defp call_if_running(name, scope, message, timeout, default) do
     case lookup(name, scope) do
-      [{pid, _}] -> GenServer.call(pid, message)
+      [{pid, _}] -> GenServer.call(pid, message, timeout)
       [] -> default
     end
   catch
@@ -254,7 +332,7 @@ defmodule Rollcall.Tracker do
   """
   @spec get_state(Rollcall.name(), Rollcall.scope()) :: State.view() | nil
   def get_state(name, scope) do
-    call_if_running(name, scope, :get_state, nil)
+    call_if_running(name, scope, :get_state, @default_call_timeout, nil)
   end
 
   @doc """
@@ -272,9 +350,70 @@ defmodule Rollcall.Tracker do
   end
 
   @doc """
+  Returns the usage of the views of the running trackers. See `Rollcall.usage/2`.
+  """
+  @spec usage(Rollcall.name(), Rollcall.usage_buckets()) :: Rollcall.usage()
+  def usage(name, usage_buckets) do
+    empty = %{
+      scope_count: 0,
+      partition_count: 0,
+      entry_count_buckets: Map.new([:infinity | usage_buckets], &{&1, 0})
+    }
+
+    name
+    |> views()
+    |> Enum.reduce(empty, fn view, usage -> add_view(usage, View.partition_counts(view), usage_buckets) end)
+  end
+
+  # The Registry holds `nil` for a tracker that has not made its view yet. It removes the entry of an
+  # exited tracker after a short delay.
+  defp views(name) do
+    name
+    |> Registry.select([{{:_, :"$1", :"$2"}, [], [{{:"$1", :"$2"}}]}])
+    |> Enum.filter(fn {pid, view} -> view != nil and Process.alive?(pid) end)
+    |> Enum.map(fn {_pid, view} -> view end)
+  end
+
+  defp add_view(usage, partition_counts, _usage_buckets) when map_size(partition_counts) == 0, do: usage
+
+  defp add_view(usage, partition_counts, usage_buckets) do
+    buckets =
+      Enum.reduce(partition_counts, usage.entry_count_buckets, fn {_partition, count}, buckets ->
+        Map.update!(buckets, bucket_for(count, usage_buckets), &(&1 + 1))
+      end)
+
+    %{
+      usage
+      | scope_count: usage.scope_count + 1,
+        partition_count: usage.partition_count + map_size(partition_counts),
+        entry_count_buckets: buckets
+    }
+  end
+
+  defp bucket_for(count, usage_buckets), do: Enum.find(usage_buckets, :infinity, &(count <= &1))
+
+  @doc """
+  Returns the refs of the entries in the view of `scope`, by partition. See
+  `Rollcall.refs/2`.
+  """
+  @spec refs(Rollcall.name(), Rollcall.scope()) :: %{Rollcall.partition() => [Rollcall.ref()]}
+  def refs(name, scope) do
+    with_view(name, scope, fn view -> View.refs(view) end, %{})
+  end
+
+  @doc """
+  Returns the refs of the entries in `partition` of the view of `scope`. See
+  `Rollcall.refs/3`.
+  """
+  @spec refs(Rollcall.name(), Rollcall.scope(), Rollcall.partition()) :: [Rollcall.ref()]
+  def refs(name, scope, partition) do
+    with_view(name, scope, fn view -> View.refs(view, partition) end)
+  end
+
+  @doc """
   Returns every entry in the view of `scope`. See `Rollcall.state/2`.
   """
-  @spec state(Rollcall.name(), Rollcall.scope()) :: [Rollcall.scope_entry()]
+  @spec state(Rollcall.name(), Rollcall.scope()) :: [Rollcall.partitioned_entry()]
   def state(name, scope) do
     with_view(name, scope, fn view -> View.entries(view) end)
   end
@@ -288,11 +427,11 @@ defmodule Rollcall.Tracker do
     with_view(name, scope, fn view -> View.entries(view, partition) end)
   end
 
-  defp with_view(name, scope, fun) do
+  defp with_view(name, scope, fun, default \\ []) do
     case lookup(name, scope) do
-      [{_tracker, nil}] -> []
+      [{_tracker, nil}] -> default
       [{_tracker, view}] -> fun.(view)
-      _ -> []
+      _ -> default
     end
   end
 
@@ -348,18 +487,33 @@ defmodule Rollcall.Tracker do
   end
 
   @impl true
-  @spec init({Rollcall.scope(), keyword()}) :: {:ok, State.t()}
+  @spec init({Rollcall.scope(), keyword()}) :: {:ok, State.t(), {:continue, :hello}}
   def init({scope, opts}) do
     Process.set_label({:rollcall_tracker, scope})
 
     {transport_module, transport_opts} = Keyword.get(opts, :transport, @default_transport)
     {:ok, transport_state} = transport_module.init(scope, transport_opts)
 
+    heartbeat_period = Keyword.get(opts, :heartbeat_period_in_ms, @default_heartbeat_period_in_ms)
+    publisher_window = if heartbeat_period == :manual, do: -1, else: div(heartbeat_period, 10)
+
+    {:ok, publisher} =
+      Publisher.start_link(%{
+        scope: scope,
+        tracker: self(),
+        transport_module: transport_module,
+        transport_state: transport_state,
+        window_ms: publisher_window,
+        max_entries: @publisher_max_entries
+      })
+
     tp(:rollcall_tracker_joined, %{scope: scope, origin: self()})
 
     view = View.new()
 
     {_new, _old} = Registry.update_value(Keyword.fetch!(opts, :name), scope, fn _ -> view end)
+
+    {:reductions, reductions} = Process.info(self(), :reductions)
 
     state = %State{
       scope: scope,
@@ -368,9 +522,12 @@ defmodule Rollcall.Tracker do
       view: view,
       empty_grace_in_ms: Keyword.get(opts, :empty_grace_in_ms, @default_empty_grace_in_ms),
       silence_threshold: Keyword.get(opts, :silence_threshold, @default_silence_threshold),
-      heartbeat_period_in_ms: Keyword.get(opts, :heartbeat_period_in_ms, @default_heartbeat_period_in_ms),
+      heartbeat_period_in_ms: heartbeat_period,
       transport_module: transport_module,
-      transport_state: transport_state
+      transport_state: transport_state,
+      publisher: publisher,
+      reductions: reductions,
+      changes_since_last_tick: Changes.new()
     }
 
     # Trap exists in this process so we get terminate/2 callbacks and can send goodbye messages
@@ -383,7 +540,9 @@ defmodule Rollcall.Tracker do
       |> schedule_heartbeat()
       |> start_empty_timer()
 
-    {:ok, state}
+    :telemetry.execute(Metrics.tracker_start(), %{}, %{scope: scope})
+
+    {:ok, state, {:continue, :hello}}
   end
 
   # The messages that `track/7`, `untrack/5` and `get_state/2` send.
@@ -403,12 +562,12 @@ defmodule Rollcall.Tracker do
     ref = Keyword.get(opts, :ref) || random_ref()
 
     {changes, local} = Local.track(state.local, pid, partition, key, meta, ref)
+    committed = View.write(state.view, changes)
 
     state =
       state
       |> State.apply_changes(local, changes)
-      |> update_view(changes)
-      |> publish_changes(changes)
+      |> publish_changes(committed, :local)
       |> cancel_empty_timer()
       |> watch_pid(pid)
 
@@ -431,12 +590,12 @@ defmodule Rollcall.Tracker do
 
   def handle_call({:untrack, pid, partition, key}, _from, state) do
     {changes, local} = Local.untrack(state.local, pid, partition, key)
+    committed = View.write(state.view, changes)
 
     state =
       state
       |> State.apply_changes(local, changes)
-      |> update_view(changes)
-      |> publish_changes(changes)
+      |> publish_changes(committed, :local)
       |> maybe_unwatch(pid)
       |> start_empty_timer()
 
@@ -458,12 +617,23 @@ defmodule Rollcall.Tracker do
   end
 
   @impl true
+  def handle_continue(:hello, state) do
+    :ok = state.transport_module.broadcast(state.transport_state, Messages.request(self()))
+
+    {:noreply, state}
+  end
+
+  @impl true
   @spec handle_info(term(), State.t()) :: {:noreply, State.t()} | {:stop, :normal, State.t()}
   def handle_info({:timeout, ref, :empty_timeout}, %{empty_timer: ref} = state) do
     if Local.empty?(state.local) do
-      tp(:rollcall_tracker_stopped, %{scope: state.scope})
+      if transport_active?(state) do
+        {:noreply, start_empty_timer(%{state | empty_timer: nil})}
+      else
+        tp(:rollcall_tracker_stopped, %{scope: state.scope})
 
-      {:stop, :normal, state}
+        {:stop, :normal, state}
+      end
     else
       tp(:rollcall_tracker_stop_skipped, %{scope: state.scope})
 
@@ -471,14 +641,18 @@ defmodule Rollcall.Tracker do
     end
   end
 
+  def handle_info({:EXIT, publisher, reason}, %{publisher: publisher} = state) do
+    {:stop, reason, state}
+  end
+
   def handle_info({:DOWN, _ref, :process, pid, _reason}, state) do
     {changes, local} = Local.untrack_pid(state.local, pid)
+    committed = View.write(state.view, changes)
 
     state =
       state
       |> State.apply_changes(local, changes)
-      |> update_view(changes)
-      |> publish_changes(changes)
+      |> publish_changes(committed, :local)
       |> remove_monitor(pid)
       |> start_empty_timer()
 
@@ -488,13 +662,15 @@ defmodule Rollcall.Tracker do
   end
 
   def handle_info(:tick, state) do
-    state =
+    {
+      :noreply,
       state
+      |> send_targeted_snapshots()
       |> send_heartbeat()
-      |> tick_and_purge_peers()
+      |> tick_purge_and_request_snapshots_for_peers()
       |> schedule_heartbeat()
-
-    {:noreply, state}
+      |> emit_usage_metrics()
+    }
   end
 
   # In this catch all handle_info, we see if the message was a message from one
@@ -511,12 +687,29 @@ defmodule Rollcall.Tracker do
           scope != state.scope ->
             {:noreply, drop_message(state, :wrong_scope, scope, Messages.origin_node(msg))}
 
-          # Valid message from the same scope
-          true ->
-            origin = node(Messages.origin(msg))
-            new_state = deliver_message(state, origin, State.peer(state, origin), msg)
+          Messages.origin_node(msg) == node() ->
+            {:noreply, drop_message(state, :local_origin, state.scope, node())}
 
-            {:noreply, new_state}
+          # When we get a request we immediately reply with a snapshot.
+          # We then apply it to a peer if it exists, to treat a request
+          # as "Proof of Life"
+          Messages.kind(msg) == :request ->
+            origin = Messages.origin_node(msg)
+
+            state = send_snapshot(state, origin)
+
+            case apply_to_peer(state, origin, State.peer(state, origin), msg) do
+              {state, _} -> {:noreply, state}
+            end
+
+          # Valid, non-request message from the same scope
+          true ->
+            origin = Messages.origin_node(msg)
+
+            case apply_to_peer(state, origin, State.peer(state, origin), msg) do
+              {state, nil} -> {:noreply, state}
+              {state, committed} -> {:noreply, publish_changes(state, committed, :peer)}
+            end
         end
 
       _ ->
@@ -525,7 +718,7 @@ defmodule Rollcall.Tracker do
   end
 
   @impl true
-  def terminate(_reason, state) do
+  def terminate(reason, state) do
     # When terminating we send a goodbye message, which is an empty snapshot.
     #
     # We need to bump the version on a goodbye to make sure any peer holding our current
@@ -534,29 +727,50 @@ defmodule Rollcall.Tracker do
     {:stamp, _incarnation, goodbye_version} = stamp
     snapshot = Messages.snapshot(self(), stamp, [])
 
-    :ok = state.transport_module.heartbeat(state.transport_state, snapshot)
+    :telemetry.execute(Metrics.tracker_stop(), %{}, %{scope: state.scope, reason: reason})
+
+    :ok = state.transport_module.broadcast(state.transport_state, snapshot)
 
     tp(:rollcall_tracker_goodbye_sent, %{scope: state.scope, origin: self(), version: goodbye_version})
   end
 
-  # The transport does not send a message to its own node. The clause makes a
-  # tracker safe when it does.
-  defp deliver_message(state, node, _peer, _msg) when node == node() do
-    drop_message(state, :local_origin, state.scope, node)
+  # A request carries no state, so a request from an unknown node doesn't create a peer
+  defp apply_to_peer(state, _node, nil, {:request, _origin}), do: {state, nil}
+
+  defp apply_to_peer(state, node, nil, msg) do
+    measure_peer_apply(
+      fn ->
+        {peer, changes} = Peer.new(msg)
+        put_peer(state, node, peer, changes)
+      end,
+      state.scope,
+      node,
+      Messages.kind(msg)
+    )
   end
 
-  # A request carries no state, so a request from an unknown node creates no
-  # record.
-  defp deliver_message(state, _node, nil, {:request, _origin}), do: state
-
-  defp deliver_message(state, node, nil, msg) do
-    {peer, changes} = Peer.new(msg)
-    put_peer(state, node, peer, changes)
+  defp apply_to_peer(state, node, %Peer{} = peer, msg) do
+    measure_peer_apply(
+      fn ->
+        {peer, changes} = Peer.apply(peer, msg)
+        put_peer(state, node, peer, changes)
+      end,
+      state.scope,
+      node,
+      Messages.kind(msg)
+    )
   end
 
-  defp deliver_message(state, node, %Peer{} = peer, msg) do
-    {peer, changes} = Peer.apply(peer, msg)
-    put_peer(state, node, peer, changes)
+  defp measure_peer_apply(f, scope, node, kind) do
+    {duration, result} = :timer.tc(f, :native)
+
+    :telemetry.execute(
+      Metrics.tracker_heartbeat_apply(),
+      %{duration: duration},
+      %{scope: scope, node: node, kind: kind}
+    )
+
+    result
   end
 
   defp drop_message(state, reason, message_scope, origin_node) do
@@ -570,88 +784,246 @@ defmodule Rollcall.Tracker do
     state
   end
 
+  @spec put_peer(State.t(), node(), Peer.t(), Changes.t()) :: {State.t(), CommittedChanges.t()}
   defp put_peer(state, node, peer, changes) do
-    tp(:rollcall_tracker_peer_message, %{
-      scope: state.scope,
-      node: node,
-      joins: Changes.join_refs(changes),
-      leaves: Changes.leave_refs(changes),
-      behind: Peer.behind?(peer)
-    })
+    tp(
+      :rollcall_tracker_peer_message,
+      %{
+        scope: state.scope,
+        node: node,
+        joins: Changes.join_refs(changes),
+        leaves: Changes.leave_refs(changes),
+        behind: Peer.behind?(peer)
+      },
+      ignore_side_effects: true
+    )
 
-    state
-    |> State.put_peer(node, peer)
-    |> update_view(changes)
-    |> publish_changes(changes)
+    state = State.put_peer(state, node, peer)
+
+    {state,
+     if Changes.empty?(changes) do
+       nil
+     else
+       View.write(state.view, changes)
+     end}
   end
 
-  defp tick_and_purge_peers(%State{} = state) do
-    peers =
-      Enum.reduce(state.peers, %{}, fn
-        {node, peer}, kept ->
+  defp tick_purge_and_request_snapshots_for_peers(%State{} = state) do
+    {peers, overdue_count, max_silent_ticks, behind_nodes} =
+      Enum.reduce(state.peers, {%{}, 0, 0, []}, fn
+        {node, peer}, {kept, overdue_count, max_silent_ticks, behind_nodes} = acc ->
           case Peer.tick(peer, state.silence_threshold) do
             {:keep, peer} ->
-              Map.put(kept, node, peer)
+              {
+                Map.put(kept, node, peer),
+                if(Peer.overdue?(peer), do: overdue_count + 1, else: overdue_count),
+                if(Peer.empty?(peer), do: max_silent_ticks, else: max(max_silent_ticks, peer.silent_ticks)),
+                if(Peer.behind?(peer), do: [node | behind_nodes], else: behind_nodes)
+              }
 
             {:purge, changes} ->
-              state
-              |> update_view(changes)
-              |> publish_changes(changes)
+              committed = View.write(state.view, changes)
+              publish_changes(state, committed, :purge)
 
-              tp(:rollcall_tracker_peer_purged, %{
-                scope: state.scope,
-                node: node,
-                joins: Changes.join_refs(changes),
-                leaves: Changes.leave_refs(changes)
-              })
+              tp(
+                :rollcall_tracker_peer_purged,
+                %{
+                  scope: state.scope,
+                  node: node,
+                  joins: Changes.join_refs(changes),
+                  leaves: Changes.leave_refs(changes)
+                },
+                ignore_side_effects: true
+              )
 
-              kept
+              purge_count = length(Changes.leaves(changes))
+
+              :telemetry.execute(
+                Metrics.tracker_peer_purge(),
+                %{entries: purge_count},
+                %{node: node, scope: state.scope, stale: purge_count > 0}
+              )
+
+              acc
           end
       end)
 
-    %{state | peers: peers}
+    emit_peer_metric(state, peers, overdue_count, max_silent_ticks)
+
+    send_requests_for_behind_nodes(%{state | peers: peers}, behind_nodes)
   end
 
-  defp update_view(state, changes) do
-    View.write(state.view, changes)
+  defp emit_peer_metric(state, peers, overdue_count, max_silent_ticks) do
+    :telemetry.execute(
+      Metrics.tracker_peers(),
+      %{
+        count: map_size(peers),
+        overdue_count: overdue_count,
+        max_silent_ticks: max_silent_ticks
+      },
+      %{
+        scope: state.scope
+      }
+    )
+  end
+
+  defp emit_usage_metrics(state) do
+    {:memory, process_bytes} = Process.info(self(), :memory)
+    {:memory, publisher_bytes} = Process.info(state.publisher, :memory)
+    {:reductions, reductions} = Process.info(self(), :reductions)
+
+    :telemetry.execute(
+      Metrics.tracker_usage(),
+      %{
+        entries: :ets.info(state.view, :size),
+        process_bytes: process_bytes,
+        publisher_bytes: publisher_bytes,
+        ets_bytes: :ets.info(state.view, :memory) * :erlang.system_info(:wordsize),
+        reductions: reductions - state.reductions
+      },
+      %{scope: state.scope}
+    )
+
+    %{state | reductions: reductions}
+  end
+
+  defp transport_active?(state) do
+    function_exported?(state.transport_module, :active?, 1) and
+      state.transport_module.active?(state.transport_state)
+  end
+
+  defp publish_changes(state, %CommittedChanges{joins: [], leaves: []}, _source), do: state
+
+  defp publish_changes(state, %CommittedChanges{} = committed, source) do
+    Publisher.publish_changes(state.publisher, committed, source)
 
     state
   end
 
-  defp publish_changes(state, changes) do
-    for {partition, diff} <- Changes.partition_diffs(changes) do
-      :ok = state.transport_module.publish(state.transport_state, partition, diff)
+  defp send_targeted_snapshots(%State{replied: replied} = state) when map_size(replied) == 0, do: state
 
-      tp(
-        :rollcall_tracker_published,
-        %{
-          scope: state.scope,
-          partition: partition,
-          joins: diff |> elem(0) |> Enum.map(&elem(&1, 0)),
-          leaves: diff |> elem(1) |> Enum.map(&elem(&1, 0))
-        },
-        ignore_side_effects: true
-      )
+  defp send_targeted_snapshots(%State{replied: replied, last_tick_version: last_tick_version, version: now} = state) do
+    for {node, replied_version} <- replied, replied_version > last_tick_version and replied_version < now do
+      send_snapshot(state, node, trigger: :tick)
     end
 
     state
   end
 
   defp send_heartbeat(%State{} = state) do
-    local_entries = Local.entries(state.local)
+    kind = choose_heartbeat_kind(state)
 
-    snapshot_entries = Enum.map(local_entries, &Entry.to_wire_entry/1)
+    {duration, entry_count} = :timer.tc(fn -> do_send_heartbeat(state, kind) end, :native)
+
+    :telemetry.execute(Metrics.tracker_heartbeat_send(), %{duration: duration, entries: entry_count}, %{
+      scope: state.scope,
+      kind: kind
+    })
+
+    State.heartbeat_sent(state)
+  end
+
+  defp choose_heartbeat_kind(%State{} = state) do
+    if is_nil(state.last_tick_version) do
+      :snapshot
+    else
+      :diff
+    end
+  end
+
+  defp do_send_heartbeat(%State{} = state, :snapshot) do
+    local_ids = Local.ids(state.local)
+    snapshot_entries = View.fetch(state.view, local_ids)
+
     snapshot = Messages.snapshot(self(), State.current_stamp(state), snapshot_entries)
 
-    :ok = state.transport_module.heartbeat(state.transport_state, snapshot)
+    :ok = state.transport_module.broadcast(state.transport_state, snapshot)
 
-    tp(:rollcall_tracker_heartbeat_sent, %{
+    tp(
+      :rollcall_tracker_heartbeat_sent,
+      %{
+        scope: state.scope,
+        origin: self(),
+        kind: :snapshot,
+        version: state.version,
+        refs: Enum.map(Local.ids(state.local), &elem(&1, 1))
+      },
+      ignore_side_effects: true
+    )
+
+    length(snapshot_entries)
+  end
+
+  defp do_send_heartbeat(%State{changes_since_last_tick: changes} = state, :diff) do
+    joins = Changes.joins(changes)
+    leaves = Changes.leave_refs(changes)
+
+    diff = Messages.diff(self(), State.current_stamp(state), state.last_tick_version, joins, leaves)
+
+    :ok = state.transport_module.broadcast(state.transport_state, diff)
+
+    tp(
+      :rollcall_tracker_heartbeat_sent,
+      %{
+        scope: state.scope,
+        origin: self(),
+        kind: :diff,
+        from: state.last_tick_version,
+        version: state.version,
+        joins: Changes.join_refs(changes),
+        leaves: Changes.leave_refs(changes)
+      },
+      ignore_side_effects: true
+    )
+
+    length(joins) + length(leaves)
+  end
+
+  defp send_snapshot(%State{local: local} = state, destination, opts \\ []) do
+    {duration, entry_count} =
+      :timer.tc(
+        fn ->
+          snapshot_entries = View.fetch(state.view, Local.ids(local))
+          snapshot = Messages.snapshot(self(), State.current_stamp(state), snapshot_entries)
+
+          # This is fire and forget, we ignore the result of sending the snapshot,
+          # if the peer didn't get it they'll ask again.
+          state.transport_module.send_to(state.transport_state, destination, snapshot)
+
+          length(snapshot_entries)
+        end,
+        :native
+      )
+
+    :telemetry.execute(Metrics.tracker_reply_send(), %{duration: duration, entries: entry_count}, %{
       scope: state.scope,
-      origin: self(),
-      kind: :snapshot,
-      version: state.version,
-      refs: Enum.map(local_entries, & &1.ref)
+      node: destination,
+      trigger: Keyword.get(opts, :trigger, :request)
     })
+
+    tp(
+      :rollcall_tracker_reply_sent,
+      %{
+        scope: state.scope,
+        node: destination,
+        version: state.version,
+        refs: Enum.map(Local.ids(state.local), &elem(&1, 1)),
+        trigger: Keyword.get(opts, :trigger, :request)
+      },
+      ignore_side_effects: true
+    )
+
+    %{state | replied: Map.put(state.replied, destination, state.version)}
+  end
+
+  defp send_requests_for_behind_nodes(%State{scope: scope} = state, behind_nodes) do
+    for node <- behind_nodes do
+      state.transport_module.send_to(state.transport_state, node, Messages.request(self()))
+
+      :telemetry.execute(Metrics.tracker_request_send(), %{}, %{scope: scope, node: node})
+
+      tp(:rollcall_tracker_request_sent, %{scope: scope, node: node})
+    end
 
     state
   end

@@ -90,6 +90,7 @@ defmodule Realtime.Integration.RtChannel.PostgresChangesFiltersTest do
       assert_filter_delivers(tenant, "tags=eq.{a}", ["a"], "tags")
     end
 
+    @tag :client_contract
     test "delivers row matching all filters", %{tenant: tenant} do
       {socket, _} = get_connection(tenant, @serializer)
       topic = "realtime:any"

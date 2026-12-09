@@ -1,4 +1,5 @@
 defmodule Realtime.PromEx do
+  alias Realtime.PromEx.Plugins.BroadcastDelivery
   alias Realtime.PromEx.Plugins.ClientRequests
   alias Realtime.PromEx.Plugins.Distributed
   alias Realtime.PromEx.Plugins.GenRpc
@@ -6,8 +7,10 @@ defmodule Realtime.PromEx do
   alias Realtime.PromEx.Plugins.Muster
   alias Realtime.PromEx.Plugins.OsMon
   alias Realtime.PromEx.Plugins.Phoenix
+  alias Realtime.PromEx.Plugins.PolicyEval
   alias Realtime.PromEx.Plugins.Presence
-  alias Realtime.PromEx.Plugins.SqlLogex
+  alias Realtime.PromEx.Plugins.PresenceComparison
+  alias Realtime.PromEx.Plugins.Rollcall
   alias Realtime.PromEx.Plugins.TenantGlobal
   alias Realtime.PromEx.Plugins.Tenants
 
@@ -125,8 +128,11 @@ defmodule Realtime.PromEx do
       {GenRpc, poll_rate: poll_rate},
       {Muster, poll_rate: poll_rate},
       {Presence, poll_rate: presence_usage_poll_rate},
-      {SqlLogex, poll_rate: poll_rate},
-      ClientRequests
+      {Rollcall, poll_rate: poll_rate},
+      PresenceComparison,
+      {PolicyEval, poll_rate: poll_rate},
+      ClientRequests,
+      BroadcastDelivery
     ]
   end
 

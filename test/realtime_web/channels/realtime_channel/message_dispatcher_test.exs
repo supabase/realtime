@@ -117,9 +117,7 @@ defmodule RealtimeWeb.RealtimeChannel.MessageDispatcherTest do
 
       assert Agent.get(TestSerializer, & &1) == 1
 
-      assert_receive {:subscriber, :check_rate_counter}
-      assert_receive {:subscriber, :check_rate_counter}
-
+      assert_receive {:subscriber, :ensure_rate_counter}
       refute_receive _any
     end
 
@@ -186,7 +184,6 @@ defmodule RealtimeWeb.RealtimeChannel.MessageDispatcherTest do
       assert MessageDispatcher.dispatch(subscribers, from_pid, system) == :ok
 
       assert_receive {:encoded, %Broadcast{event: "system", topic: "realtime:topic"}}
-      assert_receive {:subscriber, :check_rate_counter}
     end
 
     test "strips the {:tb, tenant_id, msg} tenant tag before dispatching to fastlane subscribers" do
@@ -221,10 +218,9 @@ defmodule RealtimeWeb.RealtimeChannel.MessageDispatcherTest do
       assert_receive {:encoded, %Broadcast{event: "event", payload: %{data: "test"}, topic: "realtime:topic"}}
       assert Agent.get(TestSerializer, & &1) == 1
 
-      assert_receive {:subscriber, :check_rate_counter}
-
       # The {:tb, ...} wrapper never reaches subscribers
       refute_receive {:tb, _, _}
+      assert_receive {:subscriber, :ensure_rate_counter}
       refute_receive _any
     end
 
@@ -607,9 +603,7 @@ defmodule RealtimeWeb.RealtimeChannel.MessageDispatcherTest do
 
       assert Agent.get(TestSerializer, & &1) == 1
 
-      assert_receive {:subscriber, :check_rate_counter}
-      assert_receive {:subscriber, :check_rate_counter}
-
+      assert_receive {:subscriber, :ensure_rate_counter}
       refute_receive _any
     end
 
@@ -662,11 +656,7 @@ defmodule RealtimeWeb.RealtimeChannel.MessageDispatcherTest do
       assert_receive {:encoded, %Broadcast{event: "event", topic: "realtime:topic-b"}}
       assert_receive {:encoded, %Broadcast{event: "event", topic: "realtime:topic-b"}}
 
-      assert_receive {:subscriber, :check_rate_counter}
-      assert_receive {:subscriber, :check_rate_counter}
-      assert_receive {:subscriber, :check_rate_counter}
-      assert_receive {:subscriber, :check_rate_counter}
-
+      assert_receive {:subscriber, :ensure_rate_counter}
       refute_receive _any
     end
 
@@ -745,11 +735,7 @@ defmodule RealtimeWeb.RealtimeChannel.MessageDispatcherTest do
       # V2 is an array format
       assert Jason.decode!(message_v2) == [nil, nil, "realtime:topic", "event", %{"data" => "test"}]
 
-      assert_receive {:subscriber, :check_rate_counter}
-      assert_receive {:subscriber, :check_rate_counter}
-      assert_receive {:subscriber, :check_rate_counter}
-      assert_receive {:subscriber, :check_rate_counter}
-
+      assert_receive {:subscriber, :ensure_rate_counter}
       refute_receive _any
     end
 
@@ -839,11 +825,7 @@ defmodule RealtimeWeb.RealtimeChannel.MessageDispatcherTest do
                  "event123"
                >> <> encoded_metadata <> user_payload
 
-      assert_receive {:subscriber, :check_rate_counter}
-      assert_receive {:subscriber, :check_rate_counter}
-      assert_receive {:subscriber, :check_rate_counter}
-      assert_receive {:subscriber, :check_rate_counter}
-
+      assert_receive {:subscriber, :ensure_rate_counter}
       refute_receive _any
     end
 
@@ -924,11 +906,7 @@ defmodule RealtimeWeb.RealtimeChannel.MessageDispatcherTest do
                  "event123"
                >> <> encoded_metadata <> user_payload
 
-      assert_receive {:subscriber, :check_rate_counter}
-      assert_receive {:subscriber, :check_rate_counter}
-      assert_receive {:subscriber, :check_rate_counter}
-      assert_receive {:subscriber, :check_rate_counter}
-
+      assert_receive {:subscriber, :ensure_rate_counter}
       refute_receive _any
     end
   end
@@ -942,10 +920,10 @@ defmodule RealtimeWeb.RealtimeChannel.MessageDispatcherTest do
         })
 
       tenant_id = Ecto.UUID.generate()
-      rate_args = Realtime.Tenants.events_per_second_rate(tenant_id, 100)
-      {:ok, counter_pid} = Realtime.RateCounter.new(rate_args)
+      tenant_metadata = Realtime.Telemetry.tenant_metadata(tenant_id, "us-east-1")
+      rate_args = Realtime.Tenants.events_per_second_rate(tenant_metadata, 100)
       # Wait for the immediate first tick so it does not reset the count mid-test
-      :sys.get_state(counter_pid)
+      RateCounterHelper.new!(rate_args)
 
       subscriber_pid = spawn_subscriber(self())
 
@@ -986,7 +964,7 @@ defmodule RealtimeWeb.RealtimeChannel.MessageDispatcherTest do
       refute_receive {:subscriber, _}
     end
 
-    test "asks delivered channels to check the rate counter when the limit is triggered", %{
+    test "does not message channels when the limit is triggered", %{
       rate_args: rate_args,
       subscribers: subscribers
     } do
@@ -1000,8 +978,6 @@ defmodule RealtimeWeb.RealtimeChannel.MessageDispatcherTest do
       assert_receive {:encoded, %Broadcast{event: "broadcast"}}
       assert_receive {:encoded, %Broadcast{event: "broadcast"}}
       assert Realtime.GenCounter.get(rate_args.id) == 2
-      assert_receive {:subscriber, :check_rate_counter}
-      assert_receive {:subscriber, :check_rate_counter}
       refute_receive {:subscriber, _}
     end
   end
@@ -1016,15 +992,19 @@ defmodule RealtimeWeb.RealtimeChannel.MessageDispatcherTest do
 
       tenant_id = Ecto.UUID.generate()
 
+      subscriber_pid = spawn_subscriber(self())
+
       subscribers = [
-        {spawn_subscriber(self()),
+        {subscriber_pid,
+         {:rc_fastlane, self(), TestSerializer, "realtime:topic", :warning, tenant_id, MapSet.new(), true, true}},
+        {subscriber_pid,
          {:rc_fastlane, self(), TestSerializer, "realtime:topic", :warning, tenant_id, MapSet.new(), true, true}}
       ]
 
       %{tenant_id: tenant_id, subscribers: subscribers}
     end
 
-    test "asks delivered channels to check the rate counter so it gets restarted", %{
+    test "asks one delivered channel to start the counter", %{
       tenant_id: tenant_id,
       subscribers: subscribers
     } do
@@ -1036,10 +1016,12 @@ defmodule RealtimeWeb.RealtimeChannel.MessageDispatcherTest do
       assert MessageDispatcher.dispatch(subscribers, self(), msg) == :ok
 
       assert_receive {:encoded, %Broadcast{event: "broadcast"}}
-      assert_receive {:subscriber, :check_rate_counter}
-      assert Realtime.GenCounter.get(key) == 1
+      assert_receive {:encoded, %Broadcast{event: "broadcast"}}
+      assert_receive {:subscriber, :ensure_rate_counter}
+      assert Realtime.GenCounter.get(key) == 2
       # The dispatcher never starts the counter itself
       assert Realtime.RateCounter.find(key) == {:error, :not_found}
+      refute_receive {:subscriber, _}
     end
 
     test "tagged presence_diff goes through the presence path and is not counted as an event", %{
@@ -1048,12 +1030,41 @@ defmodule RealtimeWeb.RealtimeChannel.MessageDispatcherTest do
     } do
       msg = %Broadcast{topic: "some:other:topic", event: "presence_diff", payload: %{data: "test"}}
 
-      assert MessageDispatcher.dispatch(subscribers, self(), {:tb, tenant_id, msg}) == :ok
+      assert MessageDispatcher.dispatch(Enum.take(subscribers, 1), self(), {:tb, tenant_id, msg}) == :ok
 
       assert_receive {:encoded, %Broadcast{event: "presence_diff"}}
       assert Realtime.GenCounter.get(Realtime.Tenants.presence_events_per_second_key(tenant_id)) == 1
       assert Realtime.GenCounter.get(Realtime.Tenants.events_per_second_key(tenant_id)) == 0
       refute_receive {:subscriber, _}
+    end
+  end
+
+  describe "dispatch/3 with a delivery stamp" do
+    setup do
+      tenant_id = "tenant-#{System.unique_integer([:positive])}"
+      ref = :telemetry_test.attach_event_handlers(self(), [Realtime.Broadcast.Metrics.latency_event()])
+      msg = %Broadcast{topic: "realtime:topic", event: "e", payload: %{}}
+      %{tenant_id: tenant_id, ref: ref, msg: msg, message: {:tb, tenant_id, Realtime.Broadcast.Metrics.stamp(msg, 1.0)}}
+    end
+
+    test "sends the unstamped message and records one sample",
+         %{tenant_id: tenant_id, ref: ref, msg: msg, message: message} do
+      fastlane = MessageDispatcher.fastlane_metadata(self(), V1.JSONSerializer, "realtime:a", :error, tenant_id)
+
+      assert MessageDispatcher.dispatch([{self(), fastlane}, {self(), :not_fastlane}], nil, message) == :ok
+
+      assert_receive {:socket_push, :text, _}
+      assert_receive ^msg
+      assert_receive {[:realtime, :broadcast, :delivery, :latency], ^ref, _, %{tenant: ^tenant_id, origin: :local}}
+      refute_receive {[:realtime, :broadcast, :delivery, :latency], ^ref, _, %{tenant: ^tenant_id}}
+      refute_receive {:delivery_stamp, _, _, _}
+    end
+
+    test "records nothing when no fastlane socket was sent the message",
+         %{tenant_id: tenant_id, ref: ref, message: message} do
+      assert MessageDispatcher.dispatch([{self(), :not_fastlane}], nil, message) == :ok
+
+      refute_receive {_, ^ref, _, %{tenant: ^tenant_id}}
     end
   end
 

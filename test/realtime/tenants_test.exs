@@ -23,11 +23,37 @@ defmodule Realtime.TenantsTest do
       [all] = Enum.filter(limits, fn e -> e.limiter == Tenants.requests_per_second_key(tenant) end)
       assert all.counter == 9
 
-      [channel_joins] = Enum.filter(limits, fn e -> e.limiter == Tenants.joins_per_second_key(tenant) end)
-      assert channel_joins.counter == 9
-
       [tenant_events] = Enum.filter(limits, fn e -> e.limiter == Tenants.events_per_second_key(tenant) end)
       assert tenant_events.counter == 9
+    end
+  end
+
+  describe "rate counter telemetry" do
+    setup do
+      tenant = tenant_fixture()
+      on_exit(fn -> RateCounterHelper.stop(tenant.external_id) end)
+      %{tenant: tenant}
+    end
+
+    for {fun, event} <- [
+          events_per_second_rate: :events,
+          db_events_per_second_rate: :db_events,
+          presence_events_per_second_rate: :presence_events
+        ] do
+      test "#{fun}/1 emits its event with the tenant region", %{tenant: tenant} do
+        event = [:realtime, :rate_counter, :channel, unquote(event)]
+        ref = :telemetry_test.attach_event_handlers(self(), [event])
+        args = Tenants.unquote(fun)(tenant)
+        external_id = tenant.external_id
+        region = Tenants.region(tenant)
+
+        RateCounterHelper.new!(args)
+        GenCounter.add(args.id)
+        RateCounterHelper.tick!(args)
+
+        assert is_binary(region)
+        assert_receive {^event, ^ref, %{sum: 1}, %{tenant: ^external_id, tenant_region: ^region}}
+      end
     end
   end
 
@@ -49,7 +75,7 @@ defmodule Realtime.TenantsTest do
               "poll_max_changes" => 100,
               "poll_max_record_bytes" => 1_048_576,
               "region" => "us-east-1",
-              "publication" => "supabase_realtime_test",
+              "publication" => Integrations.publication(),
               "ssl_enforced" => false
             }
           }

@@ -29,8 +29,8 @@ END $$;
 --
 
 
--- Dumped from database version 15.19
--- Dumped by pg_dump version 15.19
+-- Dumped from database version 15.20
+-- Dumped by pg_dump version 15.20
 
 SET statement_timeout = 0;
 SET lock_timeout = 0;
@@ -171,9 +171,8 @@ declare
     working_role regrole;
     working_selected_columns text[];
     claimed_role regrole;
-    claims jsonb;
 
-    subscription_id uuid;
+    sub realtime.subscription;
     subscription_has_access bool;
     visible_to_subscription_ids uuid[] = '{}';
 
@@ -199,8 +198,8 @@ declare
     role_record record;
     -- Loop record for iterating unique selected_columns within a role (inner loop)
     cols_record record;
-    -- Subscription ids visible at the role level (before fanning out by selected_columns)
-    visible_role_sub_ids uuid[] = '{}';
+    -- Subscriptions visible at the role level (before fanning out by selected_columns)
+    visible_role_subs realtime.subscription[] = '{}';
 
 begin
     perform set_config('role', null, true);
@@ -335,13 +334,12 @@ begin
                 execute realtime.build_prepared_statement_sql('walrus_rls_stmt', entity_, columns);
             end if;
 
-            -- Collect all visible subscription IDs for this role (filter check + RLS check)
-            visible_role_sub_ids = '{}';
+            -- Collect all visible subscriptions for this role (filter check + RLS check)
+            visible_role_subs = '{}';
 
-            for subscription_id, claims in (
+            for sub in (
                     select
-                        subs.subscription_id,
-                        subs.claims
+                        subs.*
                     from
                         unnest(subscriptions) subs
                     where
@@ -357,14 +355,14 @@ begin
             ) loop
 
                 if not is_rls_enabled or action = 'DELETE' then
-                    visible_role_sub_ids = visible_role_sub_ids || subscription_id;
+                    visible_role_subs = visible_role_subs || sub;
                 else
                     -- Check if RLS allows the role to see the record
                     perform
                         -- Trim leading and trailing quotes from working_role because set_config
                         -- doesn't recognize the role as valid if they are included
                         set_config('role', trim(both '"' from working_role::text), true),
-                        set_config('request.jwt.claims', claims::text, true);
+                        set_config('request.jwt.claims', sub.claims::text, true);
 
                     execute 'execute walrus_rls_stmt' into subscription_has_access;
 
@@ -381,7 +379,7 @@ begin
                     perform set_config('role', null, true);
 
                     if subscription_has_access then
-                        visible_role_sub_ids = visible_role_sub_ids || subscription_id;
+                        visible_role_subs = visible_role_subs || sub;
                     end if;
                 end if;
             end loop;
@@ -486,14 +484,12 @@ begin
                     else '{}'::jsonb
                 end;
 
-                -- Filter visible_role_sub_ids to those matching the current selected_columns group
+                -- Visible subscriptions of the current selected_columns group
                 visible_to_subscription_ids = coalesce(
                     (
                         select array_agg(s.subscription_id)
-                        from unnest(subscriptions) s
-                        where s.claims_role = working_role
-                          and (s.selected_columns is not distinct from working_selected_columns)
-                          and s.subscription_id = any(visible_role_sub_ids)
+                        from unnest(visible_role_subs) s
+                        where s.selected_columns is not distinct from working_selected_columns
                     ),
                     '{}'::uuid[]
                 );
@@ -553,12 +549,15 @@ begin
             set_config('request.jwt.claim.role', role_name, true),
             set_config('request.headers', headers, true);
 
-    -- One lookup for every probe, by the full primary key.
-    visible_ids := array(
-      select m.id
-      from realtime.messages m
-      where m.inserted_at = probe_inserted_at
-        and m.id = any(probe_ids));
+    -- One lookup for every probe, by the full primary key. Skipped without probes, so the
+    -- SELECT policies are not planned for a write.
+    if cardinality(probe_ids) > 0 then
+      visible_ids := array(
+        select m.id
+        from realtime.messages m
+        where m.inserted_at = probe_inserted_at
+          and m.id = any(probe_ids));
+    end if;
 
     read_allowed := array(
       select p.id = any(visible_ids)
@@ -669,7 +668,7 @@ begin
   if type_::text = 'bytea' then
     return to_jsonb(val);
   end if;
-  execute format('select to_jsonb(%L::'|| type_::text || ')', val) into res;
+  execute format('select to_jsonb(%L::'|| pg_catalog.format_type(type_, -1) || ')', val) into res;
   return res;
 end
 $$;
@@ -688,6 +687,7 @@ CREATE FUNCTION realtime.check_equality_op(op realtime.equality_op, type_ regtyp
 Casts *val_1* and *val_2* as type *type_* and check the *op* condition for truthiness
 */
 declare
+    type_name text = pg_catalog.format_type(type_, -1);
     op_symbol text = (
         case
             when op = 'eq' then '='
@@ -703,12 +703,12 @@ declare
     res boolean;
 begin
     execute format(
-        'select %L::'|| type_::text || ' ' || op_symbol
+        'select %L::'|| type_name || ' ' || op_symbol
         || ' ( %L::'
         || (
             case
-                when op = 'in' then type_::text || '[]'
-                else type_::text end
+                when op = 'in' then type_name || '[]'
+                else type_name end
         )
         || ')', val_1, val_2) into res;
     return res;
@@ -726,6 +726,7 @@ CREATE FUNCTION realtime.check_equality_op(op realtime.equality_op, type_ regtyp
     LANGUAGE plpgsql STABLE
     AS $$
 declare
+    type_name text = pg_catalog.format_type(type_, -1);
     op_symbol text;
     res boolean;
 begin
@@ -734,10 +735,10 @@ begin
         execute format(
             'select %L::%s %s %L::%s',
             val_1,
-            type_::text,
+            type_name,
             case when negate then 'IS NOT DISTINCT FROM' else 'IS DISTINCT FROM' end,
             val_2,
-            type_::text
+            type_name
         ) into res;
         return res;
     end if;
@@ -750,7 +751,7 @@ begin
         execute format(
             'select %L::%s %s %s',
             val_1,
-            type_::text,
+            type_name,
             case when negate then 'IS NOT' else 'IS' end,
             upper(val_2)
         ) into res;
@@ -779,10 +780,10 @@ begin
     execute format(
         'select %L::%s %s (%L::%s)',
         val_1,
-        type_::text,
+        type_name,
         op_symbol,
         val_2,
-        case when op = 'in' then type_::text || '[]' else type_::text end
+        case when op = 'in' then type_name || '[]' else type_name end
     ) into res;
 
     return case when negate then not res else res end;
@@ -1015,8 +1016,8 @@ BEGIN
   BEGIN
     generated_id := gen_random_uuid();
 
-    -- Check if payload has an 'id' key, if not, add the generated UUID
-    IF payload ? 'id' THEN
+    -- Add the generated UUID as 'id' to object payloads that don't have one
+    IF jsonb_typeof(payload) <> 'object' OR payload ? 'id' THEN
       final_payload := payload;
     ELSE
       final_payload := jsonb_set(payload, '{id}', to_jsonb(generated_id));
@@ -1818,4 +1819,8 @@ INSERT INTO realtime."schema_migrations" (version) VALUES (20261022120000);
 INSERT INTO realtime."schema_migrations" (version) VALUES (20261027120000);
 INSERT INTO realtime."schema_migrations" (version) VALUES (20261029120000);
 INSERT INTO realtime."schema_migrations" (version) VALUES (20261103130000);
+INSERT INTO realtime."schema_migrations" (version) VALUES (20261107120000);
+INSERT INTO realtime."schema_migrations" (version) VALUES (20261111120000);
+INSERT INTO realtime."schema_migrations" (version) VALUES (20261203120000);
+INSERT INTO realtime."schema_migrations" (version) VALUES (20261207120000);
 REVOKE ALL ON realtime.schema_migrations FROM postgres, dashboard_user, anon, authenticated, service_role, supabase_realtime_admin;

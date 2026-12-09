@@ -14,6 +14,7 @@ defmodule Realtime.Tenants.SingleBroadcast do
   use Realtime.Logs
   import Ecto.Changeset
 
+  alias Realtime.Api.JsonPayload
   alias Realtime.Api.Tenant
   alias Realtime.FeatureFlags
   alias Realtime.GenCounter
@@ -34,7 +35,7 @@ defmodule Realtime.Tenants.SingleBroadcast do
   embedded_schema do
     field :topic, :string
     field :event, :string
-    # map for JSON, binary for binary
+    # any JSON value for JSON, binary for binary
     field :payload, :any, virtual: true
     field :private, :boolean, default: false
     # "json" or "binary"
@@ -52,7 +53,7 @@ defmodule Realtime.Tenants.SingleBroadcast do
   - `tenant` - Tenant struct
   - `topic` - Channel topic from URL (e.g., "room:123")
   - `event` - Event name from URL (e.g., "message")
-  - `payload` - Message payload (map for JSON, binary for binary)
+  - `payload` - Message payload (any decoded JSON value for JSON, binary for binary)
   - `content_type` - :json or :binary
   - `opts`
     - `:private` - Whether this is a private broadcast (requires authorization). Defaults to `false`
@@ -64,7 +65,7 @@ defmodule Realtime.Tenants.SingleBroadcast do
           Tenant.t(),
           String.t(),
           String.t(),
-          map() | binary(),
+          JsonPayload.t() | binary(),
           content_type(),
           keyword()
         ) :: {result(), RequestMetrics.outcome()}
@@ -80,6 +81,7 @@ defmodule Realtime.Tenants.SingleBroadcast do
 
     with %Ecto.Changeset{valid?: true} <-
            validate_message(topic, event, private, payload, content_type, persist, tenant),
+         :ok <- check_private_only(tenant, private),
          events_per_second_rate = Tenants.events_per_second_rate(tenant),
          :ok <- check_rate_limit(events_per_second_rate, tenant) do
       if private do
@@ -101,10 +103,18 @@ defmodule Realtime.Tenants.SingleBroadcast do
       %Ecto.Changeset{valid?: false} = changeset ->
         with_outcome({:error, changeset}, changeset_error_code(changeset))
 
+      {:error, :forbidden, _} = error ->
+        with_outcome(error, :private_only)
+
       {:error, :too_many_requests, _} = error ->
         with_outcome(error, :rate_limit_exceeded)
     end
   end
+
+  defp check_private_only(%Tenant{private_only: true}, false),
+    do: {:error, :forbidden, "This project only allows private channels"}
+
+  defp check_private_only(_tenant, _private), do: :ok
 
   defp validate_message(topic, event, private, payload, content_type, persist, tenant) do
     %__MODULE__{}
@@ -141,10 +151,7 @@ defmodule Realtime.Tenants.SingleBroadcast do
       {:binary, nil} ->
         add_error(changeset, :payload, "can't be blank")
 
-      # JSON payloads: any value (including nil map) is acceptable if present
-      {:json, nil} ->
-        add_error(changeset, :payload, "can't be blank")
-
+      # JSON payloads: any JSON value, including null, the same as realtime.send()
       {:json, _} ->
         changeset
 
@@ -263,7 +270,8 @@ defmodule Realtime.Tenants.SingleBroadcast do
 
   # Saves the message when the policy allows it and the sender asked for it.
   #
-  # This API has no ACK, so it saves in a task and logs failures rather than reporting them.
+  # This API has no ACK, so it only enqueues the message. Messages that are not persisted are logged by
+  # `Realtime.Messages`.
   #
   # ## Options
   #
@@ -282,19 +290,14 @@ defmodule Realtime.Tenants.SingleBroadcast do
 
     with %Policies{broadcast: %BroadcastPolicies{persist: true}} <- Keyword.fetch!(opts, :policies),
          true <- is_map(persist) do
-      db_conn = Keyword.fetch!(opts, :db_conn)
-      tenant_id = Keyword.fetch!(opts, :tenant_id)
-      topic = Keyword.fetch!(opts, :topic)
-      event = Keyword.fetch!(opts, :event)
-      payload = Keyword.fetch!(opts, :payload)
-      expires_at = Messages.expires_at(persist.ttl)
-
-      Task.Supervisor.start_child(Realtime.TaskSupervisor, fn ->
-        case Messages.persist(db_conn, tenant_id, topic, event, payload, expires_at) do
-          {:ok, _id} -> :ok
-          error -> log_error("UnableToPersistMessage", error)
-        end
-      end)
+      Messages.persist(
+        Keyword.fetch!(opts, :db_conn),
+        Keyword.fetch!(opts, :tenant_id),
+        Keyword.fetch!(opts, :topic),
+        Keyword.fetch!(opts, :event),
+        Keyword.fetch!(opts, :payload),
+        expires_at: Messages.expires_at(persist.ttl)
+      )
     end
 
     :ok
@@ -333,7 +336,7 @@ defmodule Realtime.Tenants.SingleBroadcast do
     GenCounter.add(events_per_second_rate.id)
 
     TenantBroadcaster.pubsub_broadcast(
-      tenant.external_id,
+      Realtime.Telemetry.tenant_metadata(tenant),
       tenant_topic,
       broadcast,
       RealtimeChannel.MessageDispatcher,

@@ -17,17 +17,17 @@ defmodule Realtime.Tenants.Authorization do
   alias Realtime.Api.Message
   alias Realtime.Api.Tenant
   alias Realtime.Database
-  alias Realtime.FeatureFlags
   alias Realtime.GenCounter
   alias Realtime.GenRpc
   alias Realtime.Tenants.Repo
   alias Realtime.Tenants.Authorization.Policies
-  alias Realtime.Tenants.SqlLogexShadow
+  alias Realtime.Tenants.PolicyEvalShadow
 
-  defstruct [:tenant_id, :topic, :headers, :jwt, :claims, :role, :sub]
+  defstruct [:tenant_id, :tenant_region, :topic, :headers, :jwt, :claims, :role, :sub]
 
   @type t :: %__MODULE__{
           :tenant_id => binary | nil,
+          :tenant_region => binary | nil,
           :topic => binary | nil,
           :claims => map,
           :headers => list({binary, binary}),
@@ -44,6 +44,7 @@ defmodule Realtime.Tenants.Authorization do
 
   Requires a map with the following keys:
   * tenant_id: The tenant id
+  * tenant_region: The region of the tenant database, see `Realtime.Telemetry.tenant_region/1`. It labels the metrics of the checks
   * topic: The name of the channel being accessed taken from the request
   * headers: Request headers when the connection was made or WS was upgraded
   * claims: JWT claims
@@ -54,6 +55,7 @@ defmodule Realtime.Tenants.Authorization do
   def build_authorization_params(map) do
     %__MODULE__{
       tenant_id: Map.get(map, :tenant_id),
+      tenant_region: Map.get(map, :tenant_region),
       topic: Map.get(map, :topic),
       headers: Map.get(map, :headers),
       claims: Map.get(map, :claims),
@@ -86,7 +88,7 @@ defmodule Realtime.Tenants.Authorization do
         |> get_read_policies_for_connection(authorization_context, policies, opts)
         |> handle_policies_result(rate_counter)
 
-      SqlLogexShadow.read(db_conn, authorization_context, extensions_to_check(opts), result)
+      PolicyEvalShadow.read(db_conn, authorization_context, extensions_to_check(opts), result)
 
       result
     else
@@ -153,7 +155,7 @@ defmodule Realtime.Tenants.Authorization do
         |> get_write_policies_for_connection(authorization_context, policies, extensions)
         |> handle_policies_result(rate_counter)
 
-      SqlLogexShadow.write(db_conn, authorization_context, extensions, result)
+      PolicyEvalShadow.write(db_conn, authorization_context, extensions, result)
 
       result
     else
@@ -256,27 +258,23 @@ defmodule Realtime.Tenants.Authorization do
       else: [:broadcast]
   end
 
-  # With the flag on, policies are checked by realtime.authorize in a single round trip. If calling
-  # the function itself fails, such as it not existing yet on a database still being migrated, the
-  # check is redone in a transaction. Any other error is returned as is.
+  # Policies are checked by realtime.authorize in a single round trip. If calling the function
+  # itself fails, such as it not existing yet on a database still being migrated, the check is
+  # redone in a transaction. Any other error is returned as is.
   defp check_with_fallback(authorization_context, function_check, transaction_check) do
     %__MODULE__{tenant_id: tenant_id} = authorization_context
 
-    if FeatureFlags.enabled?("use_authorize_function", tenant_id) do
-      case function_check.() do
-        {:error, reason} = error ->
-          if fallback?(reason) do
-            log_warning("AuthorizeFunctionFallback", reason, project: tenant_id, external_id: tenant_id)
-            transaction_check.()
-          else
-            error
-          end
+    case function_check.() do
+      {:error, reason} = error ->
+        if fallback?(reason) do
+          log_warning("AuthorizeFunctionFallback", reason, project: tenant_id, external_id: tenant_id)
+          transaction_check.()
+        else
+          error
+        end
 
-        result ->
-          result
-      end
-    else
-      transaction_check.()
+      result ->
+        result
     end
   end
 
@@ -351,6 +349,7 @@ defmodule Realtime.Tenants.Authorization do
   defp authorize(conn, authorization_context, read_extensions, write_extensions, telemetry) do
     %__MODULE__{
       tenant_id: tenant_id,
+      tenant_region: tenant_region,
       topic: topic,
       headers: headers,
       claims: claims,
@@ -358,7 +357,13 @@ defmodule Realtime.Tenants.Authorization do
       sub: sub
     } = authorization_context
 
-    opts = [telemetry: telemetry, tenant_id: tenant_id, cache_statement: "realtime_authorize"]
+    opts = [
+      telemetry: telemetry,
+      tenant_id: tenant_id,
+      tenant_region: tenant_region,
+      cache_statement: "realtime_authorize"
+    ]
+
     metadata = [project: tenant_id, external_id: tenant_id, tenant_id: tenant_id]
 
     with {:ok, claims} <- Jason.encode(claims),
@@ -419,8 +424,14 @@ defmodule Realtime.Tenants.Authorization do
   end
 
   defp read_policies_with_transaction(conn, authorization_context, policies, extensions) do
-    tenant_id = authorization_context.tenant_id
-    opts = [telemetry: [:realtime, :tenants, :read_authorization_check], tenant_id: tenant_id]
+    %__MODULE__{tenant_id: tenant_id, tenant_region: tenant_region} = authorization_context
+
+    opts = [
+      telemetry: [:realtime, :tenants, :read_authorization_check],
+      tenant_id: tenant_id,
+      tenant_region: tenant_region
+    ]
+
     metadata = [project: tenant_id, external_id: tenant_id, tenant_id: tenant_id]
 
     Database.transaction(
@@ -457,8 +468,14 @@ defmodule Realtime.Tenants.Authorization do
   end
 
   defp write_policies_with_transaction(conn, authorization_context, policies, extensions) do
-    tenant_id = authorization_context.tenant_id
-    opts = [telemetry: [:realtime, :tenants, :write_authorization_check], tenant_id: tenant_id]
+    %__MODULE__{tenant_id: tenant_id, tenant_region: tenant_region} = authorization_context
+
+    opts = [
+      telemetry: [:realtime, :tenants, :write_authorization_check],
+      tenant_id: tenant_id,
+      tenant_region: tenant_region
+    ]
+
     metadata = [project: tenant_id, external_id: tenant_id]
 
     Database.transaction(

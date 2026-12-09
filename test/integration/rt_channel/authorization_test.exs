@@ -20,6 +20,7 @@ defmodule Realtime.Integration.RtChannel.AuthorizationTest do
     setup [:rls_context]
 
     @tag policies: [:authenticated_read_broadcast_and_presence, :authenticated_write_broadcast_and_presence]
+    @tag :client_contract
     test "user with only private channels enabled will not be able to join public channels", %{
       tenant: tenant,
       topic: topic,
@@ -139,6 +140,7 @@ defmodule Realtime.Integration.RtChannel.AuthorizationTest do
   end
 
   describe "topic validation" do
+    @tag :client_contract
     test "handle empty topic by closing the socket", %{tenant: tenant, serializer: serializer} do
       {socket, _} = get_connection(tenant, serializer, role: "authenticated")
       config = %{broadcast: %{self: true}, private: false}
@@ -146,16 +148,8 @@ defmodule Realtime.Integration.RtChannel.AuthorizationTest do
 
       WebsocketClient.join(socket, realtime_topic, %{config: config})
 
-      assert_receive %Message{
-                       event: "phx_reply",
-                       payload: %{
-                         "response" => %{
-                           "reason" => "TopicNameRequired: You must provide a topic name"
-                         },
-                         "status" => "error"
-                       }
-                     },
-                     500
+      assert_receive %Message{event: "phx_reply", payload: %{"response" => response, "status" => "error"}}, 500
+      assert response == %{"reason" => "TopicNameRequired: You must provide a topic name"}
 
       refute_receive %Message{event: "phx_reply"}
       refute_receive %Message{event: "presence_state"}

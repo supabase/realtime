@@ -85,6 +85,16 @@ defmodule RealtimeWeb.BroadcastRequestOutcomeTest do
     end)
   end
 
+  # The request counter plug also calls GenCounter.add/1, so only the events counter key fails the test.
+  defp refute_events_counted(tenant) do
+    events_key = Tenants.events_per_second_key(tenant)
+
+    stub(Realtime.GenCounter, :add, fn
+      ^events_key -> flunk("the message counted as an event")
+      _key -> :ok
+    end)
+  end
+
   defp dependency_returns(:authorization, result),
     do:
       expect(Authorization, :get_write_authorizations, fn _, _, extensions
@@ -117,17 +127,35 @@ defmodule RealtimeWeb.BroadcastRequestOutcomeTest do
       assert [%{transport: :http, outcome: :rejected, reason: :tenant_suspended}] = outcomes(ref, tenant)
     end
 
+    test "a private-only tenant refuses a public broadcast", %{conn: conn, ref: ref, tenant: tenant} do
+      Realtime.Tenants.Cache.update_cache(%{tenant | private_only: true})
+      refute_events_counted(tenant)
+
+      conn = single(conn)
+
+      assert json_response(conn, 403) == %{"message" => "This project only allows private channels"}
+      assert [%{transport: :http, outcome: :rejected, reason: :private_only}] = outcomes(ref, tenant)
+    end
+
+    test "a private-only tenant accepts a permitted private broadcast", %{conn: conn, ref: ref, tenant: tenant} do
+      Realtime.Tenants.Cache.update_cache(%{tenant | private_only: true})
+      permit_writes(true)
+
+      assert single(conn, "?private=true").status == 202
+
+      assert [%{transport: :http, outcome: :success, reason: :none}] = outcomes(ref, tenant)
+    end
+
     test "an oversized payload is rejected", %{conn: conn, ref: ref, tenant: tenant} do
       assert single(conn, "", oversized(tenant)).status == 422
 
       assert [%{transport: :http, outcome: :rejected, reason: :payload_size_exceeded}] = outcomes(ref, tenant)
     end
 
-    # Rejected before SingleBroadcast is called, so the controller has to record it too.
-    test "a JSON body that is not an object is rejected", %{conn: conn, ref: ref, tenant: tenant} do
-      assert single(conn, "", "[1,2,3]").status == 422
+    test "a JSON body that is not an object is a success", %{conn: conn, ref: ref, tenant: tenant} do
+      assert single(conn, "", "[1,2,3]").status == 202
 
-      assert [%{transport: :http, outcome: :rejected, reason: :invalid_request}] = outcomes(ref, tenant)
+      assert [%{request: :broadcast, transport: :http, outcome: :success, reason: :none}] = outcomes(ref, tenant)
     end
 
     # The controller rejects a persist ttl that is not valid, before SingleBroadcast is called.
@@ -412,6 +440,31 @@ defmodule RealtimeWeb.BroadcastRequestOutcomeTest do
                %{outcome: :rejected, reason: :tenant_suspended},
                %{outcome: :rejected, reason: :tenant_suspended}
              ] = outcomes(ref, tenant)
+    end
+
+    test "a private-only tenant refuses a batch with a public message", %{conn: conn, ref: ref, tenant: tenant} do
+      Realtime.Tenants.Cache.update_cache(%{tenant | private_only: true})
+      reject(&Authorization.get_write_authorizations/3)
+      refute_events_counted(tenant)
+
+      conn = batch(conn, [private_message(), message()])
+
+      assert json_response(conn, 403) == %{"message" => "This project only allows private channels"}
+
+      assert [
+               %{outcome: :rejected, reason: :batch_rejected},
+               %{outcome: :rejected, reason: :private_only}
+             ] = outcomes(ref, tenant)
+    end
+
+    test "a private-only tenant accepts a batch of permitted private messages",
+         %{conn: conn, ref: ref, tenant: tenant} do
+      Realtime.Tenants.Cache.update_cache(%{tenant | private_only: true})
+      permit_writes(true)
+
+      assert batch(conn, [private_message(), private_message()]).status == 202
+
+      assert [%{outcome: :success}, %{outcome: :success}] = outcomes(ref, tenant)
     end
 
     test "exceeding the rate limit rejects every message", %{conn: conn, ref: ref, tenant: tenant} do

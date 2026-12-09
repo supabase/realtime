@@ -6,7 +6,6 @@ defmodule Realtime.Tenants.SingleBroadcastTest do
 
   import Ecto.Query, only: [from: 2]
 
-  alias Realtime.FeatureFlags
   alias Realtime.Api.Message
   alias Realtime.Database
   alias Realtime.GenCounter
@@ -270,12 +269,19 @@ defmodule Realtime.Tenants.SingleBroadcastTest do
       assert {:error, %Ecto.Changeset{valid?: false}} = result
     end
 
-    test "returns changeset error when JSON payload is nil", %{tenant: tenant} do
+    test "JSON payload can be null", %{tenant: tenant} do
+      broadcast_events_key = Tenants.events_per_second_key(tenant)
       topic = random_string()
-      reject(&TenantBroadcaster.pubsub_broadcast/5)
 
-      result = broadcast(%Authorization{}, tenant, topic, "event", nil, :json)
-      assert {:error, %Ecto.Changeset{valid?: false}} = result
+      expect(GenCounter, :add, fn ^broadcast_events_key -> :ok end)
+
+      expect(TenantBroadcaster, :pubsub_broadcast, fn _, _, broadcast, _, _ ->
+        assert %UserBroadcast{user_payload: json, user_payload_encoding: :json} = broadcast
+        assert IO.iodata_to_binary(json) == "null"
+        :ok
+      end)
+
+      assert :ok = broadcast(%Authorization{}, tenant, topic, "event", nil, :json)
     end
 
     test "returns changeset error when binary payload is nil", %{tenant: tenant} do
@@ -296,6 +302,34 @@ defmodule Realtime.Tenants.SingleBroadcastTest do
       result = broadcast(%Authorization{}, tenant, topic, "event", %{"data" => "test"}, :json)
       assert {:error, :forbidden, "Tenant is suspended"} = result
       assert calls(&TenantBroadcaster.pubsub_broadcast/5) == []
+    end
+  end
+
+  describe "private-only tenant" do
+    test "refuses a public message before it counts", %{tenant: tenant} do
+      tenant = %{tenant | private_only: true}
+      reject(&GenCounter.add/1)
+      reject(&TenantBroadcaster.pubsub_broadcast/5)
+
+      assert {{:error, :forbidden, "This project only allows private channels"}, {:rejected, :private_only}} =
+               SingleBroadcast.broadcast(%Authorization{}, tenant, random_string(), "event", %{"a" => "b"}, :json)
+    end
+
+    test "broadcasts a permitted private message", %{tenant: tenant} do
+      tenant = %{tenant | private_only: true}
+      broadcast_events_key = Tenants.events_per_second_key(tenant)
+
+      expect(GenCounter, :add, fn ^broadcast_events_key -> :ok end)
+
+      expect(Authorization, :get_write_authorizations, fn _, _, [:broadcast] ->
+        {:ok, %Policies{broadcast: %BroadcastPolicies{write: true}}}
+      end)
+
+      expect(TenantBroadcaster, :pubsub_broadcast, fn _, _, _, _, _ -> :ok end)
+
+      auth_params = %Authorization{tenant_id: tenant.external_id, role: "authenticated"}
+
+      assert :ok = broadcast(auth_params, tenant, random_string(), "event", %{"a" => "b"}, :json, private: true)
     end
   end
 
@@ -398,11 +432,6 @@ defmodule Realtime.Tenants.SingleBroadcastTest do
 
   describe "message persistence" do
     setup %{tenant: tenant} do
-      stub(FeatureFlags, :enabled?, fn
-        "broadcast_persistence", _tenant_id -> true
-        flag, tenant_id -> call_original(FeatureFlags, :enabled?, [flag, tenant_id])
-      end)
-
       {:ok, db_conn} = Database.connect(tenant, "realtime_test", :stop)
       Tenants.create_messages_partitions(db_conn)
 

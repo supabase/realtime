@@ -1,6 +1,6 @@
 defmodule Realtime.Tenants.AuthorizationTest do
   # Every check runs against both implementations: the realtime.authorize function and the
-  # transaction it replaces.
+  # transaction fallback, forced by dropping realtime.authorize.
   use RealtimeWeb.ConnCase,
     async: true,
     parameterize: [%{authorize_function: false}, %{authorize_function: true}]
@@ -13,7 +13,6 @@ defmodule Realtime.Tenants.AuthorizationTest do
 
   alias Realtime.Api.Message
   alias Realtime.Database
-  alias Realtime.FeatureFlags
   alias Realtime.Tenants.Repo
   alias Realtime.Tenants.Authorization
   alias Realtime.Tenants.Authorization.Policies
@@ -384,6 +383,33 @@ defmodule Realtime.Tenants.AuthorizationTest do
     end
   end
 
+  # Only the INSERT policies decide a write. realtime.authorize reads probes back only for reads, so
+  # a write plans no SELECT as the user's role, as on the transaction path.
+  describe "a write does not depend on the SELECT policies" do
+    @tag role: "authenticated", policies: [:authenticated_write_broadcast]
+    test "a role without SELECT on realtime.messages can write", context do
+      Postgrex.query!(context.db_conn, "REVOKE SELECT ON realtime.messages FROM authenticated", [])
+
+      assert {:ok, %Policies{broadcast: %BroadcastPolicies{write: true}}} = write_authorizations(context, :broadcast)
+    end
+
+    @tag role: "authenticated", policies: [:authenticated_write_broadcast]
+    test "a SELECT policy that raises when planned does not fail a write", context do
+      # Postgres folds the constant 1 / 0 when it plans a query that this policy applies to.
+      Postgrex.query!(
+        context.db_conn,
+        ~s[CREATE POLICY "authenticated_read_divides_by_zero" ON realtime.messages FOR SELECT TO authenticated USING (1 / 0 = 1)],
+        []
+      )
+
+      assert {:ok, %Policies{broadcast: %BroadcastPolicies{write: true}}} = write_authorizations(context, :broadcast)
+
+      # A read still plans it.
+      assert {:error, :rls_policy_error, %Postgrex.Error{postgres: %{code: :division_by_zero}}} =
+               Authorization.get_read_authorizations(%Policies{}, context.db_conn, context.authorization_context)
+    end
+  end
+
   describe "database error" do
     @tag role: "authenticated",
          policies: [
@@ -394,6 +420,9 @@ defmodule Realtime.Tenants.AuthorizationTest do
     test "handles small pool size", context do
       db_conn = saturable_conn(context.tenant)
       TestHelpers.hold_connections!(db_conn)
+
+      # The pool times out on the realtime.authorize query, so assert that no check reaches the transaction fallback.
+      reject(&Database.transaction/4)
 
       log =
         capture_log(fn ->
@@ -425,10 +454,8 @@ defmodule Realtime.Tenants.AuthorizationTest do
 
       external_id = context.tenant.external_id
 
-      # A transaction logs the checkout failure; a single query returns it as an error.
-      unless context.authorize_function do
-        assert log =~ "project=#{external_id} external_id=#{external_id} [error] ErrorExecutingTransaction"
-      end
+      # async test, make sure it's our log entry
+      refute log =~ ~r/external_id=#{external_id}.*ErrorExecutingTransaction/
 
       assert log =~
                "project=#{external_id} external_id=#{external_id} [critical] IncreaseConnectionPool: Too many database timeouts"
@@ -641,6 +668,31 @@ defmodule Realtime.Tenants.AuthorizationTest do
 
       assert_receive {[:realtime, :tenants, :write_authorization_check], ^ref, %{latency: _}, %{tenant: ^external_id}}
     end
+
+    @tag role: "authenticated",
+         policies: [
+           :authenticated_read_broadcast_and_presence,
+           :authenticated_write_broadcast_and_presence
+         ]
+    test "tags the events with the tenant region of the context", context do
+      ref =
+        :telemetry_test.attach_event_handlers(self(), [
+          [:realtime, :tenants, :write_authorization_check],
+          [:realtime, :tenants, :read_authorization_check]
+        ])
+
+      external_id = context.authorization_context.tenant_id
+      authorization_context = %{context.authorization_context | tenant_region: "us-east-1"}
+
+      {:ok, _} = Authorization.get_read_authorizations(%Policies{}, context.db_conn, authorization_context)
+      {:ok, _} = Authorization.get_write_authorizations(%Policies{}, context.db_conn, authorization_context, :broadcast)
+
+      assert_receive {[:realtime, :tenants, :read_authorization_check], ^ref, _,
+                      %{tenant: ^external_id, tenant_region: "us-east-1"}}
+
+      assert_receive {[:realtime, :tenants, :write_authorization_check], ^ref, _,
+                      %{tenant: ^external_id, tenant_region: "us-east-1"}}
+    end
   end
 
   defp write_authorizations(context, extensions) do
@@ -652,12 +704,10 @@ defmodule Realtime.Tenants.AuthorizationTest do
     )
   end
 
-  defp use_authorize_function(%{authorize_function: enabled?}) do
-    stub(FeatureFlags, :enabled?, fn
-      "use_authorize_function", _tenant_id -> enabled?
-      name, tenant_id -> call_original(FeatureFlags, :enabled?, [name, tenant_id])
-    end)
+  defp use_authorize_function(%{authorize_function: true}), do: :ok
 
+  defp use_authorize_function(%{authorize_function: false, db_conn: db_conn}) do
+    Postgrex.query!(db_conn, "DROP FUNCTION realtime.authorize", [])
     :ok
   end
 

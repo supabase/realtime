@@ -4,7 +4,7 @@ defmodule Realtime.MixProject do
   def project do
     [
       app: :realtime,
-      version: "2.154.1",
+      version: "2.190.3",
       elixir: "~> 1.19",
       elixirc_paths: elixirc_paths(Mix.env()),
       compilers: [:phoenix_live_view] ++ Mix.compilers(),
@@ -17,16 +17,10 @@ defmodule Realtime.MixProject do
       hex: [
         # Can be overridden via `HEX_COOLDOWN=0d` should you want to, see DEVELOPERS.md#dependency-cooldown
         cooldown: "7d",
-        # No released fixes as of cowboy 2.20.0 / cowlib 2.21.0, remove once they ship.
-        ignore_advisories: [
-          # cowlib: cow_http_struct_hd:item/1 with untrusted input - we don't call it.
-          "CVE-2026-43966",
-          # cowboy: HTTP/1.1 pipelined data buffered while a handler runs; introduced in 2.18.0,
-          # older versions are affected by CVE-2026-65624 instead.
-          "CVE-2026-115701",
-          # cowlib: HTTP/2 HPACK header-list amplification.
-          "CVE-2026-113431"
-        ]
+        # CVE-2026-129344: Realtime dispatches broadcasts with its own MessageDispatcher, not Phoenix's.
+        # It does not send binary UserBroadcasts to V1 clients and contains encode errors per subscriber.
+        # See "dispatches binary UserBroadcast to V1 & V2 Serializers" in message_dispatcher_test.exs.
+        ignore_advisories: ["CVE-2026-128361", "CVE-2026-129344"]
       ],
       releases: [
         realtime: [
@@ -36,6 +30,21 @@ defmodule Realtime.MixProject do
             opentelemetry: :temporary
           ]
         ]
+      ]
+    ]
+  end
+
+  def cli do
+    [
+      preferred_envs: [
+        coveralls: :test,
+        "coveralls.detail": :test,
+        "coveralls.post": :test,
+        "coveralls.html": :test,
+        "coveralls.lcov": :test,
+        "coveralls.json": :test,
+        "coveralls.xml": :test,
+        "coveralls.github": :test
       ]
     ]
   end
@@ -88,14 +97,13 @@ defmodule Realtime.MixProject do
       {:telemetry_poller, "~> 1.0"},
       {:gettext, "~> 1.0"},
       {:jason, "~> 1.3"},
+      {:gen_stage, "~> 1.3"},
       {:plug_cowboy, "~> 2.8"},
       {:libcluster, "~> 3.3"},
       {:libcluster_postgres, "~> 0.2"},
       {:uuid, "~> 1.1"},
       {:prom_ex, "~> 1.10"},
-      # `peep` 4.4.0 doesn't seem backwards compatible for us, tests fail not knowing a struct we use:  `Peep.Persistent`
-      # likely, as it's a record now: https://github.com/rkallos/peep/pull/64/changes#diff-e4d3a94d15db756ca760129d7f80f6794e0a0b3b3967591fc42537f348526b6c
-      {:peep, "~> 4.3.1"},
+      {:peep, "~> 6.0", override: true},
       {:joken, "~> 2.6"},
       {:nimble_zta, "~> 0.1"},
       {:ex_json_schema, "~> 0.11"},
@@ -104,7 +112,7 @@ defmodule Realtime.MixProject do
       {:logflare_logger_backend, "~> 0.11"},
       {:syn, "~> 3.3"},
       {:forum, path: "./forum"},
-      {:sql_logex, path: "./sql_logex"},
+      {:policy_eval, path: "./policy_eval"},
       {:rollcall, path: "./rollcall"},
       {:cachex, "~> 4.0"},
       {:open_api_spex, "~> 3.16"},
@@ -116,7 +124,7 @@ defmodule Realtime.MixProject do
       {:opentelemetry_phoenix, "~> 2.0"},
       {:opentelemetry_cowboy, "~> 1.0"},
       {:opentelemetry_ecto, "~> 1.2"},
-      {:gen_rpc, git: "https://github.com/emqx/gen_rpc.git", tag: "3.6.1"},
+      {:gen_rpc, git: "https://github.com/emqx/gen_rpc.git", tag: "4.0.3"},
       # gen_rpc uses a git dependency
       {:snabbkaffe, "~> 1.0", override: true},
       {:req, "~> 0.7.4"},

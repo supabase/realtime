@@ -6,11 +6,9 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
 
   import Ecto.Query, only: [from: 2]
 
-  alias Realtime.Api
   alias Realtime.Api.Message
   alias Realtime.Crypto
   alias Realtime.Database
-  alias Realtime.FeatureFlags
   alias Realtime.GenCounter
   alias Realtime.Messages
   alias Realtime.RateCounter
@@ -69,6 +67,9 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
 
       subscribe(topic, sub_topic)
       subscribe(topic, sub_topic, RealtimeWeb.Socket.V2Serializer)
+      payload_size = [:realtime, :tenants, :payload, :size]
+      telemetry_ref = :telemetry_test.attach_event_handlers(self(), [payload_size])
+      external_id = tenant.external_id
 
       conn =
         conn
@@ -76,6 +77,9 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
         |> post(Routes.broadcast_single_path(conn, :broadcast, sub_topic, event), payload)
 
       assert conn.status == 202
+
+      assert_receive {^payload_size, ^telemetry_ref, _,
+                      %{tenant: ^external_id, tenant_region: "us-east-1", message_type: :broadcast}}
 
       message = assert_receive_message()
 
@@ -449,18 +453,43 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
       assert conn.status == 202
     end
 
-    test "returns 422 when the JSON body is not an object", %{conn: conn, tenant: tenant} do
-      sub_topic = "room:not-an-object"
+    # The same JSON values that realtime.send() accepts
+    for {name, body, expected} <- [
+          {"an array", "[1,2,3]", [1, 2, 3]},
+          {"a string", ~s("hello"), "hello"},
+          {"a number", "42", 42},
+          {"a boolean", "true", true},
+          {"null", "null", nil},
+          {"an empty array", "[]", []},
+          {"an object with only a _json key", ~s({"_json":[1]}), %{"_json" => [1]}},
+          {"an object with only a non-list _json key", ~s({"_json":"x"}), %{"_json" => "x"}}
+        ] do
+      test "broadcasts #{name} as the JSON payload", %{conn: conn, tenant: tenant} do
+        sub_topic = "room:any-json"
+        subscribe(Tenants.tenant_topic(tenant, sub_topic), sub_topic)
+
+        conn =
+          conn
+          |> put_req_header("content-type", "application/json")
+          |> post(Routes.broadcast_single_path(conn, :broadcast, sub_topic, "message"), unquote(body))
+
+        assert conn.status == 202
+        assert %{"payload" => %{"payload" => payload}} = assert_receive_message()
+        assert payload == unquote(Macro.escape(expected))
+      end
+    end
+
+    test "broadcasts an empty JSON body as an empty object", %{conn: conn, tenant: tenant} do
+      sub_topic = "room:empty-body"
       subscribe(Tenants.tenant_topic(tenant, sub_topic), sub_topic)
 
       conn =
         conn
         |> put_req_header("content-type", "application/json")
-        |> post(Routes.broadcast_single_path(conn, :broadcast, sub_topic, "message"), "[1,2,3]")
+        |> post(Routes.broadcast_single_path(conn, :broadcast, sub_topic, "message"), "")
 
-      assert conn.status == 422
-      assert Jason.decode!(conn.resp_body)["message"] == "Payload must be a JSON object"
-      refute_receive {:socket_push, _, _}
+      assert conn.status == 202
+      assert %{"payload" => %{"payload" => %{}}} = assert_receive_message()
     end
 
     test "broadcasts a JSON object with a _binary key as JSON", %{conn: conn, tenant: tenant} do
@@ -579,6 +608,9 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
       request_events_key = Tenants.requests_per_second_key(tenant)
 
       expect(GenCounter, :add, fn ^request_events_key -> :ok end)
+      write_check = [:realtime, :tenants, :write_authorization_check]
+      telemetry_ref = :telemetry_test.attach_event_handlers(self(), [write_check])
+      external_id = tenant.external_id
 
       sub_topic = "private:room"
       event = "secret"
@@ -592,6 +624,8 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
 
       assert conn.status == 403
       assert Jason.decode!(conn.resp_body)["message"] == "Unauthorized"
+
+      assert_receive {^write_check, ^telemetry_ref, _, %{tenant: ^external_id, tenant_region: "us-east-1"}}
     end
 
     test "returns 422 when authorization query is canceled", %{conn: conn, tenant: tenant} do
@@ -752,7 +786,6 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
 
   describe "broadcast persistence" do
     setup %{conn: conn, tenant: tenant} do
-      enable_broadcast_persistence_flag!(tenant)
       jwt_secret = Crypto.decrypt!(tenant.jwt_secret)
 
       {:ok, db_conn} = Database.connect(tenant, "realtime_test", :stop)
@@ -893,6 +926,34 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
       assert_in_delta NaiveDateTime.diff(expires_at, sent_at), 3600, 60
     end
 
+    test "persist=true stores a JSON payload that is not an object", %{conn: conn, db_conn: db_conn} do
+      stub(GenCounter, :add, fn _ -> :ok end)
+
+      sub_topic = random_string()
+      event = random_string()
+
+      create_rls_policies(
+        db_conn,
+        [:authenticated_read_broadcast, :authenticated_write_broadcast, :authenticated_write_persistence],
+        %{topic: sub_topic}
+      )
+
+      conn =
+        conn
+        |> put_req_header("content-type", "application/json")
+        |> post(
+          Routes.broadcast_single_path(conn, :broadcast, sub_topic, event) <> "?private=true&persist=true",
+          ~s([1,"two",{"three":3}])
+        )
+
+      assert conn.status == 202
+
+      assert_eventually(
+        {:ok, [%Message{topic: ^sub_topic, payload: [1, "two", %{"three" => 3}]}]} =
+          Repo.all(db_conn, messages_for(sub_topic), Message)
+      )
+    end
+
     test "persist=true stores the message with the maximum retention", %{conn: conn, db_conn: db_conn} do
       stub(GenCounter, :add, fn _ -> :ok end)
 
@@ -973,17 +1034,6 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
         assert Jason.decode!(conn.resp_body)["message"] =~ "persist ttl must be a positive integer"
       end
     end
-  end
-
-  # Enables the `broadcast_persistence` flag for real: the flag is created and pushed into the local
-  # FeatureFlags cache so the replication connection process reads it synchronously, and torn down
-  # afterwards so it does not leak into other tests via the shared in-memory cache.
-  defp enable_broadcast_persistence_flag!(tenant) do
-    {:ok, flag} = Api.upsert_feature_flag(%{name: "broadcast_persistence", enabled: false})
-    FeatureFlags.Cache.update_cache(flag)
-    {:ok, tenant} = FeatureFlags.set_tenant_flag("broadcast_persistence", tenant.external_id, true)
-    Realtime.Tenants.Cache.update_cache(tenant)
-    on_exit(fn -> FeatureFlags.Cache.invalidate_cache("broadcast_persistence") end)
   end
 
   defp messages_for(topic), do: from(m in Message, where: m.topic == ^topic)

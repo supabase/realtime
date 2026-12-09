@@ -15,12 +15,17 @@ defmodule Rollcall.Transport.Null do
   end
 
   @impl true
-  def heartbeat(_scope, _message) do
+  def broadcast(_scope, _message) do
     :ok
   end
 
   @impl true
   def publish(_scope, _partition, _diff) do
+    :ok
+  end
+
+  @impl true
+  def send_to(_t, _node, _message) do
     :ok
   end
 
