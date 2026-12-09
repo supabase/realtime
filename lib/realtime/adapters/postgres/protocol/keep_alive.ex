@@ -18,7 +18,7 @@ defmodule Realtime.Adapters.Postgres.Protocol.KeepAlive do
   @type t :: %__MODULE__{
           wal_end: integer(),
           clock: integer(),
-          reply: :now | :await
+          reply: :now | :later
         }
   defstruct [:wal_end, :clock, :reply]
 end
