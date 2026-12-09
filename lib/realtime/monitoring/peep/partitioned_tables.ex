@@ -61,8 +61,6 @@ defmodule Realtime.Monitoring.Peep.PartitionedTables do
     }
   end
 
-  # Routing needs the tags, which `resolve/1` never sees, so the table is picked in
-  # `insert_metric/5`.
   @impl true
   def resolve(state), do: state
 

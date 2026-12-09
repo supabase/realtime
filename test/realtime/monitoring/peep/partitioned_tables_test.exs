@@ -27,12 +27,12 @@ defmodule Realtime.Monitoring.Peep.PartitionedTablesTest do
       tags_a = %{tenant_id: tenant_a}
       tags_b = %{tenant_id: tenant_b}
 
-      for _ <- 1..3, do: Peep.Test.insert_metric(name, counter, 1, tags_a)
-      for _ <- 1..7, do: Peep.Test.insert_metric(name, counter, 1, tags_b)
-      for _ <- 1..11, do: Peep.Test.insert_metric(name, counter, 1, %{})
-      Peep.Test.insert_metric(name, last_value, 42, tags_a)
-      Peep.Test.insert_metric(name, last_value, 99, tags_b)
-      Peep.Test.insert_metric(name, last_value, 111, %{})
+      for _ <- 1..3, do: PeepHelper.insert_metric(name, counter, 1, tags_a)
+      for _ <- 1..7, do: PeepHelper.insert_metric(name, counter, 1, tags_b)
+      for _ <- 1..11, do: PeepHelper.insert_metric(name, counter, 1, %{})
+      PeepHelper.insert_metric(name, last_value, 42, tags_a)
+      PeepHelper.insert_metric(name, last_value, 99, tags_b)
+      PeepHelper.insert_metric(name, last_value, 111, %{})
 
       all = Peep.get_all_metrics(name)
 

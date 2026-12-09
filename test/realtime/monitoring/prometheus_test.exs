@@ -54,7 +54,7 @@ defmodule Realtime.Monitoring.PrometheusTest do
 
         {:ok, _pid} = Peep.start_link(opts)
 
-        Peep.Test.insert_metric(name, counter, 1, %{baz: "quux"})
+        PeepHelper.insert_metric(name, counter, 1, %{baz: "quux"})
 
         expected = [
           "# HELP prometheus_test_counter a counter",
@@ -78,7 +78,7 @@ defmodule Realtime.Monitoring.PrometheusTest do
 
         {:ok, _pid} = Peep.start_link(opts)
 
-        Peep.Test.insert_metric(name, counter, 1, %{foo: 2137, baz: "quux"})
+        PeepHelper.insert_metric(name, counter, 1, %{foo: 2137, baz: "quux"})
 
         expected = [
           "# HELP prometheus_test_counter a counter",
@@ -102,7 +102,7 @@ defmodule Realtime.Monitoring.PrometheusTest do
 
       {:ok, _pid} = Peep.start_link(opts)
 
-      Peep.Test.insert_metric(name, counter, 1, %{foo: :bar, baz: "quux"})
+      PeepHelper.insert_metric(name, counter, 1, %{foo: :bar, baz: "quux"})
 
       expected = [
         "# HELP prometheus_test_counter a counter",
@@ -126,8 +126,8 @@ defmodule Realtime.Monitoring.PrometheusTest do
 
         {:ok, _pid} = Peep.start_link(opts)
 
-        Peep.Test.insert_metric(name, sum, 5, %{foo: :bar, baz: "quux"})
-        Peep.Test.insert_metric(name, sum, 3, %{foo: :bar, baz: "quux"})
+        PeepHelper.insert_metric(name, sum, 5, %{foo: :bar, baz: "quux"})
+        PeepHelper.insert_metric(name, sum, 3, %{foo: :bar, baz: "quux"})
 
         expected = [
           "# HELP prometheus_test_sum a sum",
@@ -155,8 +155,8 @@ defmodule Realtime.Monitoring.PrometheusTest do
 
         {:ok, _pid} = Peep.start_link(opts)
 
-        Peep.Test.insert_metric(name, sum, 5, %{foo: :bar, baz: "quux"})
-        Peep.Test.insert_metric(name, sum, 3, %{foo: :bar, baz: "quux"})
+        PeepHelper.insert_metric(name, sum, 5, %{foo: :bar, baz: "quux"})
+        PeepHelper.insert_metric(name, sum, 3, %{foo: :bar, baz: "quux"})
 
         expected = [
           "# HELP prometheus_test_sum a sum",
@@ -181,7 +181,7 @@ defmodule Realtime.Monitoring.PrometheusTest do
 
         {:ok, _pid} = Peep.start_link(opts)
 
-        Peep.Test.insert_metric(name, last_value, 5, %{blee: :bloo, flee: "floo"})
+        PeepHelper.insert_metric(name, last_value, 5, %{blee: :bloo, flee: "floo"})
 
         expected = [
           "# HELP prometheus_test_gauge a last_value",
@@ -209,7 +209,7 @@ defmodule Realtime.Monitoring.PrometheusTest do
 
         {:ok, _pid} = Peep.start_link(opts)
 
-        Peep.Test.insert_metric(name, last_value, 5, %{blee: :bloo, flee: "floo"})
+        PeepHelper.insert_metric(name, last_value, 5, %{blee: :bloo, flee: "floo"})
 
         expected = [
           "# HELP prometheus_test_gauge a last_value",
@@ -241,47 +241,47 @@ defmodule Realtime.Monitoring.PrometheusTest do
       expected = []
       assert export(name) == lines_to_string(expected)
 
-      Peep.Test.insert_metric(name, dist, 1, %{glee: :gloo})
+      PeepHelper.insert_metric(name, dist, 1, %{glee: :gloo})
 
       expected = [
         "# HELP prometheus_test_distribution a distribution",
         "# TYPE prometheus_test_distribution histogram",
         ~s(prometheus_test_distribution_bucket{glee="gloo",le="1.0"} 1),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="1.222222"} 1),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="1.493827"} 1),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="1.825789"} 1),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="2.23152"} 1),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="2.727413"} 1),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="3.333505"} 1),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="4.074283"} 1),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="4.97968"} 1),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="6.086275"} 1),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="7.438781"} 1),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="9.091843"} 1),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="11.112253"} 1),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="13.581642"} 1),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="16.599785"} 1),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="20.288626"} 1),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="24.79721"} 1),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="30.307701"} 1),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="37.042745"} 1),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="45.274466"} 1),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="55.335459"} 1),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="67.632227"} 1),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="82.661611"} 1),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="101.030858"} 1),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="123.48216"} 1),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="150.92264"} 1),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="184.461004"} 1),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="225.452339"} 1),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="275.552858"} 1),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="336.786827"} 1),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="411.628344"} 1),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="503.101309"} 1),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="614.9016"} 1),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="751.5464"} 1),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="918.556711"} 1),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="1122.680424"} 1),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="1.2222222222222223"} 1),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="1.4938271604938274"} 1),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="1.825788751714678"} 1),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="2.231519585429051"} 1),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="2.7274128266355073"} 1),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="3.3335045658878424"} 1),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="4.074283358307364"} 1),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="4.979679660153445"} 1),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="6.086275140187544"} 1),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="7.438780726895887"} 1),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="9.09184311065053"} 1),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="11.112252690795092"} 1),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="13.581642177638448"} 1),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="16.599784883780327"} 1),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="20.288625969064846"} 1),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="24.797209517745923"} 1),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="30.307700521689465"} 1),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="37.042745082064904"} 1),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="45.274466211412665"} 1),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="55.335458702837705"} 1),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="67.63222730346831"} 1),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="82.6616111486835"} 1),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="101.03085807061318"} 1),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="123.48215986408277"} 1),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="150.92263983387897"} 1),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="184.46100424140764"} 1),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="225.45233851727602"} 1),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="275.5528581877818"} 1),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="336.7868266739556"} 1),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="411.62834371261243"} 1),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="503.1013089820819"} 1),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="614.901599866989"} 1),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="751.5463998374311"} 1),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="918.5567109124158"} 1),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="1122.6804244485083"} 1),
         ~s(prometheus_test_distribution_bucket{glee="gloo",le="+Inf"} 1),
         ~s(prometheus_test_distribution_sum{glee="gloo"} 1),
         ~s(prometheus_test_distribution_count{glee="gloo"} 1)
@@ -290,48 +290,48 @@ defmodule Realtime.Monitoring.PrometheusTest do
       assert export(name) == lines_to_string(expected)
 
       for i <- 2..2000 do
-        Peep.Test.insert_metric(name, dist, i, %{glee: :gloo})
+        PeepHelper.insert_metric(name, dist, i, %{glee: :gloo})
       end
 
       expected = [
         "# HELP prometheus_test_distribution a distribution",
         "# TYPE prometheus_test_distribution histogram",
         ~s(prometheus_test_distribution_bucket{glee="gloo",le="1.0"} 1),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="1.222222"} 1),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="1.493827"} 1),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="1.825789"} 1),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="2.23152"} 2),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="2.727413"} 2),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="3.333505"} 3),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="4.074283"} 4),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="4.97968"} 4),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="6.086275"} 6),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="7.438781"} 7),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="9.091843"} 9),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="11.112253"} 11),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="13.581642"} 13),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="16.599785"} 16),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="20.288626"} 20),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="24.79721"} 24),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="30.307701"} 30),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="37.042745"} 37),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="45.274466"} 45),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="55.335459"} 55),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="67.632227"} 67),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="82.661611"} 82),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="101.030858"} 101),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="123.48216"} 123),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="150.92264"} 150),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="184.461004"} 184),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="225.452339"} 225),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="275.552858"} 275),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="336.786827"} 336),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="411.628344"} 411),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="503.101309"} 503),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="614.9016"} 614),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="751.5464"} 751),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="918.556711"} 918),
-        ~s(prometheus_test_distribution_bucket{glee="gloo",le="1122.680424"} 1122),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="1.2222222222222223"} 1),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="1.4938271604938274"} 1),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="1.825788751714678"} 1),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="2.231519585429051"} 2),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="2.7274128266355073"} 2),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="3.3335045658878424"} 3),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="4.074283358307364"} 4),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="4.979679660153445"} 4),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="6.086275140187544"} 6),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="7.438780726895887"} 7),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="9.09184311065053"} 9),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="11.112252690795092"} 11),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="13.581642177638448"} 13),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="16.599784883780327"} 16),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="20.288625969064846"} 20),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="24.797209517745923"} 24),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="30.307700521689465"} 30),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="37.042745082064904"} 37),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="45.274466211412665"} 45),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="55.335458702837705"} 55),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="67.63222730346831"} 67),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="82.6616111486835"} 82),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="101.03085807061318"} 101),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="123.48215986408277"} 123),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="150.92263983387897"} 150),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="184.46100424140764"} 184),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="225.45233851727602"} 225),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="275.5528581877818"} 275),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="336.7868266739556"} 336),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="411.62834371261243"} 411),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="503.1013089820819"} 503),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="614.901599866989"} 614),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="751.5463998374311"} 751),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="918.5567109124158"} 918),
+        ~s(prometheus_test_distribution_bucket{glee="gloo",le="1122.6804244485083"} 1122),
         ~s(prometheus_test_distribution_bucket{glee="gloo",le="+Inf"} 2000),
         ~s(prometheus_test_distribution_sum{glee="gloo"} 2001000),
         ~s(prometheus_test_distribution_count{glee="gloo"} 2000)
@@ -363,7 +363,7 @@ defmodule Realtime.Monitoring.PrometheusTest do
       expected = []
       assert export(name) == lines_to_string(expected)
 
-      Peep.Test.insert_metric(name, dist, 1, %{glee: :gloo})
+      PeepHelper.insert_metric(name, dist, 1, %{glee: :gloo})
 
       expected = [
         "# HELP prometheus_test_distribution a distribution",
@@ -386,7 +386,7 @@ defmodule Realtime.Monitoring.PrometheusTest do
 
       f = fn ->
         for i <- 1..2000 do
-          Peep.Test.insert_metric(name, dist, i, %{glee: :gloo})
+          PeepHelper.insert_metric(name, dist, i, %{glee: :gloo})
         end
       end
 
@@ -430,10 +430,10 @@ defmodule Realtime.Monitoring.PrometheusTest do
 
       {:ok, _pid} = Peep.start_link(opts)
 
-      Peep.Test.insert_metric(name, counter, 1, %{atom: "\"string\""})
-      Peep.Test.insert_metric(name, counter, 1, %{"\"string\"" => :atom})
-      Peep.Test.insert_metric(name, counter, 1, %{"\"string\"" => "\"string\""})
-      Peep.Test.insert_metric(name, counter, 1, %{"string" => "string\n"})
+      PeepHelper.insert_metric(name, counter, 1, %{atom: "\"string\""})
+      PeepHelper.insert_metric(name, counter, 1, %{"\"string\"" => :atom})
+      PeepHelper.insert_metric(name, counter, 1, %{"\"string\"" => "\"string\""})
+      PeepHelper.insert_metric(name, counter, 1, %{"string" => "string\n"})
 
       expected = [
         "# HELP prometheus_test_counter a counter",
@@ -467,7 +467,7 @@ defmodule Realtime.Monitoring.PrometheusTest do
       # Create a struct that doesn't implement String.Chars
       error_struct = %TestError{reason: :tcp_closed, code: 1001}
 
-      Peep.Test.insert_metric(name, counter, 1, %{error: error_struct})
+      PeepHelper.insert_metric(name, counter, 1, %{error: error_struct})
 
       result = export(name)
 
