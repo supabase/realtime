@@ -6,8 +6,8 @@ defmodule Realtime.Monitoring.TenantRegionLabelTest do
   test "every metric with a tenant tag also has a tenant_region tag" do
     tenant_metrics =
       for collector <- @collectors,
-          %Peep.Persistent{ids_to_metrics: metrics} = Peep.Persistent.fetch(collector.__metrics_collector_name__()),
-          {_id, metric} <- metrics,
+          persistent = Peep.Persistent.fetch(collector.__metrics_collector_name__()),
+          metric <- Tuple.to_list(Peep.Persistent.ids_to_metrics(persistent)),
           :tenant in metric.tags,
           do: metric
 
