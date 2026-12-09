@@ -145,6 +145,7 @@ defmodule Realtime.Integration.RtChannel.PostgresChangesTest do
                      2000
     end
 
+    @tag :client_contract
     test "join is rejected when the subscription params are malformed", %{tenant: tenant, serializer: serializer} do
       {socket, _} = get_connection(tenant, serializer)
       topic = "realtime:any"

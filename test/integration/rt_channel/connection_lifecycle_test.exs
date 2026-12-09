@@ -24,6 +24,7 @@ defmodule Realtime.Integration.RtChannel.ConnectionLifecycleTest do
   setup [:checkout_tenant]
 
   describe "socket connect - tenant not found" do
+    @tag :client_contract
     test "logs TenantNotFound and rejects connection for unknown external_id", %{serializer: serializer} do
       external_id = "nonexistent-#{System.unique_integer([:positive])}"
       fake_tenant = %{external_id: external_id}
