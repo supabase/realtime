@@ -358,7 +358,6 @@ defmodule Realtime.Tenants.ReplicationConnection do
   @impl true
   def handle_data(data, state) when is_keep_alive(data) do
     %KeepAlive{reply: reply, wal_end: wal_end} = parse(data)
-    wal_end = wal_end + 1
 
     message = standby_status(wal_end, wal_end, wal_end, reply)
 

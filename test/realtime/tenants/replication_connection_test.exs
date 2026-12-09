@@ -1135,9 +1135,9 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
       assert {:noreply, message, ^state} = ReplicationConnection.handle_data(keep_alive, state)
 
       assert [<<?r, received::64, flushed::64, applied::64, _clock::64, reply_byte::8>>] = message
-      assert received == wal_end + 1
-      assert flushed == wal_end + 1
-      assert applied == wal_end + 1
+      assert received == wal_end
+      assert flushed == wal_end
+      assert applied == wal_end
       # :later maps to reply byte 0
       assert reply_byte == 0
     end
@@ -1150,9 +1150,9 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
       assert {:noreply, message, ^state} = ReplicationConnection.handle_data(keep_alive, state)
 
       assert [<<?r, received::64, flushed::64, applied::64, _clock::64, reply_byte::8>>] = message
-      assert received == wal_end + 1
-      assert flushed == wal_end + 1
-      assert applied == wal_end + 1
+      assert received == wal_end
+      assert flushed == wal_end
+      assert applied == wal_end
       # :now maps to reply byte 1
       assert reply_byte == 1
     end
