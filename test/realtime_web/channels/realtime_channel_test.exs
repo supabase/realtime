@@ -963,22 +963,26 @@ defmodule RealtimeWeb.RealtimeChannelTest do
         assert_receive %Socket.Reply{ref: ^ref, status: :ok}, 500
       end
 
-      assert capture_log(fn ->
-               # 6th call should cause channel shutdown
-               push(socket, "presence", %{"type" => "presence", "event" => "TRACK", "payload" => %{"call" => 6}})
+      log =
+        capture_log(fn ->
+          # 6th call should cause channel shutdown
+          push(socket, "presence", %{"type" => "presence", "event" => "TRACK", "payload" => %{"call" => 6}})
 
-               assert_receive %Socket.Message{
-                                topic: "realtime:test",
-                                event: "system",
-                                payload: %{
-                                  message: "Client presence rate limit exceeded",
-                                  status: "error",
-                                  extension: "system",
-                                  channel: "test"
-                                }
-                              },
-                              500
-             end) =~ "ClientPresenceRateLimitReached"
+          assert_receive %Socket.Message{
+                           topic: "realtime:test",
+                           event: "system",
+                           payload: %{
+                             message: "Client presence rate limit exceeded",
+                             status: "error",
+                             extension: "system",
+                             channel: "test"
+                           }
+                         },
+                         500
+        end)
+
+      assert log =~ "ClientPresenceRateLimitReached: :client_rate_limit_exceeded"
+      assert log =~ "ChannelShutdown: Client presence rate limit exceeded"
 
       assert_process_down(channel_pid)
     end
@@ -1042,9 +1046,14 @@ defmodule RealtimeWeb.RealtimeChannelTest do
         payload: %{name: "realtime_presence_96", t: 1814.7000000029802, content: String.duplicate("a", 3_500_000)}
       }
 
-      push(socket, "presence", payload)
-
-      assert_receive %Phoenix.Socket.Message{event: "system", payload: payload, topic: ^topic}, 500
+      # The channel pushes the system message, then logs, then stops
+      {payload, log} =
+        with_log(fn ->
+          push(socket, "presence", payload)
+          assert_receive %Phoenix.Socket.Message{event: "system", payload: payload, topic: ^topic}, 500
+          assert_process_down(socket.channel_pid)
+          payload
+        end)
 
       assert Jason.encode!(payload) |> Jason.decode!() == %{
                "extension" => "system",
@@ -1053,7 +1062,7 @@ defmodule RealtimeWeb.RealtimeChannelTest do
                "channel" => "test"
              }
 
-      assert_process_down(socket.channel_pid)
+      assert log =~ "ChannelShutdown: Track message size exceeded"
     end
 
     # Every presence failure other than a non-map track payload replies with an empty response
@@ -1067,10 +1076,15 @@ defmodule RealtimeWeb.RealtimeChannelTest do
 
       assert_receive %Phoenix.Socket.Message{topic: "realtime:test", event: "presence_state"}, 500
 
-      ref = push(socket, "presence", %{"type" => "presence", "event" => "unknown"})
+      {payload, log} =
+        with_log(fn ->
+          ref = push(socket, "presence", %{"type" => "presence", "event" => "unknown"})
+          assert_receive %Socket.Reply{ref: ^ref, status: :error, payload: payload}, 500
+          payload
+        end)
 
-      assert_receive %Socket.Reply{ref: ^ref, status: :error, payload: payload}, 500
       assert payload == %{}
+      assert log =~ "UnableToHandlePresence: :unknown_presence_event"
     end
 
     @tag :client_contract
@@ -1084,10 +1098,15 @@ defmodule RealtimeWeb.RealtimeChannelTest do
 
       assert_receive %Phoenix.Socket.Message{topic: "realtime:test", event: "presence_state"}, 500
 
-      ref = push(socket, "presence", %{"type" => "presence", "event" => "TRACK", "payload" => "not a map"})
+      {payload, log} =
+        with_log(fn ->
+          ref = push(socket, "presence", %{"type" => "presence", "event" => "TRACK", "payload" => "not a map"})
+          assert_receive %Socket.Reply{ref: ^ref, status: :error, payload: payload}, 500
+          payload
+        end)
 
-      assert_receive %Socket.Reply{ref: ^ref, status: :error, payload: payload}, 500
       assert Jason.encode!(payload) |> Jason.decode!() == %{"reason" => "Presence track payload must be a map"}
+      assert log =~ "InvalidPresencePayload: :invalid_payload"
 
       ref = push(socket, "presence", %{"type" => "presence", "event" => "TRACK", "payload" => %{"user" => "a"}})
       assert_receive %Socket.Reply{ref: ^ref, status: :ok}, 500
@@ -1186,6 +1205,58 @@ defmodule RealtimeWeb.RealtimeChannelTest do
 
       assert log =~ "UnableToHandlePresence: :timeout"
       assert Process.alive?(channel_pid)
+    end
+
+    # Each case makes one dependency of a presence track fail, and lists the log lines the failure writes.
+    # A track failure uses a public channel. The other cases use a private channel, whose first track
+    # checks the write policy.
+    for {name, failing, result, lines} <- [
+          {"an RLS policy error", :write_authorization, {:error, :rls_policy_error, "permission denied"},
+           ["RlsPolicyError: permission denied", "UnableToHandlePresence: :rls_policy_error"]},
+          {"a missing partition", :write_authorization, {:error, :missing_partition},
+           [
+             "MissingPartition: Realtime was unable to find the expected messages partition",
+             "UnableToHandlePresence: :missing_partition"
+           ]},
+          {"an unexpected policy error", :write_authorization, {:error, %DBConnection.ConnectionError{message: "boom"}},
+           [
+             "UnableToSetPolicies: %DBConnection.ConnectionError{message: \"boom\", severity: :error, reason: :error}",
+             "UnableToHandlePresence: :unable_to_set_policies"
+           ]},
+          {"no write permission", :write_authorization,
+           {:ok,
+            %Authorization.Policies{
+              broadcast: %Authorization.Policies.BroadcastPolicies{read: true},
+              presence: %Authorization.Policies.PresencePolicies{read: true, write: false}
+            }}, ["UnableToHandlePresence: :unauthorized"]},
+          {"a database connection rate limit", :connect, {:error, :connect_rate_limit_reached},
+           ["UnableToSetPolicies: :connect_rate_limit_reached", "UnableToHandlePresence: :unable_to_set_policies"]},
+          {"a track failure", :track, {:error, :track, :boom},
+           ["UnableToTrackPresence: :boom", "UnableToHandlePresence: :unable_to_track_presence"]}
+        ] do
+      @tag :client_contract
+      @tag policies: [:authenticated_all_topic_read]
+      test "presence failure from #{name} replies with an empty response and logs it", %{tenant: tenant} do
+        jwt = Generators.generate_jwt_token(tenant)
+        {:ok, %Socket{} = socket} = connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, jwt))
+
+        private? = unquote(failing) != :track
+        config = %{"config" => %{"private" => private?, "presence" => %{"enabled" => true}}}
+        assert %Socket{channel_pid: channel_pid} = socket = subscribe_and_join!(socket, "realtime:test", config)
+        assert_receive %Socket.Message{topic: "realtime:test", event: "presence_state"}, 500
+
+        {payload, log} =
+          with_log(fn ->
+            stub_presence_failure(unquote(failing), unquote(Macro.escape(result)), channel_pid)
+            ref = push(socket, "presence", %{"type" => "presence", "event" => "TRACK", "payload" => %{"user" => "a"}})
+            assert_receive %Socket.Reply{ref: ^ref, status: :error, payload: payload}, 500
+            payload
+          end)
+
+        assert payload == %{}
+        for line <- unquote(lines), do: assert(log =~ line)
+        assert Process.alive?(channel_pid)
+      end
     end
 
     for {name, key} <- [map: %{"a" => 1}, list_of_maps: [%{"a" => 1}], list: [1, 2, 3]] do
@@ -3162,6 +3233,21 @@ defmodule RealtimeWeb.RealtimeChannelTest do
 
       assert log =~ "DatabaseLackOfConnections: Database can't accept more connections, Realtime won't connect"
     end
+  end
+
+  defp stub_presence_failure(:write_authorization, result, channel_pid) do
+    expect(Authorization, :get_write_authorizations, fn _policies, _db_conn, _context, :presence -> result end)
+    allow(Authorization, self(), channel_pid)
+  end
+
+  defp stub_presence_failure(:connect, result, channel_pid) do
+    expect(Connect, :lookup_or_start_connection, fn _tenant_id -> result end)
+    allow(Connect, self(), channel_pid)
+  end
+
+  defp stub_presence_failure(:track, result, channel_pid) do
+    expect(Realtime.Presence, :track, fn _pid, _tenant, _topic, _key, _meta -> result end)
+    allow(Realtime.Presence, self(), channel_pid)
   end
 
   # The tests run async, so they cannot change the configured defaults and swap in their own bucket instead
