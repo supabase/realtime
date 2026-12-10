@@ -41,7 +41,10 @@ defmodule RealtimeWeb.Endpoint do
       ]
     ]
 
-  socket "/live", Phoenix.LiveView.Socket, websocket: [connect_info: [session: @session_options]]
+  # The LiveView socket accepts unauthenticated connections, so keep frames small:
+  # a decoded JSON message can need many times its size in memory (CVE-2026-121807).
+  socket "/live", Phoenix.LiveView.Socket,
+    websocket: [connect_info: [session: @session_options], max_frame_size: 65_536]
 
   # Serve at "/" the static files from "priv/static" directory.
   #
