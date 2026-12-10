@@ -37,6 +37,7 @@ defmodule RealtimeWeb.RealtimeChannel do
   alias RealtimeWeb.RealtimeChannel.BroadcastHandler
   alias RealtimeWeb.RealtimeChannel.JoinErrors
   alias RealtimeWeb.RealtimeChannel.MessageDispatcher
+  alias RealtimeWeb.RealtimeChannel.PresenceErrors
   alias RealtimeWeb.RealtimeChannel.PresenceHandler
   alias RealtimeWeb.RequestMetrics
 
@@ -421,29 +422,19 @@ defmodule RealtimeWeb.RealtimeChannel do
   end
 
   def handle_in("presence", payload, socket) do
-    with {:ok, socket, sync_needed} <- PresenceHandler.handle(payload, socket) do
-      if sync_needed == :resync, do: send(self(), :sync_presence)
+    case PresenceHandler.handle(payload, socket) do
+      {:ok, socket, sync_needed} ->
+        if sync_needed == :resync, do: send(self(), :sync_presence)
+        {:reply, :ok, socket}
 
-      {:reply, :ok, socket}
-    else
-      {:error, :client_rate_limit_exceeded} ->
-        log_error(socket, "ClientPresenceRateLimitReached", :client_rate_limit_exceeded)
-        shutdown_response(socket, "Client presence rate limit exceeded")
+      error ->
+        client_error = ErrorCatalog.lookup(error)
+        log_client_error(socket, PresenceErrors.log_as(client_error))
 
-      {:error, :payload_size_exceeded} ->
-        shutdown_response(socket, "Track message size exceeded")
-
-      {:error, :invalid_payload} ->
-        log_error(socket, "InvalidPresencePayload", :invalid_payload)
-        {:reply, {:error, %{reason: "Presence track payload must be a map"}}, socket}
-
-      {:error, :rpc_error, error} ->
-        log_error(socket, "UnableToHandlePresence", error)
-        {:reply, :error, socket}
-
-      {:error, error} ->
-        log_error(socket, "UnableToHandlePresence", error)
-        {:reply, :error, socket}
+        case PresenceErrors.response(client_error) do
+          {:shutdown, message} -> shutdown_response(socket, message)
+          {:reply, reply} -> {:reply, reply, socket}
+        end
     end
   end
 
