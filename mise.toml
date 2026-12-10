@@ -1,6 +1,6 @@
 [tools]
 elixir = "1.19.7-otp-28"
-erlang = "28.5.0.9"
+erlang = "28.5.0.10"
 node = "24"
 supabase = "latest"
 "npm:@supabase/pg-delta" = "1.0.0-alpha.62"
