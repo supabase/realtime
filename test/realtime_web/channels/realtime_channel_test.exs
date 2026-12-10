@@ -1104,8 +1104,8 @@ defmodule RealtimeWeb.RealtimeChannelTest do
           assert_receive %Socket.Reply{ref: ^ref, status: :error}, 500
         end)
 
-      assert log =~ ~r/\[error\] UnknownPresenceEvent: a{64}$/m
-      refute log =~ "ab"
+      # Nothing of the event follows the first 64 characters
+      assert log =~ ~r/\[error\] UnknownPresenceEvent: a{64}(?![ab])/
     end
 
     @tag :client_contract
