@@ -60,6 +60,28 @@ defmodule RealtimeWeb.Channels.Payloads.JoinTest do
       assert is_binary(key)
     end
 
+    test "null options fall back to their defaults" do
+      config = %{
+        "config" => %{
+          "private" => nil,
+          "broadcast" => %{"ack" => nil, "self" => nil, "replication_ready" => nil},
+          "presence" => %{"enabled" => nil},
+          "postgres_changes_options" => %{"wait" => nil, "timeout" => nil}
+        }
+      }
+
+      assert {:ok, %Join{config: config} = join} = Join.validate(config)
+
+      assert %Config{
+               private: false,
+               broadcast: %Broadcast{ack: false, self: false, replication_ready: false},
+               presence: %Presence{enabled: false},
+               postgres_changes_options: %PostgresChangesOptions{wait: false, timeout: 15_000}
+             } = config
+
+      assert Join.private?(join) == false
+    end
+
     test "presence key can be number" do
       config = %{"config" => %{"presence" => %{"enabled" => true, "key" => 123}}}
 
@@ -281,6 +303,10 @@ defmodule RealtimeWeb.Channels.Payloads.JoinTest do
       refute Join.presence_enabled?(%Join{config: nil})
     end
 
+    test "returns false when enabled is nil" do
+      assert Join.presence_enabled?(%Join{config: %Config{presence: %Presence{enabled: nil}}}) == false
+    end
+
     test "defaults to false for non-Join struct" do
       refute Join.presence_enabled?(nil)
     end
@@ -318,6 +344,10 @@ defmodule RealtimeWeb.Channels.Payloads.JoinTest do
     test "defaults to false when config is nil" do
       refute Join.ack_broadcast?(%Join{config: nil})
     end
+
+    test "returns false when ack is nil" do
+      assert Join.ack_broadcast?(%Join{config: %Config{broadcast: %Broadcast{ack: nil}}}) == false
+    end
   end
 
   describe "self_broadcast?/1" do
@@ -332,6 +362,21 @@ defmodule RealtimeWeb.Channels.Payloads.JoinTest do
     test "defaults to false when config is nil" do
       refute Join.self_broadcast?(%Join{config: nil})
     end
+
+    test "returns false when self is nil" do
+      assert Join.self_broadcast?(%Join{config: %Config{broadcast: %Broadcast{self: nil}}}) == false
+    end
+  end
+
+  describe "replication_ready?/1" do
+    test "returns replication_ready value from config" do
+      assert Join.replication_ready?(%Join{config: %Config{broadcast: %Broadcast{replication_ready: true}}})
+      refute Join.replication_ready?(%Join{config: %Config{broadcast: %Broadcast{replication_ready: false}}})
+    end
+
+    test "returns false when replication_ready is nil" do
+      assert Join.replication_ready?(%Join{config: %Config{broadcast: %Broadcast{replication_ready: nil}}}) == false
+    end
   end
 
   describe "private?/1" do
@@ -345,6 +390,10 @@ defmodule RealtimeWeb.Channels.Payloads.JoinTest do
 
     test "defaults to false when config is nil" do
       refute Join.private?(%Join{config: nil})
+    end
+
+    test "returns false when private is nil" do
+      assert Join.private?(%Join{config: %Config{private: nil}}) == false
     end
   end
 
