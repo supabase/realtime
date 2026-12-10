@@ -509,23 +509,26 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
              } = socket.assigns.policies
     end
 
-    test "increase_connection_pool from write authorization returns error and does not log UnableToSetPolicies",
+    test "increase_connection_pool from write authorization is returned as it is, not as unable_to_set_policies",
          %{tenant: tenant, topic: topic} do
       stub(Authorization, :get_write_authorizations, fn _, _, _, _ -> {:error, :increase_connection_pool} end)
 
       key = random_string()
       socket = socket_fixture(tenant, topic, key)
 
-      log =
-        capture_log(fn ->
-          assert {:error, :increase_connection_pool} =
-                   PresenceHandler.handle(
-                     %{"event" => "track", "payload" => %{"metadata" => random_string()}},
-                     socket
-                   )
-        end)
+      assert {:error, :increase_connection_pool} =
+               PresenceHandler.handle(%{"event" => "track", "payload" => %{"metadata" => random_string()}}, socket)
+    end
 
-      refute log =~ "UnableToSetPolicies"
+    test "an error from write authorization that Authorization does not expect is returned as unable_to_set_policies",
+         %{tenant: tenant, topic: topic} do
+      stub(Authorization, :get_write_authorizations, fn _, _, _, _ -> {:error, :timeout} end)
+
+      key = random_string()
+      socket = socket_fixture(tenant, topic, key)
+
+      assert {:error, :unable_to_set_policies, :timeout} =
+               PresenceHandler.handle(%{"event" => "track", "payload" => %{"metadata" => random_string()}}, socket)
     end
 
     @tag policies: [:authenticated_read_broadcast_and_presence, :broken_write_presence]

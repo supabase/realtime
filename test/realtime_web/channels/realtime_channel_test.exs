@@ -1084,7 +1084,28 @@ defmodule RealtimeWeb.RealtimeChannelTest do
         end)
 
       assert payload == %{}
-      assert_presence_log(log, tenant, "UnableToHandlePresence: UnknownPresenceEvent: unknown")
+      assert_presence_log(log, tenant, "UnknownPresenceEvent: unknown")
+    end
+
+    test "an unknown presence event logs only the first 64 characters of the event", %{tenant: tenant} do
+      jwt = Generators.generate_jwt_token(tenant)
+      {:ok, %Socket{} = socket} = connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, jwt))
+
+      assert {:ok, _, %Socket{} = socket} =
+               subscribe_and_join(socket, "realtime:test", %{"config" => %{"presence" => %{"enabled" => true}}})
+
+      assert_receive %Phoenix.Socket.Message{topic: "realtime:test", event: "presence_state"}, 500
+
+      event = String.duplicate("a", 64) <> String.duplicate("b", 100)
+
+      log =
+        capture_log(fn ->
+          ref = push(socket, "presence", %{"type" => "presence", "event" => event})
+          assert_receive %Socket.Reply{ref: ^ref, status: :error}, 500
+        end)
+
+      assert log =~ ~r/\[error\] UnknownPresenceEvent: a{64}$/m
+      refute log =~ "ab"
     end
 
     @tag :client_contract
@@ -1226,7 +1247,7 @@ defmodule RealtimeWeb.RealtimeChannelTest do
            "UnableToHandlePresence: Unauthorized: You do not have permissions to track presence on this Channel topic: test"},
           {"a database connection rate limit", :connect, {:error, :connect_rate_limit_reached},
            "UnableToHandlePresence: DatabaseConnectionRateLimitReached: Too many database connections attempts per second"},
-          {"a track failure", :track, {:error, :track, :boom}, "UnableToHandlePresence: UnableToTrackPresence: :boom"}
+          {"a track failure", :track, {:error, :track, :boom}, "UnableToTrackPresence: :boom"}
         ] do
       @tag :client_contract
       @tag policies: [:authenticated_all_topic_read]
