@@ -33,47 +33,47 @@ checksum = "sha256:3e76be45d819bc65f238c308ad29bcc91e06effeb6508a92f57dd65f48371
 url = "https://builds.hex.pm/builds/elixir/v1.19.7-otp-28.zip"
 
 [[tools.erlang]]
-version = "28.5.0.9"
+version = "28.5.0.10"
 backend = "core:erlang"
 
 [tools.erlang."platforms.linux-arm64"]
-checksum = "sha256:3ecc6abcaed81fa45f17aabe7677136aaf53247d533727fe51a778c369d2142c"
-url = "https://github.com/erlang/otp/releases/download/OTP-28.5.0.9/otp_src_28.5.0.9.tar.gz"
-url_api = "https://api.github.com/repos/erlang/otp/releases/assets/787561199"
+checksum = "sha256:b90f92a1be8a55b0c8ce02080ca76350214513817ee9f83e20a5a4c7f03bfe39"
+url = "https://github.com/erlang/otp/releases/download/OTP-28.5.0.10/otp_src_28.5.0.10.tar.gz"
+url_api = "https://api.github.com/repos/erlang/otp/releases/assets/855516323"
 install = "source"
 
 [tools.erlang."platforms.linux-arm64-musl"]
-checksum = "sha256:3ecc6abcaed81fa45f17aabe7677136aaf53247d533727fe51a778c369d2142c"
-url = "https://github.com/erlang/otp/releases/download/OTP-28.5.0.9/otp_src_28.5.0.9.tar.gz"
-url_api = "https://api.github.com/repos/erlang/otp/releases/assets/787561199"
+checksum = "sha256:b90f92a1be8a55b0c8ce02080ca76350214513817ee9f83e20a5a4c7f03bfe39"
+url = "https://github.com/erlang/otp/releases/download/OTP-28.5.0.10/otp_src_28.5.0.10.tar.gz"
+url_api = "https://api.github.com/repos/erlang/otp/releases/assets/855516323"
 install = "source"
 
 [tools.erlang."platforms.linux-x64"]
-checksum = "sha256:3ecc6abcaed81fa45f17aabe7677136aaf53247d533727fe51a778c369d2142c"
-url = "https://github.com/erlang/otp/releases/download/OTP-28.5.0.9/otp_src_28.5.0.9.tar.gz"
-url_api = "https://api.github.com/repos/erlang/otp/releases/assets/787561199"
+checksum = "sha256:b90f92a1be8a55b0c8ce02080ca76350214513817ee9f83e20a5a4c7f03bfe39"
+url = "https://github.com/erlang/otp/releases/download/OTP-28.5.0.10/otp_src_28.5.0.10.tar.gz"
+url_api = "https://api.github.com/repos/erlang/otp/releases/assets/855516323"
 install = "source"
 
 [tools.erlang."platforms.linux-x64-musl"]
-checksum = "sha256:3ecc6abcaed81fa45f17aabe7677136aaf53247d533727fe51a778c369d2142c"
-url = "https://github.com/erlang/otp/releases/download/OTP-28.5.0.9/otp_src_28.5.0.9.tar.gz"
-url_api = "https://api.github.com/repos/erlang/otp/releases/assets/787561199"
+checksum = "sha256:b90f92a1be8a55b0c8ce02080ca76350214513817ee9f83e20a5a4c7f03bfe39"
+url = "https://github.com/erlang/otp/releases/download/OTP-28.5.0.10/otp_src_28.5.0.10.tar.gz"
+url_api = "https://api.github.com/repos/erlang/otp/releases/assets/855516323"
 install = "source"
 
 [tools.erlang."platforms.macos-arm64"]
-checksum = "sha256:3e072e843ea425d42d4ac6186f0ae9869737d0bd516b92229a7b84c2ef3f7b70"
-url = "https://github.com/erlef/otp_builds/releases/download/OTP-28.5.0.9/otp-aarch64-apple-darwin.tar.gz"
-url_api = "https://api.github.com/repos/erlef/otp_builds/releases/assets/787355969"
+checksum = "sha256:2cf7836cf2bc4d4e691295d46121033696bf371205a30cb4d5a8ef13b5331d75"
+url = "https://github.com/erlef/otp_builds/releases/download/OTP-28.5.0.10/otp-aarch64-apple-darwin.tar.gz"
+url_api = "https://api.github.com/repos/erlef/otp_builds/releases/assets/855250769"
 
 [tools.erlang."platforms.macos-x64"]
-checksum = "sha256:9c5725fc900f4cc08c8411fbd6bb1148dfc593dd472b2fbf8417c7d434655b67"
-url = "https://github.com/erlef/otp_builds/releases/download/OTP-28.5.0.9/otp-x86_64-apple-darwin.tar.gz"
-url_api = "https://api.github.com/repos/erlef/otp_builds/releases/assets/787378195"
+checksum = "sha256:2594fed4e6ece26d97fe5299b7e4c859fdd87b88a854bdda822c963bb5ee39d6"
+url = "https://github.com/erlef/otp_builds/releases/download/OTP-28.5.0.10/otp-x86_64-apple-darwin.tar.gz"
+url_api = "https://api.github.com/repos/erlef/otp_builds/releases/assets/855281552"
 
 [tools.erlang."platforms.windows-x64"]
-checksum = "sha256:c0c2fbb07187b32a2c6f22a15135abafc20f638886838e0902895d502ddc728f"
-url = "https://github.com/erlang/otp/releases/download/OTP-28.5.0.9/otp_win64_28.5.0.9.zip"
-url_api = "https://api.github.com/repos/erlang/otp/releases/assets/787887417"
+checksum = "sha256:efbd81d313d6897fcc902e2deef856d61033ff8ab6a5165211249b6a7c36cec2"
+url = "https://github.com/erlang/otp/releases/download/OTP-28.5.0.10/otp_win64_28.5.0.10.zip"
+url_api = "https://api.github.com/repos/erlang/otp/releases/assets/855912803"
 
 [[tools.node]]
 version = "24.14.1"
