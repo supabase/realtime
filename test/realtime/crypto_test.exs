@@ -39,6 +39,31 @@ defmodule Realtime.CryptoTest do
     end
   end
 
+  describe "decrypts_to?/2" do
+    for cipher <- [:gcm, :ecb] do
+      test "matches the plaintext of #{cipher} ciphertext" do
+        ciphertext = Crypto.encrypt!("secret", cipher: unquote(cipher))
+
+        assert Crypto.decrypts_to?(ciphertext, "secret")
+        refute Crypto.decrypts_to?(ciphertext, "other")
+      end
+    end
+
+    test "is false for ciphertext that can't be decrypted" do
+      "g1:" <> body = Crypto.encrypt!("secret", cipher: :gcm)
+
+      refute Crypto.decrypts_to?("g1:" <> String.reverse(body), "secret")
+      refute Crypto.decrypts_to?("g1:not base64", "secret")
+      refute Crypto.decrypts_to?("not base64", "secret")
+    end
+
+    test "is false when either value is not a binary" do
+      refute Crypto.decrypts_to?(nil, "secret")
+      refute Crypto.decrypts_to?(5432, "5432")
+      refute Crypto.decrypts_to?(Crypto.encrypt!("5432"), 5432)
+    end
+  end
+
   describe "gcm?/1" do
     test "distinguishes GCM from legacy ciphertext by prefix" do
       assert Crypto.gcm?(Crypto.encrypt!("my-secret", cipher: :gcm))

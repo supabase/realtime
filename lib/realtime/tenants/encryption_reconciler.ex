@@ -24,14 +24,13 @@ defmodule Realtime.Tenants.EncryptionReconciler do
   the caller. On success stamps `gcm_migrated_at`, so a null there means the tenant still holds
   legacy ciphertext.
 
-  Gated by the same rollout flag as the upsert path, via `Realtime.Tenants.Encryption.cipher_for/1`.
+  Uses the same rollout flag as upserts, through `Realtime.Tenants.Encryption.cipher_for/1`. The flag
+  is checked inside the task: this function runs from the tenant cache's fallback, and `cipher_for/1`
+  reads that cache, so checking it here would wait on the fetch that is running it.
   """
   @spec reconcile(Tenant.t()) :: :ok
   def reconcile(tenant) do
     if Crypto.write_gcm?() and needs_reconciliation?(tenant) do
-      # The flag check has to happen inside the task: `Encryption.cipher_for/1` reads the tenant
-      # cache and `Tenants.get_tenant_by_external_id/1` is itself the fallback Cachex runs for that
-      # key, so checking it here re-enters the courier for an in-flight fetch and blocks forever.
       Task.Supervisor.start_child(Realtime.TaskSupervisor, fn ->
         if Encryption.cipher_for(tenant.external_id) == :gcm, do: reconcile_now(tenant)
       end)
