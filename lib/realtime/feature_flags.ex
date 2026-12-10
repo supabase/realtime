@@ -72,8 +72,10 @@ defmodule Realtime.FeatureFlags do
   end
 
   @doc """
-  Resolves `flag_name` for a tenant. Given a `%Tenant{}`, its override is read from the struct instead
-  of the tenant cache.
+  Returns whether `flag_name` is enabled for a tenant.
+
+  The tenant's override wins over the flag's rollout. Given a `%Tenant{}`, the override is read from the
+  struct instead of the tenant cache.
   """
   @spec enabled?(String.t(), String.t() | Tenant.t()) :: boolean()
   def enabled?(flag_name, %Tenant{external_id: tenant_id} = tenant)

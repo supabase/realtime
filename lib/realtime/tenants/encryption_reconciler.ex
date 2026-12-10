@@ -2,11 +2,8 @@ defmodule Realtime.Tenants.EncryptionReconciler do
   @moduledoc """
   Moves a tenant's stored secrets from the legacy AES-128-ECB cipher to AES-256-GCM.
 
-  Temporary: once every tenant is on GCM this module and its call site in `Realtime.Tenants` are
-  deleted wholesale, along with the legacy branch in `Realtime.Crypto`.
+  Removed once no tenant is left on AES-128-ECB, see `Realtime.Tenants.Encryption`.
   """
-
-  # TODO: delete this module once no tenant is left on AES-128-ECB.
 
   use Realtime.Logs
 
@@ -20,9 +17,10 @@ defmodule Realtime.Tenants.EncryptionReconciler do
   @event [:realtime, :tenants, :encryption, :reconcile]
 
   @doc """
-  Re-encrypts a tenant's legacy values, in a detached task so a slow or failing write never blocks
-  the caller. On success stamps `gcm_migrated_at`, so a null there means the tenant still holds
-  legacy ciphertext.
+  Re-encrypts a tenant's AES-128-ECB values with AES-256-GCM in a detached task.
+
+  Runs in a task so a slow or failing write never blocks the caller. Sets `gcm_migrated_at` once every
+  write succeeds.
 
   Uses the same rollout flag as upserts, through `Realtime.Tenants.Encryption.cipher_for/1`. The flag
   is checked inside the task: this function runs from the tenant cache's fallback, and `cipher_for/1`

@@ -149,8 +149,10 @@ defmodule Realtime.Api.Tenant do
   def encrypt_jwt_secret(changeset, _opts), do: changeset
 
   @doc """
-  Sets `gcm_migrated_at` when every encrypted value this write leaves behind is on AES-256-GCM, and
-  clears it when any is on AES-128-ECB. See `Realtime.Tenants.Encryption`.
+  Sets or clears `gcm_migrated_at` based on the ciphers this write leaves behind.
+
+  It is set when every encrypted value is on AES-256-GCM and cleared when any is on AES-128-ECB. See
+  `Realtime.Tenants.Encryption`.
 
     * Does nothing when the tenant is stored but its extensions are not loaded, since they could be on
       either cipher.
