@@ -32,7 +32,10 @@ defmodule RealtimeWeb.RealtimeChannel do
   alias RealtimeWeb.Channels.Payloads.Broadcast.Replay
   alias RealtimeWeb.Channels.Payloads.Join
   alias RealtimeWeb.ChannelsAuthorization
+  alias RealtimeWeb.ErrorCatalog
+  alias RealtimeWeb.RealtimeChannel.AccessTokenErrors
   alias RealtimeWeb.RealtimeChannel.BroadcastHandler
+  alias RealtimeWeb.RealtimeChannel.JoinErrors
   alias RealtimeWeb.RealtimeChannel.MessageDispatcher
   alias RealtimeWeb.RealtimeChannel.PresenceHandler
   alias RealtimeWeb.RequestMetrics
@@ -52,30 +55,28 @@ defmodule RealtimeWeb.RealtimeChannel do
   @socket_broadcast_limit_flag "socket_broadcast_limit"
 
   @impl true
-  def join("realtime:", _params, socket) do
-    socket
-    |> log_error("TopicNameRequired", "You must provide a topic name")
-    |> join_error()
-  end
+  def join("realtime:", _params, socket), do: fail_join(socket, {:error, :topic_name_required})
 
   # The socket's join bucket is checked before anything else
   def join("realtime:" <> _ = topic, params, socket) do
     Process.set_label({__MODULE__, socket.assigns[:tenant], topic})
 
-    case take_join_token(socket) do
-      :ok ->
-        join_topic(topic, params, socket)
-
-      :error ->
-        socket
-        |> maybe_log_error("SocketJoinRateLimitReached", "Too many joins on this socket")
-        |> join_error()
+    with :ok <- take_join_token(socket),
+         {:ok, _state, _socket} = joined <- join_topic(topic, params, socket) do
+      joined
+    else
+      {:join_failed, error, join_socket} -> fail_join(join_socket, error)
+      error -> fail_join(socket, error)
     end
+  rescue
+    e -> fail_join(socket, {:error, {:exception, e}})
   end
 
   # The flag is read on every join so switching it off takes effect without sockets reconnecting
   defp take_join_token(%{assigns: %{tenant: tenant_id}, private: %{join_bucket: join_bucket}}) do
-    if FeatureFlags.enabled?(@socket_join_limit_flag, tenant_id), do: TokenBucket.take(join_bucket), else: :ok
+    if FeatureFlags.enabled?(@socket_join_limit_flag, tenant_id) and TokenBucket.take(join_bucket) == :error,
+      do: {:error, :too_many_socket_joins},
+      else: :ok
   end
 
   defp join_topic("realtime:" <> sub_topic = topic, params, socket) do
@@ -192,127 +193,17 @@ defmodule RealtimeWeb.RealtimeChannel do
           socket
         end
 
-      with :ok <- await_muster_join(muster_join_task, socket),
+      with :ok <- await_muster_join(muster_join_task),
            :ok <- start_postgres_subscribe(socket, join, tenant, pg_change_params) do
         UsersCounter.add(transport_pid, tenant_id)
         {:ok, state, assign(socket, assigns)}
+      else
+        error -> {:join_failed, error, socket}
       end
     else
-      {:error, :expired_token, msg} ->
-        maybe_log_warning(socket, "InvalidJWTToken", msg)
-
-      {:error, :missing_claims} ->
-        msg = "Fields `role` and `exp` are required in JWT"
-        maybe_log_warning(socket, "InvalidJWTToken", msg)
-
-      {:error, [message: _, claim: claim, claim_val: _]} ->
-        maybe_log_warning(socket, "InvalidJWTToken", "JWT claim `#{claim}` is invalid")
-
-      {:error, :unauthorized, msg} ->
-        log_error(socket, "Unauthorized", msg)
-
-      {:error, :too_many_channels} ->
-        {:error, %{reason: "ChannelRateLimitReached: Too many channels"}}
-
-      {:error, :too_many_connections} ->
-        msg = "Too many connected users"
-        log_error(socket, "ConnectionRateLimitReached", msg)
-
-      # Only the join is refused, the socket stays connected
-      {:error, :too_many_node_joins} ->
-        maybe_log_error(socket, "JoinsRateLimitReached", "Too many joins per second", throttle: {1, 10_000})
-
-      {:error, :increase_connection_pool} ->
-        msg = "Please increase your connection pool size"
-        log_error(socket, "IncreaseConnectionPool", msg)
-
-      {:error, :tenant_db_too_many_connections} ->
-        msg = "Database can't accept more connections, Realtime won't connect"
-        log_error(socket, "DatabaseLackOfConnections", msg)
-
-      {:error, :connect_rate_limit_reached} ->
-        msg = "Too many database connections attempts per second"
-        log_error(socket, "DatabaseConnectionRateLimitReached", msg)
-
-      {:error, :unable_to_set_policies, error} ->
-        log_error(socket, "UnableToSetPolicies", error)
-        {:error, %{reason: "Realtime was unable to connect to the project database"}}
-
-      {:error, :tenant_database_unavailable} ->
-        log_error(socket, "UnableToConnectToProject", "Realtime was unable to connect to the project database")
-
-      {:error, :query_canceled, error} ->
-        log_error(socket, "QueryCanceled", error)
-
-      {:error, :missing_partition} ->
-        log_error(socket, "MissingPartition", "Realtime was unable to find the expected messages partition")
-
-      {:error, :rpc_error, :timeout} ->
-        log_error(socket, "TimeoutOnRpcCall", "Node request timeout")
-
-      {:error, :rpc_error, reason} ->
-        log_error(socket, "ErrorOnRpcCall", "RPC call error: " <> inspect(reason))
-
-      {:error, :initializing} ->
-        log_error(socket, "InitializingProjectConnection", "Realtime is initializing the project connection")
-
-      {:error, :tenant_database_connection_initializing} ->
-        log_error(socket, "InitializingProjectConnection", "Connecting to the project database")
-
-      {:error, :token_malformed, msg} ->
-        log_error(socket, "MalformedJWT", msg)
-
-      {:error, invalid_exp} when is_integer(invalid_exp) and invalid_exp <= 0 ->
-        log_error(socket, "InvalidJWTToken", "Token expiration time is invalid")
-
-      {:error, :private_only} ->
-        log_error(socket, "PrivateOnly", "This project only allows private channels")
-
-      {:error, :tenant_not_found} ->
-        send(transport_pid, %Phoenix.Socket.Broadcast{event: "disconnect"})
-        log_error(socket, "TenantNotFound", "Tenant with the given ID does not exist")
-
-      {:error, :tenant_suspended} ->
-        log_error(socket, "RealtimeDisabledForTenant", "Realtime disabled for this tenant")
-
-      {:error, :signature_error} ->
-        log_error(socket, "JwtSignatureError", "Failed to validate JWT signature")
-
-      {:error, :shutdown_in_progress} ->
-        log_error(socket, "RealtimeRestarting", "Realtime is restarting, please standby")
-
-      {:error, :failed_to_replay_messages} ->
-        log_error(socket, "UnableToReplayMessages", "Realtime was unable to replay messages")
-
-      {:error, :invalid_replay_params} ->
-        log_error(socket, "UnableToReplayMessages", "Replay params are not valid")
-
-      {:error, :invalid_replay_channel} ->
-        log_error(socket, "UnableToReplayMessages", "Replay is not allowed for public channels")
-
-      {:error, {:error_generating_signer, kid}} ->
-        log_error(
-          socket,
-          "JwtSignerError",
-          "Failed to generate JWT signer for key ID (kid) #{inspect(kid)}, check your JWT secret or JWKS configuration"
-        )
-
-      {:error, :error_generating_signer} ->
-        log_error(
-          socket,
-          "JwtSignerError",
-          "Failed to generate JWT signer, check your JWT secret or JWKS configuration"
-        )
-
-      {:error, error} ->
-        log_error(socket, "UnknownErrorOnChannel", error)
-        {:error, %{reason: "Unknown Error on Channel"}}
+      # The socket goes with the error because it holds the join's access token, which the log line reads
+      error -> {:join_failed, error, socket}
     end
-    |> join_error()
-  rescue
-    e ->
-      log_error(socket, "UnknownErrorOnChannel", Exception.message(e))
-      |> join_error()
   end
 
   @impl true
@@ -653,57 +544,10 @@ defmodule RealtimeWeb.RealtimeChannel do
 
       {:noreply, assign(socket, assigns)}
     else
-      {:error, reason, msg} when reason in ~w(unauthorized expired_token token_malformed)a ->
-        shutdown_response(socket, msg)
-
-      {:error, :read_permissions_revoked} ->
-        shutdown_response(socket, "You no longer have permission to read from this Channel topic: #{channel_name}")
-
-      {:error, :missing_claims} ->
-        shutdown_response(socket, "Fields `role` and `exp` are required in JWT")
-
-      {:error, :unable_to_set_policies, _msg} ->
-        shutdown_response(socket, "Realtime was unable to connect to the project database")
-
-      {:error, :tenant_database_unavailable} ->
-        shutdown_response(socket, "Realtime was unable to connect to the project database")
-
-      {:error, :query_canceled, error} ->
-        log_error(socket, "QueryCanceled", error)
-        shutdown_response(socket, "Query was cancelled, please try again")
-
-      {:error, :missing_partition} ->
-        log_error(socket, "MissingPartition", "Realtime was unable to find the expected messages partition")
-        shutdown_response(socket, "Realtime was unable to connect to the project database")
-
-      {:error, :rpc_error, :timeout} ->
-        shutdown_response(socket, "Node request timeout")
-
-      {:error, :rpc_error, reason} ->
-        shutdown_response(socket, "RPC call error: " <> inspect(reason))
-
-      {:error, {:error_generating_signer, kid}} ->
-        msg =
-          "Failed to generate JWT signer for key ID (kid) #{inspect(kid)}, check your JWT secret or JWKS configuration"
-
-        log_error(socket, "JwtSignerError", msg)
-        shutdown_response(socket, msg)
-
-      {:error, :error_generating_signer} ->
-        msg = "Failed to generate JWT signer, check your JWT secret or JWKS configuration"
-        log_error(socket, "JwtSignerError", msg)
-        shutdown_response(socket, msg)
-
-      {:error, :signature_error} ->
-        msg = "Failed to validate JWT signature"
-        log_error(socket, "JwtSignatureError", msg)
-        shutdown_response(socket, msg)
-
-      {:error, [message: _, claim: claim, claim_val: _]} ->
-        shutdown_response(socket, "JWT claim `#{claim}` is invalid")
-
-      {:error, error} ->
-        shutdown_response(socket, inspect(error))
+      error ->
+        client_error = ErrorCatalog.lookup(error)
+        if AccessTokenErrors.log?(client_error), do: log_client_error(socket, client_error)
+        shutdown_response(socket, AccessTokenErrors.message(client_error, channel_name))
     end
   end
 
@@ -836,7 +680,7 @@ defmodule RealtimeWeb.RealtimeChannel do
     end
   end
 
-  defp await_muster_join(nil, _socket), do: :ok
+  defp await_muster_join(nil), do: :ok
 
   # Bounds how long a channel join waits on the Muster registration started by
   # maybe_start_muster_join/2, so the client is only told "joined" once Muster
@@ -847,12 +691,12 @@ defmodule RealtimeWeb.RealtimeChannel do
   # :claim_call_timeout ceiling is 60s).
   @muster_join_await_ms 4_000
 
-  defp await_muster_join(task, socket) do
+  defp await_muster_join(task) do
     case Task.yield(task, @muster_join_await_ms) || Task.shutdown(task, :brutal_kill) do
       {:ok, :ok} -> :ok
-      {:ok, {:error, reason}} -> log_error(socket, "MusterJoinError", inspect(reason))
-      {:exit, reason} -> log_error(socket, "MusterJoinError", inspect(reason))
-      nil -> log_error(socket, "MusterJoinError", "timed out after #{@muster_join_await_ms}ms")
+      {:ok, {:error, reason}} -> {:error, {:muster_join, reason}}
+      {:exit, reason} -> {:error, {:muster_join, reason}}
+      nil -> {:error, {:muster_join_timeout, @muster_join_await_ms}}
     end
   end
 
@@ -1082,7 +926,7 @@ defmodule RealtimeWeb.RealtimeChannel do
         :ok
 
       {:error, :fatal, error} ->
-        maybe_log_warning(socket, @postgres_subscribe_error_code, error)
+        {:error, {:postgres_subscribe, error}}
 
       {:error, :not_connected} ->
         sleep_and_retry_postgres_subscribe(socket, wait)
@@ -1101,11 +945,7 @@ defmodule RealtimeWeb.RealtimeChannel do
         await_postgres_subscribe(socket, %{wait | backoff: backoff})
 
       _ ->
-        log_error(
-          socket,
-          "PostgresChangesSubscribeTimeout",
-          "Timed out after #{timeout}ms waiting for the postgres_changes subscription"
-        )
+        {:error, {:postgres_subscribe_timeout, timeout}}
     end
   end
 
@@ -1298,12 +1138,17 @@ defmodule RealtimeWeb.RealtimeChannel do
 
   defp max_heap_size, do: :persistent_term.get({RealtimeWeb.UserSocket, :websocket_max_heap_size})
 
-  defp join_error({:error, _} = error) do
-    Process.sleep(channel_error_backoff_ms())
-    error
-  end
+  # Waits for the backoff before the reply, so a client that retries at once does not retry in a tight loop
+  defp fail_join(socket, error) do
+    client_error = ErrorCatalog.lookup(error)
 
-  defp join_error(other), do: other
+    if JoinErrors.disconnect?(client_error),
+      do: send(socket.transport_pid, %Phoenix.Socket.Broadcast{event: "disconnect"})
+
+    if JoinErrors.log?(client_error), do: log_client_error(socket, client_error)
+    Process.sleep(channel_error_backoff_ms())
+    JoinErrors.reply(client_error)
+  end
 
   defp channel_error_backoff_ms, do: :persistent_term.get({__MODULE__, :channel_error_backoff_ms})
 end

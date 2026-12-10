@@ -1242,6 +1242,21 @@ defmodule RealtimeWeb.RealtimeChannelTest do
              end) =~ "UnknownErrorOnChannel: Realtime was unable to connect to the project database"
     end
 
+    @tag :client_contract
+    test "exception during join replies without the exception text and logs it", %{tenant: tenant} do
+      jwt = Generators.generate_jwt_token(tenant)
+      {:ok, %Socket{} = socket} = connect(UserSocket, %{}, conn_opts(tenant, jwt))
+
+      expect(Connect, :lookup_or_start_connection, fn _ -> raise "boom" end)
+
+      log =
+        capture_log(fn ->
+          assert {:error, %{reason: "Unknown Error on Channel"}} = subscribe_and_join(socket, "realtime:test", %{})
+        end)
+
+      assert log =~ "UnknownErrorOnChannel: boom"
+    end
+
     test "unexpected error while setting policies logs UnknownErrorOnChannel", %{tenant: tenant} do
       jwt = Generators.generate_jwt_token(tenant)
       {:ok, %Socket{} = socket} = connect(UserSocket, %{}, conn_opts(tenant, jwt))
@@ -2352,6 +2367,28 @@ defmodule RealtimeWeb.RealtimeChannelTest do
 
       # Socket also closes...
       assert_receive {:socket_close, ^channel_pid, :normal}
+    end
+
+    # The JWT check passes, then the second ticks over before confirm_token/1 compares exp to the clock
+    @tag :client_contract
+    test "new JWT whose exp runs out during validation", %{tenant: tenant} do
+      jwt = Generators.generate_jwt_token(tenant)
+      {:ok, %Socket{} = socket} = connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, jwt))
+
+      assert %Socket{channel_pid: channel_pid} = socket = subscribe_and_join!(socket, "realtime:test", %{})
+
+      expect(RealtimeWeb.ChannelsAuthorization, :authorize_conn, fn _, _, _, _ ->
+        {:ok, %{"role" => "authenticated", "exp" => Joken.current_time()}}
+      end)
+
+      allow(RealtimeWeb.ChannelsAuthorization, self(), channel_pid)
+
+      push(socket, "access_token", %{"access_token" => distinct_token(tenant, "runs-out")})
+
+      assert_push "system", %{extension: "system", status: "error", message: message, channel: "test"}
+      assert message == "Token expiration time is invalid"
+
+      assert_process_down(channel_pid)
     end
   end
 
