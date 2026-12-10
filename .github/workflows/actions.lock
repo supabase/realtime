@@ -16,6 +16,7 @@ workflows:
     '.github/workflows/e2e_tests.yml':
         - 'actions/checkout@v6.0.2'
         - 'jdx/mise-action@v4.0.1'
+        - 'useblacksmith/setup-docker-builder@v2.4.0'
     '.github/workflows/fix-nix-hash.yml':
         - 'actions/checkout@v6.0.2'
         - 'actions/create-github-app-token@v3.2.0'
@@ -223,5 +224,10 @@ dependencies:
     'useblacksmith/setup-docker-builder@v1.4.0':
         ref: 'v1.4.0'
         commit: 'sha1-ef12d5b165b596e3aa44ea8198d8fde563eab402'
+        owner_id: 156274793
+        repo_id: 1030038037
+    'useblacksmith/setup-docker-builder@v2.4.0':
+        ref: 'v2.4.0'
+        commit: 'sha1-9657a6e02ca6445e6d6ce5ffaf370f4828dea50d'
         owner_id: 156274793
         repo_id: 1030038037

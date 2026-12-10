@@ -51,6 +51,14 @@ jobs:
           working_directory: test/e2e
           install_args: "bun"
 
+      # Keeps the image's layer cache between runs, so `docker compose build realtime` only
+      # rebuilds from the first changed layer. Not in e2e-supabase-cli: its plain `docker build`
+      # would leave the image in the builder instead of loading it into Docker.
+      - name: Set up Blacksmith Docker builder
+        uses: useblacksmith/setup-docker-builder@v2.4.0
+        with:
+          cache-key: Dockerfile
+
       # What `mise run e2e-db` runs, called directly so mise doesn't install the Elixir toolchain.
       - name: Run e2e suite against ${{ matrix.db }}
         run: test/e2e/stack/run.sh ${{ matrix.db }} --test functional --parallel --wait-time 10
