@@ -22,8 +22,8 @@ defmodule Rollcall.TraceExport do
       incarnation 1.
 
   Every record has the key `kind`. The records of a tracker have the key `node`:
-  the node of the tracker that emitted the event. See `tla/NOTES.md` for the
-  mapping from the records to the actions of the model.
+  the node of the tracker that emitted the event. See `tla/REPLAY.md` and the
+  header of `tla/PresenceReplay.tla`.
 
   The trace must come from a run with the in-memory network. The function needs
   the node of each tracker, because every tracker has the node of the VM.
@@ -74,7 +74,7 @@ defmodule Rollcall.TraceExport do
       incarnations: incarnations(events, nodes)
     }
 
-    records = events |> Enum.map(&record(&1, ctx)) |> Enum.reject(&is_nil/1)
+    records = records(events, ctx)
 
     """
     ---- MODULE TraceData ----
@@ -187,98 +187,131 @@ defmodule Rollcall.TraceExport do
 
   ## Records
 
+  # One record for each action of the model, in the order of the model.
+  #
+  # The tick of the model covers the tick of every tracker. The messages that the trackers sent
+  # in the ticks of one period go into the tick record. `tick_round/1` makes each tracker handle
+  # its tick before any message of the period, so the tick record comes first.
+  defp records([], _ctx), do: []
+
+  defp records([%{:"$kind" => :rollcall_test_round} | rest], ctx) do
+    {period, later} = Enum.split_while(rest, &(&1[:"$kind"] != :rollcall_test_round))
+    {sends, others} = Enum.split_with(period, &tick_send?/1)
+    [rec(:tick, sent: messages(sends, ctx)) | records(others ++ later, ctx)]
+  end
+
+  defp records([event | rest], ctx), do: record(event, ctx) ++ records(rest, ctx)
+
+  defp tick_send?(%{:"$kind" => :rollcall_tracker_reply_sent, trigger: trigger}), do: trigger == :tick
+
+  defp tick_send?(%{:"$kind" => kind}),
+    do: kind in [:rollcall_tracker_heartbeat_sent, :rollcall_tracker_request_sent]
+
+  # A tracker broadcasts a hello after it starts. It emits no trace point for the hello.
   defp record(%{:"$kind" => :rollcall_tracker_started} = event, ctx) do
-    rec(:started, node: node_of(event, ctx))
+    [rec(:start, node: node_of(event, ctx)), rec(:hello, node: node_of(event, ctx))]
   end
 
-  defp record(%{:"$kind" => kind} = event, ctx) when kind in [:rollcall_tracker_track, :rollcall_tracker_untrack] do
-    rec(if(kind == :rollcall_tracker_track, do: :track, else: :untrack),
-      node: node_of(event, ctx),
-      joins: refs(event.joins, ctx),
-      leaves: refs(event.leaves, ctx),
-      version: event.version
-    )
+  defp record(%{:"$kind" => :rollcall_tracker_track, joins: [new], leaves: []} = event, ctx) do
+    [rec(:track, node: node_of(event, ctx), ref: ref(new, ctx), version: event.version)]
   end
 
-  defp record(%{:"$kind" => :rollcall_tracker_heartbeat_sent, kind: :snapshot} = event, ctx) do
-    rec(:heartbeat_snapshot,
-      node: node_of(event, ctx),
-      incarnation: own_incarnation(event, ctx),
-      version: event.version,
-      refs: refs(event.refs, ctx)
-    )
+  defp record(%{:"$kind" => :rollcall_tracker_track, joins: [new], leaves: [old]} = event, ctx) do
+    [rec(:replace, node: node_of(event, ctx), old: ref(old, ctx), ref: ref(new, ctx), version: event.version)]
   end
 
-  defp record(%{:"$kind" => :rollcall_tracker_heartbeat_sent, kind: :diff} = event, ctx) do
-    rec(:heartbeat_diff,
-      node: node_of(event, ctx),
-      incarnation: own_incarnation(event, ctx),
-      version: event.version,
+  # An untrack call that matched no entry is no action of the model.
+  defp record(%{:"$kind" => :rollcall_tracker_untrack, joins: [], leaves: []}, _ctx), do: []
+
+  defp record(%{:"$kind" => :rollcall_tracker_untrack, joins: [], leaves: [old]} = event, ctx) do
+    [rec(:untrack, node: node_of(event, ctx), ref: ref(old, ctx), version: event.version)]
+  end
+
+  defp record(%{:"$kind" => :rollcall_tracker_goodbye_sent} = event, ctx) do
+    [rec(:stop, node: node_of(event, ctx), sent: messages([event], ctx))]
+  end
+
+  # The reply is the receive of a request. The peer_message event of the request has no action.
+  defp record(%{:"$kind" => :rollcall_tracker_reply_sent, trigger: :request} = event, ctx) do
+    [rec(:request, node: node_of(event, ctx), from: name(event.node, ctx.node_names), sent: messages([event], ctx))]
+  end
+
+  defp record(%{:"$kind" => :rollcall_tracker_peer_message, kind: :request}, _ctx), do: []
+
+  defp record(%{:"$kind" => :rollcall_tracker_peer_message} = event, ctx) do
+    [
+      rec(:deliver,
+        node: node_of(event, ctx),
+        from: name(event.node, ctx.node_names),
+        message: event.kind,
+        incarnation: message_incarnation(event.node, event.incarnation, ctx),
+        version: event.version,
+        joins: refs(event.joins, ctx),
+        leaves: refs(event.leaves, ctx),
+        behind: event.behind
+      )
+    ]
+  end
+
+  # The purge of a peer that held no entry is no action of the model.
+  defp record(%{:"$kind" => :rollcall_tracker_peer_purged, leaves: []}, _ctx), do: []
+
+  defp record(%{:"$kind" => :rollcall_tracker_peer_purged} = event, ctx) do
+    [rec(:purge, node: node_of(event, ctx), from: name(event.node, ctx.node_names), leaves: refs(event.leaves, ctx))]
+  end
+
+  defp record(%{:"$kind" => :rollcall_network_dropped} = event, ctx) do
+    [
+      rec(:drop,
+        node: name(event.to, ctx.node_names),
+        from: name(event.from, ctx.node_names),
+        message: event.kind,
+        incarnation: message_incarnation(event.from, event.incarnation, ctx),
+        version: event.version
+      )
+    ]
+  end
+
+  defp record(%{:"$kind" => :rollcall_test_kill, tracker: tracker}, ctx) do
+    [rec(:kill, node: name(Map.fetch!(ctx.nodes, tracker), ctx.node_names))]
+  end
+
+  ## Messages
+  #
+  # A message has the shape of a message of the model. A broadcast has the destination "all".
+
+  defp messages(events, ctx), do: {:raw, "{" <> Enum.map_join(events, ", ", &message(&1, ctx)) <> "}"}
+
+  defp message(%{:"$kind" => :rollcall_tracker_heartbeat_sent, kind: :diff} = event, ctx) do
+    rec(:diff,
+      src: node_of(event, ctx),
+      dest: "all",
+      age: 0,
+      stamp: stamp(event, ctx),
       from: event.from,
       joins: refs(event.joins, ctx),
       leaves: refs(event.leaves, ctx)
     )
   end
 
-  defp record(%{:"$kind" => :rollcall_tracker_goodbye_sent} = event, ctx) do
-    rec(:goodbye,
-      node: node_of(event, ctx),
-      incarnation: own_incarnation(event, ctx),
-      version: event.version
-    )
+  defp message(%{:"$kind" => :rollcall_tracker_heartbeat_sent} = event, ctx),
+    do: snapshot(event, "all", event.refs, ctx)
+
+  defp message(%{:"$kind" => :rollcall_tracker_goodbye_sent} = event, ctx), do: snapshot(event, "all", [], ctx)
+
+  defp message(%{:"$kind" => :rollcall_tracker_reply_sent} = event, ctx),
+    do: snapshot(event, name(event.node, ctx.node_names), event.refs, ctx)
+
+  defp message(%{:"$kind" => :rollcall_tracker_request_sent} = event, ctx),
+    do: rec(:request, src: node_of(event, ctx), dest: name(event.node, ctx.node_names), age: 0)
+
+  defp snapshot(event, dest, refs, ctx) do
+    rec(:snapshot, src: node_of(event, ctx), dest: dest, state: refs(refs, ctx), age: 0, stamp: stamp(event, ctx))
   end
 
-  defp record(%{:"$kind" => :rollcall_tracker_request_sent} = event, ctx) do
-    rec(:request_sent, node: node_of(event, ctx), to: name(event.node, ctx.node_names))
-  end
+  defp stamp(event, ctx), do: {:raw, "[incarnation |-> #{own_incarnation(event, ctx)}, version |-> #{event.version}]"}
 
-  defp record(%{:"$kind" => :rollcall_tracker_reply_sent} = event, ctx) do
-    rec(:reply,
-      node: node_of(event, ctx),
-      to: name(event.node, ctx.node_names),
-      trigger: event.trigger,
-      incarnation: own_incarnation(event, ctx),
-      version: event.version,
-      refs: refs(event.refs, ctx)
-    )
-  end
-
-  defp record(%{:"$kind" => :rollcall_tracker_peer_message} = event, ctx) do
-    rec(:peer_message,
-      node: node_of(event, ctx),
-      from: name(event.node, ctx.node_names),
-      message: event.kind,
-      incarnation: message_incarnation(event.node, event.incarnation, ctx),
-      version: event.version,
-      joins: refs(event.joins, ctx),
-      leaves: refs(event.leaves, ctx),
-      behind: event.behind
-    )
-  end
-
-  defp record(%{:"$kind" => :rollcall_tracker_peer_purged} = event, ctx) do
-    rec(:purged,
-      node: node_of(event, ctx),
-      from: name(event.node, ctx.node_names),
-      leaves: refs(event.leaves, ctx)
-    )
-  end
-
-  defp record(%{:"$kind" => :rollcall_network_dropped} = event, ctx) do
-    rec(:dropped,
-      from: name(event.from, ctx.node_names),
-      to: name(event.to, ctx.node_names),
-      message: event.kind,
-      incarnation: message_incarnation(event.from, event.incarnation, ctx),
-      version: event.version
-    )
-  end
-
-  defp record(%{:"$kind" => :rollcall_test_round}, _ctx), do: rec(:round, [])
-
-  defp record(%{:"$kind" => :rollcall_test_kill, tracker: tracker}, ctx) do
-    rec(:kill, node: name(Map.fetch!(ctx.nodes, tracker), ctx.node_names))
-  end
+  defp ref(ref, ctx), do: name(ref, ctx.ref_names)
 
   defp node_of(event, ctx), do: name(emitter_node(event, ctx.nodes), ctx.node_names)
 
@@ -307,6 +340,7 @@ defmodule Rollcall.TraceExport do
     "[" <> Enum.map_join(fields, ", ", fn {key, value} -> "#{key} |-> #{value(value)}" end) <> "]"
   end
 
+  defp value({:raw, text}), do: text
   defp value(nil), do: "0"
   defp value(true), do: "TRUE"
   defp value(false), do: "FALSE"

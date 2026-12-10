@@ -20,8 +20,7 @@ The task has two steps.
 
 TLC reports "No error has been found" when the trace is a behaviour of the
 model. TLC reports a deadlock when a record does not match. The last state
-of the error trace shows `done`, the indexes of the records that matched. The
-first index that is not in `done` is the record that failed. Count the
+of the error trace shows `i`, the index of the record that failed. Count the
 records from 1 in `TraceData.tla`.
 
 Git ignores `tla/traces/`.
@@ -32,8 +31,11 @@ Git ignores `tla/traces/`.
 to the module `TraceData`. It renames the nodes to `n1`, `n2`, the refs to
 `r1`, `r2`, and the incarnations to the number of starts of the node.
 
-`PresenceReplay.tla` extends `Presence`. Each record must match one
-action of the model. The header of the module lists the mapping.
+The exporter writes one record for each action of the model, in the order of
+the model. A `tick` record holds the heartbeats, targeted snapshots and
+requests that the trackers sent in one period. `PresenceReplay.tla` extends
+`Presence`. Step `i` takes the action of record `i`. The sent messages must
+equal the messages of the action.
 
 The model has one `Tick` for the whole cluster. The implementation has one
 timer for each tracker. `Rollcall.NetworkHelpers.tick_round/1` makes the
@@ -43,8 +45,10 @@ period. The helper emits the trace point `:rollcall_test_round` at the start
 of the period. `tick_round_with/3` also runs one call, such as a track, after
 the tick of one tracker and before the replies of the period.
 
-A tracker emits the trace point of a send before it sends the message. The
-trace point of the receive then always follows the trace point of the send.
+A tracker emits the trace point of a goodbye or of a reply before it sends the
+message. The trace point of the receive then follows the trace point of the
+send. The other sends happen in a tick, and the exporter puts them in the
+`tick` record, so their position in the trace does not matter.
 
 ## The scenarios
 
