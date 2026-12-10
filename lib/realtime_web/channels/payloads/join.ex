@@ -47,6 +47,19 @@ defmodule RealtimeWeb.Channels.Payloads.Join do
 
   def presence_key(_), do: UUID.uuid1()
 
+  def validate_presence_key(%__MODULE__{config: %Config{presence: %Presence{key: key}}}) when is_binary(key) do
+    size_bytes = byte_size(key)
+    max_bytes = Application.fetch_env!(:realtime, :presence_key_max_bytes)
+
+    if size_bytes <= max_bytes do
+      :ok
+    else
+      {:error, :presence_key_too_large, %{size_bytes: size_bytes, max_bytes: max_bytes}}
+    end
+  end
+
+  def validate_presence_key(_), do: :ok
+
   def ack_broadcast?(%__MODULE__{config: %Config{broadcast: %Broadcast{ack: ack}}}), do: ack
   def ack_broadcast?(_), do: false
 
