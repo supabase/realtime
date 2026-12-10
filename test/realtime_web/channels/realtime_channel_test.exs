@@ -981,7 +981,7 @@ defmodule RealtimeWeb.RealtimeChannelTest do
                          500
         end)
 
-      assert log =~ "ClientPresenceRateLimitReached: :client_rate_limit_exceeded"
+      assert_presence_log(log, tenant, "ClientPresenceRateLimitReached: Client presence rate limit exceeded")
       assert log =~ "ChannelShutdown: Client presence rate limit exceeded"
 
       assert_process_down(channel_pid)
@@ -1084,7 +1084,7 @@ defmodule RealtimeWeb.RealtimeChannelTest do
         end)
 
       assert payload == %{}
-      assert log =~ "UnableToHandlePresence: :unknown_presence_event"
+      assert_presence_log(log, tenant, "UnableToHandlePresence: UnknownPresenceEvent: unknown")
     end
 
     @tag :client_contract
@@ -1106,7 +1106,7 @@ defmodule RealtimeWeb.RealtimeChannelTest do
         end)
 
       assert Jason.encode!(payload) |> Jason.decode!() == %{"reason" => "Presence track payload must be a map"}
-      assert log =~ "InvalidPresencePayload: :invalid_payload"
+      assert_presence_log(log, tenant, "InvalidPresencePayload: Presence track payload must be a map")
 
       ref = push(socket, "presence", %{"type" => "presence", "event" => "TRACK", "payload" => %{"user" => "a"}})
       assert_receive %Socket.Reply{ref: ^ref, status: :ok}, 500
@@ -1203,36 +1203,30 @@ defmodule RealtimeWeb.RealtimeChannelTest do
           assert_receive %Socket.Reply{ref: ^ref, status: :error}, 500
         end)
 
-      assert log =~ "UnableToHandlePresence: :timeout"
+      assert_presence_log(log, tenant, "UnableToHandlePresence: TimeoutOnRpcCall: Node request timeout")
       assert Process.alive?(channel_pid)
     end
 
-    # Each case makes one dependency of a presence track fail, and lists the log lines the failure writes.
+    # Each case makes one dependency of a presence track fail, and gives the one log line the failure writes.
     # A track failure uses a public channel. The other cases use a private channel, whose first track
     # checks the write policy.
-    for {name, failing, result, lines} <- [
+    for {name, failing, result, line} <- [
           {"an RLS policy error", :write_authorization, {:error, :rls_policy_error, "permission denied"},
-           ["RlsPolicyError: permission denied", "UnableToHandlePresence: :rls_policy_error"]},
+           "UnableToHandlePresence: RlsPolicyError: permission denied"},
           {"a missing partition", :write_authorization, {:error, :missing_partition},
-           [
-             "MissingPartition: Realtime was unable to find the expected messages partition",
-             "UnableToHandlePresence: :missing_partition"
-           ]},
+           "UnableToHandlePresence: MissingPartition: Realtime was unable to find the expected messages partition"},
           {"an unexpected policy error", :write_authorization, {:error, %DBConnection.ConnectionError{message: "boom"}},
-           [
-             "UnableToSetPolicies: %DBConnection.ConnectionError{message: \"boom\", severity: :error, reason: :error}",
-             "UnableToHandlePresence: :unable_to_set_policies"
-           ]},
+           "UnableToHandlePresence: UnableToSetPolicies: %DBConnection.ConnectionError{message: \"boom\", severity: :error, reason: :error}"},
           {"no write permission", :write_authorization,
            {:ok,
             %Authorization.Policies{
               broadcast: %Authorization.Policies.BroadcastPolicies{read: true},
               presence: %Authorization.Policies.PresencePolicies{read: true, write: false}
-            }}, ["UnableToHandlePresence: :unauthorized"]},
+            }},
+           "UnableToHandlePresence: Unauthorized: You do not have permissions to track presence on this Channel topic: test"},
           {"a database connection rate limit", :connect, {:error, :connect_rate_limit_reached},
-           ["UnableToSetPolicies: :connect_rate_limit_reached", "UnableToHandlePresence: :unable_to_set_policies"]},
-          {"a track failure", :track, {:error, :track, :boom},
-           ["UnableToTrackPresence: :boom", "UnableToHandlePresence: :unable_to_track_presence"]}
+           "UnableToHandlePresence: DatabaseConnectionRateLimitReached: Too many database connections attempts per second"},
+          {"a track failure", :track, {:error, :track, :boom}, "UnableToHandlePresence: UnableToTrackPresence: :boom"}
         ] do
       @tag :client_contract
       @tag policies: [:authenticated_all_topic_read]
@@ -1254,7 +1248,7 @@ defmodule RealtimeWeb.RealtimeChannelTest do
           end)
 
         assert payload == %{}
-        for line <- unquote(lines), do: assert(log =~ line)
+        assert_presence_log(log, tenant, unquote(line))
         assert Process.alive?(channel_pid)
       end
     end
@@ -3233,6 +3227,17 @@ defmodule RealtimeWeb.RealtimeChannelTest do
 
       assert log =~ "DatabaseLackOfConnections: Database can't accept more connections, Realtime won't connect"
     end
+  end
+
+  # A presence failure writes one line. The detail after the UnableToHandlePresence prefix is not logged a
+  # second time, and no line gives only the bare error atom. capture_log also collects the lines of tests
+  # that run at the same time, so only the lines of this test's tenant count.
+  defp assert_presence_log(log, tenant, line) do
+    lines = log |> String.split("\n") |> Enum.filter(&String.contains?(&1, "external_id=#{tenant.external_id}"))
+    assert Enum.any?(lines, &(&1 =~ ~r/\[\w+\] #{Regex.escape(line)}/))
+    detail = String.replace_prefix(line, "UnableToHandlePresence: ", "")
+    assert Enum.count(lines, &String.contains?(&1, detail)) == 1
+    refute Enum.any?(lines, &String.contains?(&1, "UnableToHandlePresence: :"))
   end
 
   defp stub_presence_failure(:write_authorization, result, channel_pid) do

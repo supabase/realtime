@@ -293,7 +293,9 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
       policies = %Policies{presence: %PresencePolicies{read: true, write: true}}
       socket = socket_fixture(tenant, topic, random_string(), policies: policies)
 
-      assert {:error, :invalid_payload} = PresenceHandler.handle(%{"event" => "track", "payload" => "nope"}, socket)
+      assert {:error, :invalid_presence_payload} =
+               PresenceHandler.handle(%{"event" => "track", "payload" => "nope"}, socket)
+
       refute_receive {:duration, _, _}
     end
 
@@ -305,7 +307,7 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
       assert {:ok, socket, _} = PresenceHandler.handle(%{"event" => "track", "payload" => %{"a" => "b"}}, socket)
       expect(RealtimeWeb.Presence, :update, fn _, _, _, _ -> {:error, :nopresence} end)
 
-      assert {:error, :unable_to_track_presence} =
+      assert {:error, :unable_to_track_presence, :nopresence} =
                PresenceHandler.handle(%{"event" => "track", "payload" => %{"a" => "c"}}, socket)
 
       assert_receive {:duration, _, %{action: :track, result: :ok}}
@@ -539,7 +541,7 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
 
       log =
         capture_log(fn ->
-          assert {:error, :rls_policy_error} =
+          assert {:error, :rls_policy_error, _error} =
                    PresenceHandler.handle(
                      %{"event" => "track", "payload" => %{"metadata" => random_string()}},
                      socket
@@ -548,7 +550,8 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
           refute_receive %Broadcast{topic: ^topic, event: "presence_diff"}, 1000
         end)
 
-      assert log =~ "RlsPolicyError"
+      # The channel logs the error, not the handler
+      refute log =~ "RlsPolicyError"
     end
 
     test "does not check write policies once on public channels", %{tenant: tenant, topic: topic} do
@@ -577,7 +580,7 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
       end
     end
 
-    test "logs out non recognized events" do
+    test "returns non recognized events with the event name" do
       tenant = tenant_fixture()
 
       socket =
@@ -588,10 +591,11 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
 
       log =
         capture_log(fn ->
-          assert {:error, :unknown_presence_event} = PresenceHandler.handle(%{"event" => "unknown"}, socket)
+          assert {:error, :unknown_presence_event, "unknown"} = PresenceHandler.handle(%{"event" => "unknown"}, socket)
         end)
 
-      assert log =~ "UnknownPresenceEvent"
+      # The channel logs the error, not the handler
+      refute log =~ "UnknownPresenceEvent"
     end
 
     test "socket with presence enabled false will ignore non-track presence events in public channel", %{
@@ -693,7 +697,7 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
 
       refute socket.assigns.presence_enabled?
 
-      assert {:error, :unknown_presence_event} = PresenceHandler.handle(%{"event" => "unknown"}, socket)
+      assert {:error, :unknown_presence_event, "unknown"} = PresenceHandler.handle(%{"event" => "unknown"}, socket)
     end
 
     @tag policies: [:authenticated_read_broadcast_and_presence, :authenticated_write_broadcast_and_presence]
@@ -733,7 +737,7 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
       policies = %Policies{presence: %PresencePolicies{read: true, write: true}}
       socket = socket_fixture(tenant, topic, key, policies: policies, private?: false)
 
-      assert {:error, :invalid_payload} =
+      assert {:error, :invalid_presence_payload} =
                PresenceHandler.handle(%{"event" => "track", "payload" => "1111"}, socket)
 
       topic = socket.assigns.tenant_topic
@@ -1035,7 +1039,7 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
 
       socket = track_times(socket, 10)
 
-      assert {:error, :client_rate_limit_exceeded} =
+      assert {:error, :presence_rate_limit_exceeded} =
                PresenceHandler.handle(%{"event" => "track", "payload" => %{"call" => random_string()}}, socket)
     end
 
@@ -1045,11 +1049,9 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
 
       assert {:ok, socket, _} = PresenceHandler.handle(%{"event" => "untrack"}, socket)
 
-      assert capture_log(fn ->
-               assert {:error, :unknown_presence_event} = PresenceHandler.handle(%{"event" => "unknown"}, socket)
-             end) =~ "UnknownPresenceEvent"
+      assert {:error, :unknown_presence_event, "unknown"} = PresenceHandler.handle(%{"event" => "unknown"}, socket)
 
-      assert {:error, :client_rate_limit_exceeded} = PresenceHandler.handle(%{"event" => "untrack"}, socket)
+      assert {:error, :presence_rate_limit_exceeded} = PresenceHandler.handle(%{"event" => "untrack"}, socket)
     end
 
     test "gives one call back every window_ms / max_calls", %{tenant: tenant, topic: topic} do
@@ -1064,7 +1066,7 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
       assert {:ok, socket, _} =
                PresenceHandler.handle(%{"event" => "track", "payload" => %{"call" => random_string()}}, socket)
 
-      assert {:error, :client_rate_limit_exceeded} =
+      assert {:error, :presence_rate_limit_exceeded} =
                PresenceHandler.handle(%{"event" => "track", "payload" => %{"call" => random_string()}}, socket)
     end
 
@@ -1083,7 +1085,7 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
 
       socket1 = track_times(socket1, 10)
 
-      assert {:error, :client_rate_limit_exceeded} =
+      assert {:error, :presence_rate_limit_exceeded} =
                PresenceHandler.handle(%{"event" => "track", "payload" => %{"call" => random_string()}}, socket1)
 
       # socket2 should still work (independent limit)
@@ -1104,7 +1106,7 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
 
       socket = track_times(socket, 3)
 
-      assert {:error, :client_rate_limit_exceeded} =
+      assert {:error, :presence_rate_limit_exceeded} =
                PresenceHandler.handle(%{"event" => "track", "payload" => %{"call" => random_string()}}, socket)
     end
 
@@ -1146,14 +1148,14 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
 
       socket = track_times(socket, 3)
 
-      assert {:error, :client_rate_limit_exceeded} =
+      assert {:error, :presence_rate_limit_exceeded} =
                PresenceHandler.handle(%{"event" => "track", "payload" => %{"call" => random_string()}}, socket)
 
       Process.sleep(101)
 
       socket = track_times(socket, 3)
 
-      assert {:error, :client_rate_limit_exceeded} =
+      assert {:error, :presence_rate_limit_exceeded} =
                PresenceHandler.handle(%{"event" => "track", "payload" => %{"call" => random_string()}}, socket)
     end
   end
