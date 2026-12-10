@@ -267,6 +267,11 @@ defmodule RealtimeWeb.ErrorCatalog do
     %{client_error(error, :unknown, "UnknownErrorOnChannel", "Unknown Error on Channel") | log_message: reason}
   end
 
+  # An error shape the catalog does not list. The log line shows the whole term.
+  def lookup(error) do
+    %{client_error(error, :unknown, "UnknownErrorOnChannel", "Unknown Error on Channel") | log_message: error}
+  end
+
   defp client_error(error, reason, code, message) do
     %ClientError{reason: reason, error: error, code: code, message: text(message)}
   end

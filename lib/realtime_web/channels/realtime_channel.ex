@@ -57,19 +57,25 @@ defmodule RealtimeWeb.RealtimeChannel do
   @impl true
   def join("realtime:", _params, socket), do: fail_join(socket, {:error, :topic_name_required})
 
-  # The socket's join bucket is checked before anything else
   def join("realtime:" <> _ = topic, params, socket) do
     Process.set_label({__MODULE__, socket.assigns[:tenant], topic})
 
-    with :ok <- take_join_token(socket),
-         {:ok, _state, _socket} = joined <- join_topic(topic, params, socket) do
-      joined
-    else
+    case attempt_join(topic, params, socket) do
       {:join_failed, error, join_socket} -> fail_join(join_socket, error)
-      error -> fail_join(socket, error)
+      joined -> joined
+    end
+  end
+
+  # The socket's join bucket is checked before anything else. The rescue covers only the join itself, so an
+  # exception in fail_join/2 does not fail the join a second time.
+  defp attempt_join(topic, params, socket) do
+    with :ok <- take_join_token(socket) do
+      join_topic(topic, params, socket)
+    else
+      error -> {:join_failed, error, socket}
     end
   rescue
-    e -> fail_join(socket, {:error, {:exception, e}})
+    e -> {:join_failed, {:error, {:exception, e}}, socket}
   end
 
   # The flag is read on every join so switching it off takes effect without sockets reconnecting

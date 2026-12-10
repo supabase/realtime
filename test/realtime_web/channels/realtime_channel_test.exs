@@ -1243,6 +1243,41 @@ defmodule RealtimeWeb.RealtimeChannelTest do
     end
 
     @tag :client_contract
+    test "unexpected error shape on Connect replies Unknown Error on Channel and logs the whole error", %{
+      tenant: tenant
+    } do
+      jwt = Generators.generate_jwt_token(tenant)
+      {:ok, %Socket{} = socket} = connect(UserSocket, %{}, conn_opts(tenant, jwt))
+
+      expect(Connect, :lookup_or_start_connection, fn _ -> {:error, :unexpected, :detail} end)
+
+      log =
+        capture_log(fn ->
+          assert {:error, %{reason: "Unknown Error on Channel"}} = subscribe_and_join(socket, "realtime:test", %{})
+        end)
+
+      assert log =~ "UnknownErrorOnChannel: {:error, :unexpected, :detail}"
+    end
+
+    test "an exception while failing a join does not fail the join a second time", %{tenant: tenant} do
+      jwt = Generators.generate_jwt_token(tenant)
+      {:ok, %Socket{} = socket} = connect(UserSocket, %{}, conn_opts(tenant, jwt))
+      test_pid = self()
+
+      expect(Connect, :lookup_or_start_connection, fn _ -> {:error, :tenant_suspended} end)
+
+      stub(RealtimeWeb.ErrorCatalog, :lookup, fn _error ->
+        send(test_pid, :lookup)
+        raise "boom"
+      end)
+
+      capture_log(fn -> assert {:error, _} = subscribe_and_join(socket, "realtime:test", %{}) end)
+
+      assert_received :lookup
+      refute_received :lookup
+    end
+
+    @tag :client_contract
     test "exception during join replies without the exception text and logs it", %{tenant: tenant} do
       jwt = Generators.generate_jwt_token(tenant)
       {:ok, %Socket{} = socket} = connect(UserSocket, %{}, conn_opts(tenant, jwt))
