@@ -1066,4 +1066,32 @@ defmodule PolicyEvalScenarios do
       scenario("raising policies", label, raising_policies.(raises, allow), env_opts)
     end
   end
+
+  @doc """
+  Every scenario of this module, for a test that runs them all at once. A new group of scenarios
+  has to be added here too.
+  """
+  @spec all(integer()) :: [map()]
+  def all(server_version_num) do
+    flavors = [:legacy, :supabase_auth]
+
+    List.flatten([
+      for(form <- [:plain, :initplan], flavor <- flavors, do: user_channel_grid(form, flavor)),
+      generator_scenarios(),
+      combination_scenarios(),
+      e2e_fixture_scenarios(),
+      service_role_scenarios(),
+      for(subs <- [:decided, :other], flavor <- flavors, do: notify_channel_scenarios(subs, flavor)),
+      org_channel_scenarios(),
+      Enum.map(flavors, &draft_channel_scenarios/1),
+      Enum.map(flavors, &email_channel_scenarios/1),
+      Enum.map([:well_formed, :other], &nested_claim_scenarios/1),
+      json_claim_scenarios(),
+      snapshot_scenarios(server_version_num),
+      unmodelled_setup_scenarios(),
+      write_ignores_select_scenarios(),
+      rejected_text_scenarios(),
+      raising_policy_scenarios()
+    ])
+  end
 end

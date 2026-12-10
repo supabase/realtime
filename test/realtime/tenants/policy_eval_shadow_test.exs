@@ -489,7 +489,11 @@ defmodule Realtime.Tenants.PolicyEvalShadowTest do
 
       flag_off = Authorization.get_read_authorizations(%Policies{}, db_conn, ctx)
 
-      expect(FeatureFlags, :enabled?, fn @flag, _tenant_id -> true end)
+      # Authorization also asks for the enforce flag, which stays off
+      stub(FeatureFlags, :enabled?, fn
+        @flag, _tenant_id -> true
+        _flag, _tenant_id -> false
+      end)
 
       flag_on = Authorization.get_read_authorizations(%Policies{}, db_conn, ctx)
 

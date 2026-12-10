@@ -21,6 +21,7 @@ defmodule Realtime.Tenants.Authorization do
   alias Realtime.GenRpc
   alias Realtime.Tenants.Repo
   alias Realtime.Tenants.Authorization.Policies
+  alias Realtime.Tenants.PolicyEvalEnforce
   alias Realtime.Tenants.PolicyEvalShadow
 
   defstruct [:tenant_id, :tenant_region, :topic, :headers, :jwt, :claims, :role, :sub]
@@ -68,6 +69,10 @@ defmodule Realtime.Tenants.Authorization do
   Runs validations based on RLS policies to return policies for read policies
 
   Automatically uses RPC if the database connection is not in the same node
+
+  For a tenant with the `"policy_eval_enforce"` feature flag, `Realtime.Tenants.PolicyEvalEnforce`
+  answers where it can decide, and the database is only asked where it can't. See its moduledoc for
+  how such an answer differs.
   """
   @spec get_read_authorizations(Policies.t(), pid(), t(), keyword()) ::
           {:ok, Policies.t()}
@@ -81,18 +86,28 @@ defmodule Realtime.Tenants.Authorization do
 
   def get_read_authorizations(policies, db_conn, authorization_context, opts) when node() == node(db_conn) do
     rate_counter = rate_counter(authorization_context.tenant_id)
+    database_allowed? = rate_counter.limit.triggered == false
+    extensions = extensions_to_check(opts)
 
-    if rate_counter.limit.triggered == false do
-      result =
-        db_conn
-        |> get_read_policies_for_connection(authorization_context, policies, opts)
-        |> handle_policies_result(rate_counter)
+    # Under enforce mode policy_eval's decision is the answer, and the database is only asked when it
+    # can't decide. The rate limit protects the database, so it applies to that branch only: while it
+    # is triggered, a snapshot the cache holds still answers, and nothing is loaded.
+    case PolicyEvalEnforce.read(db_conn, authorization_context, extensions, cached_only: not database_allowed?) do
+      {:ok, decisions} ->
+        {:ok, put_read_policies(policies, decisions)}
 
-      PolicyEvalShadow.read(db_conn, authorization_context, extensions_to_check(opts), result)
+      :fallback when database_allowed? ->
+        result =
+          db_conn
+          |> get_read_policies_for_connection(authorization_context, policies, opts)
+          |> handle_policies_result(rate_counter)
 
-      result
-    else
-      {:error, :increase_connection_pool}
+        PolicyEvalShadow.read(db_conn, authorization_context, extensions, result)
+
+        result
+
+      :fallback ->
+        {:error, :increase_connection_pool}
     end
   end
 
@@ -131,6 +146,8 @@ defmodule Realtime.Tenants.Authorization do
 
   Accepts a single extension or a list of them. A list is probed in one transaction, which pays the
   connection setup and `set_conn_config` once instead of once per extension.
+
+  With the `"policy_eval_enforce"` feature flag it answers as `get_read_authorizations/4` does.
   """
   @spec get_write_authorizations(Policies.t(), pid(), t(), extension() | [extension()]) ::
           {:ok, Policies.t()}
@@ -148,18 +165,25 @@ defmodule Realtime.Tenants.Authorization do
       when is_list(extensions) and node() == node(db_conn) do
     validate_write_extensions!(extensions)
     rate_counter = rate_counter(authorization_context.tenant_id)
+    database_allowed? = rate_counter.limit.triggered == false
 
-    if rate_counter.limit.triggered == false do
-      result =
-        db_conn
-        |> get_write_policies_for_connection(authorization_context, policies, extensions)
-        |> handle_policies_result(rate_counter)
+    # As for a read: enforce mode first, and the rate limit for the database's branch only.
+    case PolicyEvalEnforce.write(db_conn, authorization_context, extensions, cached_only: not database_allowed?) do
+      {:ok, decisions} ->
+        {:ok, put_write_policies(policies, decisions)}
 
-      PolicyEvalShadow.write(db_conn, authorization_context, extensions, result)
+      :fallback when database_allowed? ->
+        result =
+          db_conn
+          |> get_write_policies_for_connection(authorization_context, policies, extensions)
+          |> handle_policies_result(rate_counter)
 
-      result
-    else
-      {:error, :increase_connection_pool}
+        PolicyEvalShadow.write(db_conn, authorization_context, extensions, result)
+
+        result
+
+      :fallback ->
+        {:error, :increase_connection_pool}
     end
   end
 
@@ -307,14 +331,7 @@ defmodule Realtime.Tenants.Authorization do
     # (false) apart from "not checked yet" (nil).
     case authorize(conn, authorization_context, extensions, [], telemetry) do
       {:ok, {read_allowed, []}} when length(read_allowed) == length(extensions) ->
-        policies =
-          extensions
-          |> Enum.zip(read_allowed)
-          |> Enum.reduce(policies, fn {extension, allowed?}, acc ->
-            Policies.update_policies(acc, extension, :read, allowed?)
-          end)
-
-        {:ok, policies}
+        {:ok, put_read_policies(policies, Enum.zip(extensions, read_allowed))}
 
       {:ok, unexpected} ->
         {:error, {:unexpected_result, unexpected}}
@@ -329,14 +346,7 @@ defmodule Realtime.Tenants.Authorization do
 
     case authorize(conn, authorization_context, [], extensions, telemetry) do
       {:ok, {[], write_allowed}} when length(write_allowed) == length(extensions) ->
-        policies =
-          extensions
-          |> Enum.zip(write_allowed)
-          |> Enum.reduce(policies, fn {extension, allowed?}, acc ->
-            update_write_policy(acc, extension, allowed?)
-          end)
-
-        {:ok, policies}
+        {:ok, put_write_policies(policies, Enum.zip(extensions, write_allowed))}
 
       {:ok, unexpected} ->
         {:error, {:unexpected_result, unexpected}}
@@ -550,6 +560,20 @@ defmodule Realtime.Tenants.Authorization do
       unknown ->
         raise ArgumentError, "unknown write extensions #{inspect(unknown)}, expected #{inspect(@write_extensions)}"
     end
+  end
+
+  # One mapping from per-extension answers to Policies, for the answers of realtime.authorize and the
+  # ones PolicyEvalEnforce decided.
+  defp put_read_policies(policies, answers) do
+    Enum.reduce(answers, policies, fn {extension, allowed?}, acc ->
+      Policies.update_policies(acc, extension, :read, allowed?)
+    end)
+  end
+
+  defp put_write_policies(policies, answers) do
+    Enum.reduce(answers, policies, fn {extension, allowed?}, acc ->
+      update_write_policy(acc, extension, allowed?)
+    end)
   end
 
   defp update_write_policy(policies, :persistence, value),

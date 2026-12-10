@@ -233,6 +233,65 @@ defmodule Realtime.Tenants.PolicyEvalCacheTest do
     end
   end
 
+  describe "fetch/3 with queue: true" do
+    test "passes queue: true on to the loader on a miss" do
+      tenant_id = unique_tenant_id()
+      {old, _new} = old_and_new_snapshots()
+
+      expect(PolicyEvalLoader, :load, 1, fn :fake_conn, ^tenant_id, [queue: true] -> {:ok, old} end)
+
+      assert {:ok, %Entry{snapshot: ^old, load_reason: :ttl} = entry} =
+               PolicyEvalCache.fetch(:fake_conn, tenant_id, queue: true)
+
+      assert {:ok, ^entry} = PolicyEvalCache.fetch(:fake_conn, tenant_id, queue: true)
+    end
+
+    test "the background refresh doesn't queue" do
+      %{refresh_after: refresh_after} = limits()
+      tenant_id = unique_tenant_id()
+      {old, new} = old_and_new_snapshots()
+      attach_refresh(tenant_id)
+      stale = put_entry(tenant_id, old, refresh_after + 1)
+
+      reject(&PolicyEvalLoader.load/3)
+      expect(PolicyEvalLoader, :load, 1, fn :fake_conn, ^tenant_id -> {:ok, new} end)
+
+      assert {:ok, ^stale} = PolicyEvalCache.fetch(:fake_conn, tenant_id, queue: true)
+      assert_receive {:snapshot_refresh, %{count: 1}, %{tenant: ^tenant_id, result: :ok}}, 2000
+      assert {:ok, %Entry{snapshot: ^new}} = PolicyEvalCache.fetch(:fake_conn, tenant_id, queue: true)
+    end
+  end
+
+  describe "cached/1" do
+    test "returns the entry the cache holds, also past refresh_after, and starts no refresh" do
+      %{refresh_after: refresh_after} = limits()
+      tenant_id = unique_tenant_id()
+      {old, _new} = old_and_new_snapshots()
+      stale = put_entry(tenant_id, old, refresh_after + 1)
+
+      assert {:ok, ^stale} = PolicyEvalCache.cached(tenant_id)
+      # The claim is taken by the caller itself, so its absence means no refresh was started.
+      assert {:ok, nil} = Cachex.get(PolicyEvalCache, {:refresh, tenant_id, stale.id})
+    end
+
+    test "without an entry it loads nothing" do
+      tenant_id = unique_tenant_id()
+      reject(&PolicyEvalLoader.load/2)
+      reject(&PolicyEvalLoader.load/3)
+
+      assert {:error, :not_cached} = PolicyEvalCache.cached(tenant_id)
+      assert {:ok, nil} = Cachex.get(PolicyEvalCache, tenant_id)
+    end
+
+    test "a cached failed load is no entry" do
+      tenant_id = unique_tenant_id()
+      expect(PolicyEvalLoader, :load, 1, fn :fake_conn, ^tenant_id -> {:error, :boom} end)
+      assert {:error, :boom} = PolicyEvalCache.fetch(:fake_conn, tenant_id)
+
+      assert {:error, :not_cached} = PolicyEvalCache.cached(tenant_id)
+    end
+  end
+
   describe "invalidate/1" do
     test "forces the next fetch to reload" do
       tenant_id = unique_tenant_id()

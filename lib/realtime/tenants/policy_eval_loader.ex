@@ -90,21 +90,25 @@ defmodule Realtime.Tenants.PolicyEvalLoader do
 
   `db_conn` is whatever connection the caller already has for the tenant (the same one
   `Realtime.Tenants.Authorization` uses for the real check) — this module has no opinion on how it
-  was obtained. `queue: false`: this is shadow-only work riding on the tenant's connection pool,
-  which can be as small as one connection (`Database.pool_size_by_application_name/2`,
-  `"realtime_connect" -> settings["db_pool"] || 1`) — the same pool the real check needs. Rather than
-  queue for a connection and risk delaying real traffic, a tenant with no connection free right now is
-  just another unavailable snapshot.
+  was obtained. The tenant's connection pool can be as small as one connection
+  (`Database.pool_size_by_application_name/2`, `"realtime_connect" -> settings["db_pool"] || 1`) — the
+  same pool the real check needs.
+
+  Option `queue:` (default `false`): by default the load doesn't wait for a connection. Shadow mode
+  and background refreshes are work nobody is waiting on, and queueing for a connection would risk
+  delaying real traffic, so a tenant with no connection free right now is just another unavailable
+  snapshot. With `queue: true` it waits like any other query, for a load that callers are waiting on
+  (`Realtime.Tenants.PolicyEvalEnforce`).
 
   If some policies have parts policy_eval can't model, logs them once at `info`
   (`PolicyEvalUnsupportedPolicies`, see `PolicyEval.Snapshot.unsupported/1`). That is once per load, so
-  roughly once per cache `refresh_after` and only for tenants with the shadow flag on, and it shows
-  which constructs to support next. It holds no policy names or SQL, by construction.
+  roughly once per cache `refresh_after` and only for tenants with the shadow or the enforce flag on,
+  and it shows which constructs to support next. It holds no policy names or SQL, by construction.
   """
-  @spec load(DBConnection.conn(), String.t()) :: {:ok, Snapshot.t()} | {:error, term()}
-  def load(db_conn, tenant_id) do
+  @spec load(DBConnection.conn(), String.t(), queue: boolean()) :: {:ok, Snapshot.t()} | {:error, term()}
+  def load(db_conn, tenant_id, load_opts \\ []) do
     telemetry = [:realtime, :tenants, :policy_eval_snapshot_load]
-    opts = [queue: false, telemetry: telemetry, tenant_id: tenant_id]
+    opts = Keyword.merge([queue: false, telemetry: telemetry, tenant_id: tenant_id], load_opts)
 
     # A transaction, not plain queries: read/1 pins `SET LOCAL search_path = ''`, which only takes
     # effect inside a transaction block.
