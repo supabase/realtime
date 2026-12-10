@@ -6,8 +6,9 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceErrors do
   for a presence message: how it logs each error, and the response for each error.
 
   Presence logs most errors under the `UnableToHandlePresence` code, with the error's own code and message
-  after it, for example `UnableToHandlePresence: RlsPolicyError: permission denied`. The rate limit and a
-  track payload that is not a map keep their own codes.
+  after it, for example `UnableToHandlePresence: RlsPolicyError: permission denied`. The errors that only
+  presence returns keep their own codes, so each documented presence code still appears in the logs: the
+  rate limit, a track payload that is not a map, a failed track and an unknown event.
 
   The response is one of three shapes:
 
@@ -18,7 +19,12 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceErrors do
 
   alias RealtimeWeb.ErrorCatalog.ClientError
 
-  @own_code_reasons [:presence_rate_limit_exceeded, :invalid_presence_payload]
+  @own_code_reasons [
+    :presence_rate_limit_exceeded,
+    :invalid_presence_payload,
+    :unable_to_track_presence,
+    :unknown_presence_event
+  ]
 
   @doc """
   Returns the `ClientError` to log for a presence error, or `nil` when presence does not log it.

@@ -293,12 +293,14 @@ defmodule RealtimeWeb.ErrorCatalog do
     )
   end
 
+  # Presence matches on the reason, and sends its own message: "Track message size exceeded".
   def lookup({:error, :payload_size_exceeded} = error) do
     client_error(error, :payload_size_exceeded, "PayloadSizeExceeded", "Payload size exceeded")
   end
 
+  # The client sends the event, so the message keeps only its first 64 characters
   def lookup({:error, :unknown_presence_event, event} = error) do
-    client_error(error, :unknown_presence_event, "UnknownPresenceEvent", event)
+    client_error(error, :unknown_presence_event, "UnknownPresenceEvent", String.slice(event, 0, 64))
   end
 
   def lookup({:error, :unable_to_track_presence, reason} = error) do

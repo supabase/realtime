@@ -229,16 +229,28 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandler do
   # if we haven't previously done the authorization. handle_presence_event/3 checks this before
   # calling authorize/3.
   defp authorize(tenant_id, policies, authorization_context) do
-    with {:ok, db_conn} <- Connect.lookup_or_start_connection(tenant_id),
-         {:ok, policies} <- maybe_authorize_presence_read(policies, db_conn, authorization_context),
+    with {:ok, db_conn} <- Connect.lookup_or_start_connection(tenant_id) do
+      authorize_presence(policies, db_conn, authorization_context)
+    end
+  end
+
+  # Authorization returns an error it does not expect as it is, for example `{:error, :timeout}` from a remote
+  # call. Presence reports those as unable_to_set_policies.
+  defp authorize_presence(policies, db_conn, authorization_context) do
+    with {:ok, policies} <- maybe_authorize_presence_read(policies, db_conn, authorization_context),
          {:ok, policies} <-
            Authorization.get_write_authorizations(policies, db_conn, authorization_context, :presence) do
       {:ok, policies}
     else
-      # Authorization returns an error it does not expect as it is. The same mapping as
-      # RealtimeChannel.maybe_assign_policies/3 for a join.
-      {:error, %_{} = error} -> {:error, :unable_to_set_policies, error}
-      error -> error
+      {:error, reason, _error} = error when reason in [:rls_policy_error, :query_canceled] ->
+        error
+
+      {:error, reason} = error
+      when reason in [:missing_partition, :increase_connection_pool, :tenant_database_unavailable] ->
+        error
+
+      {:error, reason} ->
+        {:error, :unable_to_set_policies, reason}
     end
   end
 
