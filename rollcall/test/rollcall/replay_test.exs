@@ -1,7 +1,7 @@
 defmodule Rollcall.ReplayTest do
   # Each test runs a scenario on trackers with the in-memory network and writes the trace
   # to tla/traces/<name>/TraceData.tla. The task `mise run replay` checks each trace against
-  # the model. See tla/README.md.
+  # the model. See tla/REPLAY.md.
   #
   # The tests do not assert on the trace. The check is that the model accepts it.
   #
