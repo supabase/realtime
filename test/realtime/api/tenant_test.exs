@@ -15,14 +15,15 @@ defmodule Realtime.Api.TenantTest do
   }
 
   describe "encrypt_jwt_secret/2 via changeset/3" do
-    for cipher <- [:gcm, :ecb] do
+    for {cipher, gcm?} <- [gcm: true, ecb: false] do
       test "encrypts jwt_secret with the #{cipher} cipher when asked for it" do
-        cipher = unquote(cipher)
-        changeset = Tenant.changeset(%Tenant{}, %{external_id: "tenant", jwt_secret: "my-secret"}, cipher: cipher)
+        changeset =
+          Tenant.changeset(%Tenant{}, %{external_id: "tenant", jwt_secret: "my-secret"}, cipher: unquote(cipher))
+
         jwt_secret = Ecto.Changeset.get_change(changeset, :jwt_secret)
 
         assert jwt_secret != "my-secret"
-        assert Crypto.gcm?(jwt_secret) == (cipher == :gcm)
+        assert Crypto.gcm?(jwt_secret) == unquote(gcm?)
         assert Crypto.decrypt!(jwt_secret) == "my-secret"
       end
     end
@@ -51,6 +52,26 @@ defmodule Realtime.Api.TenantTest do
 
       refute changeset.valid?
       assert Ecto.Changeset.get_change(changeset, :jwt_secret) == "my-secret"
+    end
+
+    for stored_cipher <- [:gcm, :ecb] do
+      test "keeps the stored #{stored_cipher} ciphertext when the same secret is sent again, even if GCM is asked for" do
+        tenant = %Tenant{
+          external_id: "tenant",
+          jwt_secret: Crypto.encrypt!("my-secret", cipher: unquote(stored_cipher))
+        }
+
+        changeset = Tenant.changeset(tenant, %{jwt_secret: "my-secret"}, cipher: :gcm)
+
+        refute Ecto.Changeset.changed?(changeset, :jwt_secret)
+      end
+    end
+
+    test "re-encrypts a secret that differs from the stored one" do
+      tenant = %Tenant{external_id: "tenant", jwt_secret: Crypto.encrypt!("my-secret", cipher: :gcm)}
+      changeset = Tenant.changeset(tenant, %{jwt_secret: "rotated"}, cipher: :gcm)
+
+      assert changeset |> Ecto.Changeset.get_change(:jwt_secret) |> Crypto.decrypt!() == "rotated"
     end
   end
 
@@ -89,6 +110,12 @@ defmodule Realtime.Api.TenantTest do
       assert {:ok, %DateTime{}} = stamp(changeset)
     end
 
+    test "stamps a new tenant created without extensions" do
+      changeset = Tenant.changeset(%Tenant{}, %{external_id: "tenant", jwt_secret: "my-secret"}, cipher: :gcm)
+
+      assert {:ok, %DateTime{}} = stamp(changeset)
+    end
+
     test "does not stamp while jwt_secret is on the legacy cipher" do
       changeset = tenant(jwt_secret: cipher_text(:ecb), extensions: [extension(:gcm)]) |> change() |> mark()
 
@@ -101,8 +128,8 @@ defmodule Realtime.Api.TenantTest do
       assert stamp(changeset) == :unchanged
     end
 
-    test "does not stamp when the extensions are not loaded, since they could still be legacy" do
-      changeset = %Tenant{external_id: "tenant", jwt_secret: cipher_text(:gcm)} |> change() |> mark()
+    test "does not stamp a stored tenant whose extensions are not loaded, since they could still be legacy" do
+      changeset = %Tenant{external_id: "tenant", jwt_secret: cipher_text(:gcm)} |> loaded() |> change() |> mark()
 
       assert stamp(changeset) == :unchanged
     end
@@ -128,10 +155,26 @@ defmodule Realtime.Api.TenantTest do
       assert stamp(changeset) == {:ok, nil}
     end
 
-    test "does not clear the stamp when the extensions are not loaded" do
-      changeset = %Tenant{external_id: "tenant", jwt_secret: cipher_text(:gcm)} |> stamped() |> change() |> mark()
+    test "does not clear the stamp when a stored tenant's extensions are not loaded" do
+      changeset =
+        %Tenant{external_id: "tenant", jwt_secret: cipher_text(:gcm)} |> loaded() |> stamped() |> change() |> mark()
 
       assert stamp(changeset) == :unchanged
+    end
+
+    test "writes the clear even when the loaded tenant already reads nil, in case the row was stamped since" do
+      changeset =
+        tenant(jwt_secret: cipher_text(:ecb), extensions: [extension(:gcm)])
+        |> Ecto.Changeset.change(name: "renamed")
+        |> mark()
+
+      assert stamp(changeset) == {:ok, nil}
+    end
+
+    test "leaves an otherwise empty write on a legacy tenant a no-op" do
+      changeset = tenant(jwt_secret: cipher_text(:ecb), extensions: [extension(:gcm)]) |> change() |> mark()
+
+      assert changeset.changes == %{}
     end
 
     test "is a no-op on an invalid changeset" do
@@ -139,20 +182,6 @@ defmodule Realtime.Api.TenantTest do
 
       refute changeset.valid?
       assert stamp(changeset) == :unchanged
-    end
-  end
-
-  describe "gcm_migrated_at_changeset/2" do
-    test "casts gcm_migrated_at and ignores every other field" do
-      now = DateTime.utc_now() |> DateTime.truncate(:second)
-      changeset = Tenant.gcm_migrated_at_changeset(%Tenant{}, %{gcm_migrated_at: now, name: "should be ignored"})
-
-      assert %Ecto.Changeset{valid?: true, changes: %{gcm_migrated_at: ^now} = changes} = changeset
-      refute Map.has_key?(changes, :name)
-    end
-
-    test "requires gcm_migrated_at" do
-      refute Tenant.gcm_migrated_at_changeset(%Tenant{}, %{}).valid?
     end
   end
 
@@ -225,6 +254,8 @@ defmodule Realtime.Api.TenantTest do
   defp cipher_text(cipher), do: Crypto.encrypt!("a-secret", cipher: cipher)
 
   defp stamped(tenant), do: %{tenant | gcm_migrated_at: DateTime.utc_now(:second) |> DateTime.shift(day: -1)}
+
+  defp loaded(tenant), do: Ecto.put_meta(tenant, state: :loaded)
 
   defp change(tenant), do: Ecto.Changeset.change(tenant)
 

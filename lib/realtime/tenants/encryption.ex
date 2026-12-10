@@ -1,33 +1,60 @@
 defmodule Realtime.Tenants.Encryption do
   @moduledoc """
-  Per-tenant rollout of the move from AES-128-ECB to AES-256-GCM.
+  Per-tenant move of stored secrets from AES-128-ECB to AES-256-GCM.
 
-  Both ciphers stay readable throughout: `Realtime.Crypto.decrypt!/1` picks one from the value
-  itself, so a tenant can be moved either way without a deploy.
+  ## Choosing the cipher
 
-  Temporary: deleted along with `Realtime.Tenants.EncryptionReconciler` and the legacy branch in
-  `Realtime.Crypto` once no tenant is left on ECB.
+  A tenant's writes use GCM when `DB_ENC_WRITE_GCM` is set, `DB_ENC_KEY_GCM` is configured and the
+  `gcm_encryption_backfill` feature flag covers the tenant. Otherwise they use ECB. Both ciphers can
+  always be read, so turning the flag off moves a tenant back to ECB on its next write, without a deploy.
+
+  Create the `gcm_encryption_backfill` flag before enabling `DB_ENC_WRITE_GCM` in an environment.
+  Without the flag every tenant is written with ECB.
+
+  Turning GCM writes off does not move existing GCM values back to ECB. Keep `DB_ENC_KEY_GCM` set, with
+  the same value on every node, as long as any stored value starts with `g1:`.
+
+  ## How tenants move
+
+    * Upserts through `Realtime.Api` encrypt new values with the tenant's cipher.
+    * `Realtime.Tenants.EncryptionReconciler` re-encrypts values still on ECB when a tenant is loaded
+      into the tenant cache.
+
+  An upsert that sends the value already stored keeps the stored ciphertext. GCM produces a different
+  ciphertext on every call, so re-encrypting would make each repeated upsert look like a secret change
+  and disconnect the tenant's clients. Those values are moved by the reconciler instead.
+
+  ## Tracking progress
+
+  `gcm_migrated_at` is set once all of a tenant's encrypted values are on GCM, and cleared when any of
+  them goes back to ECB. Tenants with a null `gcm_migrated_at` are the ones left to move, and the
+  reconciler skips the rest. Upserts and the reconciler both decide it from the row they write, since
+  the other one may have changed it after it was read.
+
+  ## Removal
+
+  This module, `Realtime.Tenants.EncryptionReconciler` and the ECB code in `Realtime.Crypto` are
+  removed once no tenant is left on ECB.
   """
 
-  # TODO: delete this module once no tenant is left on AES-128-ECB.
-
+  alias Realtime.Api.Tenant
   alias Realtime.Crypto
   alias Realtime.FeatureFlags
 
   @flag "gcm_encryption_backfill"
 
   @doc """
-  Cipher a tenant's values should be written with: GCM only while `:db_enc_write_gcm` is set and the
-  #{@flag} flag covers the tenant, the legacy cipher otherwise. Turning either off is enough to put
-  the tenant back on ECB from its next write onwards.
+  Returns the cipher for a tenant's next write: `:gcm` when GCM writes are enabled and the #{@flag}
+  flag covers the tenant, `:ecb` otherwise.
 
-  Reads the tenant cache, so it must not be called from inside that cache's fallback - see
-  `Realtime.Tenants.EncryptionReconciler.reconcile/1`.
+  Given an external_id, the tenant's flag override is read from the tenant cache, so it must not be
+  called from that cache's fallback. Given a `%Tenant{}`, the override is read from the struct.
   """
-  @spec cipher_for(binary() | nil) :: Crypto.cipher()
-  def cipher_for(external_id) when is_binary(external_id) do
-    if Crypto.write_gcm?() and FeatureFlags.enabled?(@flag, external_id), do: :gcm, else: :ecb
-  end
+  @spec cipher_for(Tenant.t() | binary() | nil) :: Crypto.cipher()
+  def cipher_for(nil), do: :ecb
+  def cipher_for(%Tenant{external_id: nil}), do: :ecb
 
-  def cipher_for(_external_id), do: :ecb
+  def cipher_for(tenant_or_id) do
+    if Crypto.write_gcm?() and FeatureFlags.enabled?(@flag, tenant_or_id), do: :gcm, else: :ecb
+  end
 end

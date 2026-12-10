@@ -5,8 +5,7 @@ defmodule Realtime.Crypto do
   AES-256-GCM ciphertext carries a `"g1:"` prefix, legacy AES-128-ECB ciphertext is bare base64.
   `:` is not in the base64 alphabet, so `decrypt!/1` picks the cipher from the value itself.
 
-  Which cipher a given tenant's writes use is decided by `Realtime.Tenants.Encryption.cipher_for/1`,
-  not here. Once nothing is on ECB, the ECB branch and `:db_enc_key` go.
+  The cipher for a tenant's writes is chosen by `Realtime.Tenants.Encryption`.
   """
 
   require Logger
@@ -16,8 +15,10 @@ defmodule Realtime.Crypto do
   @type cipher :: :gcm | :ecb
 
   @doc """
-  Encrypts the given text with the legacy cipher unless `:cipher` asks for GCM, so a caller that has
-  not resolved `Realtime.Tenants.Encryption.cipher_for/1` can never write GCM by accident.
+  Encrypts `text` with AES-128-ECB, or with AES-256-GCM when `cipher: :gcm` is given.
+
+  ECB is the default so that only callers that checked `Realtime.Tenants.Encryption.cipher_for/1`
+  write GCM.
   """
   @spec encrypt!(binary(), [{:cipher, cipher()}]) :: binary()
   def encrypt!(text, opts \\ []) do
@@ -33,6 +34,22 @@ defmodule Realtime.Crypto do
   @spec decrypt!(binary()) :: binary()
   def decrypt!(@gcm_prefix <> base64_text), do: decrypt_gcm!(base64_text)
   def decrypt!(base64_text), do: decrypt_ecb!(base64_text)
+
+  @doc """
+  Returns whether `ciphertext` decrypts to `plaintext`.
+
+  Returns false when either value is not a binary or `ciphertext` cannot be decrypted, so a stored value
+  that can't be read is replaced by the new one instead of failing the write. The comparison takes the
+  same time whether or not the values match.
+  """
+  @spec decrypts_to?(term(), term()) :: boolean()
+  def decrypts_to?(ciphertext, plaintext) when is_binary(ciphertext) and is_binary(plaintext) do
+    :crypto.hash_equals(:crypto.hash(:sha256, decrypt!(ciphertext)), :crypto.hash(:sha256, plaintext))
+  rescue
+    _ in [ArgumentError, ErlangError, MatchError, RuntimeError] -> false
+  end
+
+  def decrypts_to?(_ciphertext, _plaintext), do: false
 
   @doc """
   Whether the given ciphertext is AES-256-GCM.

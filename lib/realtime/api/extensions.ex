@@ -42,11 +42,20 @@ defmodule Realtime.Api.Extensions do
     |> encrypt_settings(required_settings, opts)
   end
 
-  def encrypt_settings(changeset, fields, opts \\ []) do
+  @doc """
+  Encrypts the settings in `fields` marked as encrypted, with the cipher in `opts`.
+
+  A value equal to the stored one keeps its stored ciphertext. See `Realtime.Tenants.Encryption`.
+  """
+  def encrypt_settings(%Ecto.Changeset{data: %{settings: stored}} = changeset, fields, opts \\ []) do
     update_change(changeset, :settings, fn settings ->
       Enum.reduce(fields, settings, fn
         {field, _, true}, acc ->
-          if is_nil(acc[field]), do: acc, else: Map.put(acc, field, Crypto.encrypt!(acc[field], opts))
+          cond do
+            is_nil(acc[field]) -> acc
+            Crypto.decrypts_to?(stored[field], acc[field]) -> Map.put(acc, field, stored[field])
+            true -> Map.put(acc, field, Crypto.encrypt!(acc[field], opts))
+          end
 
         _, acc ->
           acc

@@ -28,6 +28,7 @@ defmodule Realtime.FeatureFlags do
 
   alias Realtime.Api
   alias Realtime.Api.FeatureFlag
+  alias Realtime.Api.Tenant
   alias Realtime.FeatureFlags.Cache
   alias Realtime.Tenants.Cache, as: TenantsCache
 
@@ -70,22 +71,33 @@ defmodule Realtime.FeatureFlags do
     end
   end
 
-  @spec enabled?(String.t(), String.t()) :: boolean()
+  @doc """
+  Resolves `flag_name` for a tenant. Given a `%Tenant{}`, its override is read from the struct instead
+  of the tenant cache.
+  """
+  @spec enabled?(String.t(), String.t() | Tenant.t()) :: boolean()
+  def enabled?(flag_name, %Tenant{external_id: tenant_id} = tenant)
+      when is_binary(flag_name) and is_binary(tenant_id) do
+    case Cache.get_flag(flag_name) do
+      nil -> false
+      %FeatureFlag{} = flag -> override_or_rollout(tenant, flag, tenant_id)
+    end
+  end
+
   def enabled?(flag_name, tenant_id) when is_binary(flag_name) and is_binary(tenant_id) do
     case Cache.get_flag(flag_name) do
       nil ->
         false
 
       %FeatureFlag{} = flag ->
-        rollout_result = in_rollout?(flag, tenant_id)
-
-        case TenantsCache.get_tenant_by_external_id(tenant_id) do
-          %{feature_flags: flags} -> Map.get(flags, flag_name, rollout_result)
-          # No tenant found, as `TenantsCache.fetch_tenant_by_external_id/1` treats anything but a tenant
-          _ -> rollout_result
-        end
+        tenant_id |> TenantsCache.get_tenant_by_external_id() |> override_or_rollout(flag, tenant_id)
     end
   end
+
+  defp override_or_rollout(%Tenant{feature_flags: %{} = overrides}, %FeatureFlag{name: name} = flag, tenant_id),
+    do: Map.get(overrides, name, in_rollout?(flag, tenant_id))
+
+  defp override_or_rollout(_no_overrides, flag, tenant_id), do: in_rollout?(flag, tenant_id)
 
   @spec in_rollout?(FeatureFlag.t(), String.t()) :: boolean()
   defp in_rollout?(%FeatureFlag{enabled: false}, _tenant_id), do: false

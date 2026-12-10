@@ -159,48 +159,146 @@ defmodule Realtime.ApiTest do
 
   describe "GCM rollout on upsert" do
     test "stays on the legacy cipher while the rollout flag is off" do
-      stub(FeatureFlags, :enabled?, fn @gcm_flag, _tenant_id -> false end)
+      stub_gcm_flag(false)
 
       tenant = tenant_fixture()
 
       refute Crypto.gcm?(tenant.jwt_secret)
-      assert Enum.all?(tenant.extensions, &Crypto.legacy_settings?(&1.settings, encrypted_settings_keys()))
+      assert_settings_cipher(tenant, :ecb)
       assert is_nil(tenant.gcm_migrated_at)
     end
 
     test "writes GCM and stamps gcm_migrated_at once the flag covers the tenant" do
-      stub(FeatureFlags, :enabled?, fn @gcm_flag, _tenant_id -> true end)
+      stub_gcm_flag(true)
 
       tenant = tenant_fixture()
 
       assert Crypto.gcm?(tenant.jwt_secret)
-      refute Enum.any?(tenant.extensions, &Crypto.legacy_settings?(&1.settings, encrypted_settings_keys()))
+      assert_settings_cipher(tenant, :gcm)
       assert %DateTime{} = tenant.gcm_migrated_at
     end
 
     test "leaves gcm_migrated_at null when the upsert only carries part of the secrets" do
-      stub(FeatureFlags, :enabled?, fn @gcm_flag, _tenant_id -> false end)
+      stub_gcm_flag(false)
       tenant = tenant_fixture()
 
-      stub(FeatureFlags, :enabled?, fn @gcm_flag, _tenant_id -> true end)
+      stub_gcm_flag(true)
       assert {:ok, updated} = Api.update_tenant_by_external_id(tenant.external_id, %{jwt_secret: "rotated"})
 
       assert Crypto.gcm?(updated.jwt_secret)
-      assert Enum.all?(updated.extensions, &Crypto.legacy_settings?(&1.settings, encrypted_settings_keys()))
+      assert_settings_cipher(updated, :ecb)
       assert is_nil(updated.gcm_migrated_at)
     end
 
-    test "clears gcm_migrated_at when the rollout is switched back off, so the backfill picks the tenant up again" do
-      stub(FeatureFlags, :enabled?, fn @gcm_flag, _tenant_id -> true end)
+    test "clears gcm_migrated_at when the flag is switched off, so the tenant becomes eligible for the backfill again once the flag returns" do
+      stub_gcm_flag(true)
       tenant = tenant_fixture()
       assert %DateTime{} = tenant.gcm_migrated_at
 
-      stub(FeatureFlags, :enabled?, fn @gcm_flag, _tenant_id -> false end)
+      stub_gcm_flag(false)
       assert {:ok, updated} = Api.update_tenant_by_external_id(tenant.external_id, %{jwt_secret: "rotated"})
 
       refute Crypto.gcm?(updated.jwt_secret)
       assert is_nil(updated.gcm_migrated_at)
     end
+
+    test "re-sending the stored jwt_secret neither disconnects clients nor restarts the database connection" do
+      stub_gcm_flag(true)
+      tenant = tenant_fixture()
+      :ok = Phoenix.PubSub.subscribe(Realtime.PubSub, "realtime:operations:" <> tenant.external_id)
+      reject(&Connect.shutdown/1)
+      reject(&PostgresCdcRls.handle_stop/2)
+
+      for _ <- 1..2 do
+        assert {:ok, updated} = Api.update_tenant_by_external_id(tenant.external_id, %{jwt_secret: "new secret"})
+        assert updated.jwt_secret == tenant.jwt_secret
+      end
+
+      refute_receive %Phoenix.Socket.Broadcast{event: "system"}
+    end
+
+    test "re-sending the stored extension settings does not restart the database connection" do
+      stub_gcm_flag(true)
+      tenant = tenant_fixture()
+      [%ApiExtensions{id: id, type: type, settings: settings}] = tenant.extensions
+      plaintext = Map.new(settings, fn {key, value} -> {key, decrypt_if_encrypted(key, value)} end)
+      reject(&Connect.shutdown/1)
+      reject(&PostgresCdcRls.handle_stop/2)
+
+      attrs = %{extensions: [%{"id" => id, "type" => type, "settings" => plaintext}]}
+      assert {:ok, updated} = Api.update_tenant_by_external_id(tenant.external_id, attrs)
+
+      assert [%ApiExtensions{id: ^id, settings: ^settings}] = updated.extensions
+    end
+
+    test "a new jwt_secret still disconnects clients and restarts the database connection" do
+      stub_gcm_flag(true)
+      tenant = tenant_fixture()
+      external_id = tenant.external_id
+      :ok = Phoenix.PubSub.subscribe(Realtime.PubSub, "realtime:operations:" <> external_id)
+      expect(Connect, :shutdown, fn ^external_id -> :ok end)
+      expect(PostgresCdcRls, :handle_stop, fn ^external_id, 5_000 -> :ok end)
+
+      assert {:ok, updated} = Api.update_tenant_by_external_id(external_id, %{jwt_secret: "rotated"})
+
+      assert Crypto.decrypt!(updated.jwt_secret) == "rotated"
+      assert_receive %Phoenix.Socket.Broadcast{event: "system", payload: %{message: "Server requested disconnect"}}
+    end
+
+    test "reads the per-tenant override from the loaded tenant on update, but ignores it on create" do
+      {:ok, _flag} = Api.upsert_feature_flag(%{name: @gcm_flag, enabled: false})
+      tenant = tenant_fixture(%{feature_flags: %{@gcm_flag => true}})
+
+      refute Crypto.gcm?(tenant.jwt_secret)
+
+      # A stale cache entry from before the override was set.
+      stub(Realtime.Tenants.Cache, :get_tenant_by_external_id, fn _ -> %{tenant | feature_flags: %{}} end)
+
+      assert {:ok, updated} = Api.update_tenant_by_external_id(tenant.external_id, %{jwt_secret: "rotated"})
+
+      assert Crypto.gcm?(updated.jwt_secret)
+    end
+  end
+
+  describe "update_tenant_gcm_migrated_at/1" do
+    test "stamps a tenant whose values are all on GCM" do
+      stub_gcm_flag(true)
+      tenant = tenant_fixture()
+      {1, _} = Repo.update_all(where(Tenant, external_id: ^tenant.external_id), set: [gcm_migrated_at: nil])
+
+      assert {:ok, %Tenant{gcm_migrated_at: %DateTime{}}} = Api.update_tenant_gcm_migrated_at(tenant.external_id)
+    end
+
+    test "does not stamp a tenant that is back on the legacy cipher by the time it runs" do
+      stub_gcm_flag(true)
+      tenant = tenant_fixture()
+
+      stub_gcm_flag(false)
+      {:ok, _} = Api.update_tenant_by_external_id(tenant.external_id, %{jwt_secret: "rotated"})
+
+      assert {:ok, %Tenant{gcm_migrated_at: nil}} = Api.update_tenant_gcm_migrated_at(tenant.external_id)
+      assert %Tenant{gcm_migrated_at: nil} = Api.get_tenant_by_external_id(tenant.external_id)
+    end
+  end
+
+  defp stub_gcm_flag(enabled?) do
+    stub(FeatureFlags, :enabled?, fn
+      @gcm_flag, _tenant -> enabled?
+      flag, tenant -> call_original(FeatureFlags, :enabled?, [flag, tenant])
+    end)
+  end
+
+  defp assert_settings_cipher(tenant, cipher) do
+    assert [%ApiExtensions{settings: settings}] = tenant.extensions
+
+    for key <- encrypted_settings_keys() do
+      assert %{^key => value} = settings
+      assert Crypto.gcm?(value) == (cipher == :gcm), "#{key} is not on #{cipher}"
+    end
+  end
+
+  defp decrypt_if_encrypted(key, value) do
+    if key in encrypted_settings_keys(), do: Crypto.decrypt!(value), else: value
   end
 
   describe "get_tenant_by_external_id/2" do
