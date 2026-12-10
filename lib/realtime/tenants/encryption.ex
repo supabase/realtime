@@ -44,11 +44,14 @@ defmodule Realtime.Tenants.Encryption do
   @flag "gcm_encryption_backfill"
 
   @doc """
-  Returns the cipher for a tenant's next write: `:gcm` when GCM writes are enabled and the #{@flag}
-  flag covers the tenant, `:ecb` otherwise.
+  Returns the cipher for a tenant's next write.
 
-  Given an external_id, the tenant's flag override is read from the tenant cache, so it must not be
-  called from that cache's fallback. Given a `%Tenant{}`, the override is read from the struct.
+  `:gcm` when GCM writes are enabled and the #{@flag} flag covers the tenant, `:ecb` otherwise.
+
+  Given a `%Tenant{}`, the tenant's flag override is read from the struct. Given an external_id, it is
+  read from the tenant cache, so it must not be called from that cache's fallback. A new tenant is not
+  in the cache yet, so an override sent when creating it is ignored and the tenant starts on ECB until
+  the reconciler moves it.
   """
   @spec cipher_for(Tenant.t() | binary() | nil) :: Crypto.cipher()
   def cipher_for(nil), do: :ecb
