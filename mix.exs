@@ -20,7 +20,9 @@ defmodule Realtime.MixProject do
         # CVE-2026-129344: Realtime dispatches broadcasts with its own MessageDispatcher, not Phoenix's.
         # It does not send binary UserBroadcasts to V1 clients and contains encode errors per subscriber.
         # See "dispatches binary UserBroadcast to V1 & V2 Serializers" in message_dispatcher_test.exs.
-        ignore_advisories: ["CVE-2026-128361", "CVE-2026-129344"]
+        # CVE-2026-121807: mitigated, not fixed, until we upgrade Phoenix. /live caps its frame size,
+        # and UserSocket's max_heap_size kills a /socket process whose message decode gets too large.
+        ignore_advisories: ["CVE-2026-121807", "CVE-2026-128361", "CVE-2026-129344"]
       ],
       releases: [
         realtime: [
