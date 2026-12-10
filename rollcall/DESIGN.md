@@ -134,7 +134,9 @@ request, so it sets `replied` for the new tracker. The hello adds no
 message kind and no state on the sender.
 
 When a tracker stops, it broadcasts a snapshot with an empty set. This
-snapshot is the goodbye. When a tracker crashes, it sends nothing.
+snapshot is the goodbye. Its stamp has the incarnation of the tracker and
+the version of the tracker plus one. A peer that holds the current version
+then applies the goodbye. When a tracker crashes, it sends nothing.
 
 The transport must not deliver a message to a node that is down.
 

@@ -2,10 +2,11 @@
 
 This directory holds the TLA+ model of the replication protocol. The model
 was built in steps. Each step adds one mechanism and the property that the
-mechanism is responsible for. Each step is one module. The last module,
-`Presence9.tla`, is the full protocol. `../DESIGN.md` gives the result.
-`NOTES.md` gives the reasons, the findings and the run results for each
-step.
+mechanism is responsible for. Steps 1 to 8 are the modules `Presence1.tla`
+to `Presence8.tla`. They show how the model grew. `Presence.tla` is the
+full protocol. It started as step 9. A change to the protocol is an edit to
+`Presence.tla`, so `git log` and `git diff` show it. `../DESIGN.md` gives the
+result. `NOTES.md` gives the reasons, the findings and the run results.
 
 The modules keep the name `Presence` from the time before the library had a
 name. A TLA+ module name must match its file name, so the names stay.
@@ -15,7 +16,7 @@ name. A TLA+ module name must match its file name, so the names stay.
 Run TLC through the `tlc` task from any directory under `rollcall`:
 
 ```
-mise run tlc -- -config Presence9_live.cfg Presence9.tla
+mise run tlc -- -config Presence_live.cfg Presence.tla
 ```
 
 The task runs in this directory and uses all cores. For a run with liveness
@@ -23,7 +24,7 @@ properties and more than about 100K states, add `-lncheck final`. TLC then
 checks liveness once at the end instead of every few seconds:
 
 ```
-mise run tlc -- -lncheck final -config Presence9_live.cfg Presence9.tla
+mise run tlc -- -lncheck final -config Presence_live.cfg Presence.tla
 ```
 
 TLC writes its working files to `states/`. Git ignores that directory.
@@ -61,10 +62,12 @@ Every config header gives the expected result.
 | 6 | none | Tracker restart. A restart is a crash and a start. No new mechanism. See `NOTES.md`. | |
 | 7 | `Presence7.tla` | The client contract. State message, then diffs. | A synced client with an empty inbox holds the view of its node. |
 | 8 | `Presence8.tla` | Diff heartbeats, stamps, marks, the behind flag, request and reply. | A receiver with a current mark holds the entries of the sender. All step 5 properties hold. |
-| 9 | `Presence9.tla` | A targeted snapshot to a peer that a diff cannot reach after a reply. | Without loss, a synced receiver stays current on diffs. All step 8 properties hold. |
+| 9 | `Presence.tla` | A targeted snapshot to a peer that a diff cannot reach after a reply. | Without loss, a synced receiver stays current on diffs. All step 8 properties hold. |
 
 Steps 1 to 5 are the snapshot protocol. Step 7 adds the client. Step 8
-adds diffs. Step 9 is the full protocol. Earlier modules use the names Join and Leave for the
+adds diffs. Step 9 is the full protocol. Since step 9, `Presence.tla` also
+has `Replace` and the goodbye version. `NOTES.md` lists the changes since
+step 9. Earlier modules use the names Join and Leave for the
 tracker lifecycle. From step 7 the names are Start and Stop.
 
 ## Run times
@@ -85,9 +88,9 @@ seconds and are not listed.
 | `Presence8.cfg` | 288,928,270 | 53 min | Invariants only, with symmetry. Run it at the end of a change, not after each edit. |
 | `Presence8_live.cfg` | 572,160 | 15 min | Use `-lncheck final`. |
 | `Presence8_stable.cfg` | 490,576 | 10 min | Use `-lncheck final`. |
-| `Presence9.cfg` | 393,858,383 | 72 min | Invariants only, with symmetry. Run it at the end of a change. |
-| `Presence9_live.cfg` | 819,225 | 14 min | Use `-lncheck final`. |
-| `Presence9_stable.cfg` | 585,445 | 7 min | Use `-lncheck final`. |
+| `Presence.cfg` | 545,614,761 | 128 min | Invariants only, with symmetry. Run it at the end of a change. |
+| `Presence_live.cfg` | 984,245 | 19 min | Use `-lncheck final`. |
+| `Presence_stable.cfg` | 729,923 | 10 min | Use `-lncheck final`. |
 
 `Presence8_live.cfg` runs at `MaxStarts = 1`. At `MaxStarts = 2` the two
 properties take 34 and 65 minutes when checked one at a time. Both hold.
@@ -146,7 +149,7 @@ witness needs them.
 | `Presence8_w2.cfg` | Asserts no in-flight message is stale | `NoStaleInFlight` | Messages overtake each other. The stamp check is mandatory. |
 | `Presence8_w3.cfg` | Requests | `PairRepair` | Diffs alone cannot repair a link. |
 | `Presence8_w4.cfg` | Requests, under bounded loss | `Stabilisation` | The request path is necessary even when the network stops losing. |
-| `Presence9_w1.cfg` | Targeted snapshots, without loss | `StaysInStep` | A requester goes behind again after a reply. The targeted snapshot is necessary. |
+| `Presence_w1.cfg` | Targeted snapshots, without loss | `StaysInStep` | A requester goes behind again after a reply. The targeted snapshot is necessary. |
 
 `Presence8_w2.cfg` fails by two routes. At `MaxDelay = 1` two snapshots
 from one incarnation overtake each other. At `MaxDelay = 0` with threshold 2

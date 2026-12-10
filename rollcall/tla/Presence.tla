@@ -1,11 +1,12 @@
----------- MODULE Presence9 -------------
+---------- MODULE Presence -------------
 EXTENDS Integers, Sequences, FiniteSets, TLC
 
 (***************************************************************************)
-(* This is the ninth step of modelling presence: targeted snapshots after  *)
-(* a reply.                                                                *)
+(* This is the model of the presence protocol. Steps 1 to 8 are the       *)
+(* learning modules Presence1 to Presence8. This module is step 9 and the  *)
+(* changes since then. See NOTES.md.                                       *)
 (*                                                                         *)
-(* It starts as a copy of step 8, with the following changes:              *)
+(* Step 9 adds targeted snapshots after a reply:                           *)
 (* 1. Each tracker records, per peer, the version of the last reply it     *)
 (* sent since its last heartbeat (replied).                                *)
 (* 2. In Tick, a sender that chooses a diff also sends a snapshot to each  *)
@@ -13,6 +14,15 @@ EXTENDS Integers, Sequences, FiniteSets, TLC
 (* version. That diff cannot apply at such a peer.                         *)
 (* 3. A history variable, lossless, and the invariant StaysInStep, which   *)
 (* says diffs keep a synced receiver current when nothing is lost.         *)
+(*                                                                         *)
+(* Changes since step 9, which make the model match the implementation:   *)
+(* 1. Replace. One track call for a key that a tracker holds removes the   *)
+(* old ref and adds the new ref. It is one change, so it raises the        *)
+(* version by one.                                                         *)
+(* 2. The goodbye carries the version of the tracker plus one. A peer that *)
+(* holds the current version of the tracker applies the goodbye, because   *)
+(* the stamp is newer than its mark. Before, the goodbye carried the       *)
+(* current version, and such a peer ignored it.                            *)
 (***************************************************************************)
 
 CONSTANTS
@@ -145,9 +155,11 @@ ASSUME MaxDelay + 1 < SilenceThreshold
 
 (***************************************************************************)
 (* Version can never exceed twice the cardinality of Refs, since each ref  *)
-(* can only be tracked and untracked once each.                            *)
+(* can only be tracked and untracked once each. A replace uses one new ref *)
+(* and removes one old ref, so it stays inside the bound. The goodbye adds *)
+(* one more.                                                               *)
 (***************************************************************************)
-MaxVersions == Cardinality(Refs) * 2
+MaxVersions == Cardinality(Refs) * 2 + 1
 
 (***************************************************************************)
 (* The value of a replied entry for a peer that has had no reply since the *)
@@ -502,7 +514,8 @@ Start(n) ==
 (***************************************************************************)
 (* Stop is the tracker shutting down gracefully, once every client on the  *)
 (* node has untracked. It sends a goodbye so peers need not wait for       *)
-(* silence to notice.                                                      *)
+(* silence to notice. The goodbye has the version of the tracker plus one, *)
+(* so that it is newer than the mark of any peer.                          *)
 (***************************************************************************)
 Stop(n) ==
   /\ trackers[n].running
@@ -518,9 +531,10 @@ Stop(n) ==
               kind |-> "snapshot",
               src |-> n, 
               dest |-> d, 
-              state |-> {}, 
-              age |-> 0, 
-              stamp |-> TrackerStamp(n)
+              state |-> {},
+              age |-> 0,
+              stamp |-> [incarnation |-> trackers[n].starts,
+                         version |-> trackers[n].version + 1]
             ] : d \in RunningPeers(n) }
   /\ UNCHANGED <<used, drops, clients, lossless>>
 
@@ -568,6 +582,22 @@ Track(n, r) ==
                   EXCEPT ![n].local = @ \cup {r},
                          ![n].version = @ + 1]
   /\ used' = used \cup {r}
+  /\ clients' = Notify(n, NodeView(n), NodeView(n)')
+  /\ UNCHANGED <<msgs, drops, lossless>>
+
+(***************************************************************************)
+(* Replacing a ref is a track call for a key that the node holds. The old  *)
+(* ref leaves and the new ref joins in one change, so the version rises by *)
+(* one.                                                                    *)
+(***************************************************************************)
+Replace(n, old, new) ==
+  /\ new \notin used
+  /\ trackers[n].running
+  /\ old \in trackers[n].local
+  /\ trackers' = [trackers
+                  EXCEPT ![n].local = (@ \ {old}) \cup {new},
+                         ![n].version = @ + 1]
+  /\ used' = used \cup {new}
   /\ clients' = Notify(n, NodeView(n), NodeView(n)')
   /\ UNCHANGED <<msgs, drops, lossless>>
 
@@ -860,6 +890,7 @@ Unsubscribe(n) ==
 Next == 
      \/ Tick
      \/ \E n \in Nodes, r \in Refs : Track(n, r) \/ Untrack(n, r)
+     \/ \E n \in Nodes, old \in Refs, new \in Refs : Replace(n, old, new)
      \/ \E n \in Nodes : \E m \in Peers(n) : Purge(n, m)
      \/ \E n \in Nodes : Start(n) \/ Stop(n) \/ Crash(n)
      \/ \E n \in Nodes : Subscribe(n) \/ Sync(n) \/ Consume(n) \/ Unsubscribe(n)
