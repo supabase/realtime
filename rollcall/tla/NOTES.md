@@ -895,6 +895,46 @@ Observations:
   after a reply and a later change. In a period with no change, a reply
   needs nothing more.
 
+## Changes since step 9: replace and the goodbye version
+
+From here the model is one module, `Presence.tla`. A change is an edit to
+that module and an entry in this section. The step 9 section above names
+the configs `Presence9*.cfg`. They are now `Presence*.cfg`, and the module
+is `Presence.tla`.
+
+What: two changes to step 9. Each makes the model match the implementation.
+
+- `Replace(n, old, new)`: a running tracker swaps one local ref for a
+  fresh ref. It raises the version by one and tells the client. The
+  implementation does this when a track call names a key that the tracker
+  holds. Step 9 had Track and Untrack only. Two actions raise the version
+  by two. The implementation raises it by one.
+- The goodbye stamp has the version of the tracker plus one. In step 9 the
+  goodbye had the current version. A peer with that version ignored the
+  goodbye and waited for the purge.
+
+Why: the model must have every change that the code makes, or a check of
+the code against the model cannot work.
+
+Result: all step 9 properties hold. `MaxVersions` is now
+`Cardinality(Refs) * 2 + 1`, because a replace adds a change.
+
+Runs, all at two nodes, two refs, `SilenceThreshold = 2`, `MaxDelay = 0`:
+
+| Config | Starts | Client | Loss | Distinct states | Time | Result |
+|---|---|---|---|---|---|---|
+| `Presence_live.cfg` | 1 | off | unbounded | 984,245 | 18 min 45 s | holds |
+| `Presence_stable.cfg` | 1 | off | 2 drops | 729,923 | 9 min 57 s | holds |
+| `Presence.cfg` | 2 | on | unbounded | 545,614,761 | 2 h 8 min | holds |
+
+These runs used a copy of the module with the changes. The module is now
+edited in place, with the same content. `Presence.cfg` has 38% more states
+than the step 9 run of the same config, which had 393,858,383. The depth is 49. For this run, TLC gives a fingerprint
+collision probability of 0.16 (optimistic) and 1.0 (actual). Step 9 gave
+0.083 and 0.043. At this size, a collision can hide states. The result
+shows no violation in the states that TLC visited. It is not a proof that
+TLC visited all of them.
+
 ## Further work
 
 The planned steps are done. Candidates, none of which change a decision
