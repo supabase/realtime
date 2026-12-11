@@ -106,7 +106,12 @@ defmodule RealtimeWeb.RealtimeChannel do
           join
 
         {:error, :invalid_join_payload, errors} ->
-          log_params = params |> Map.put("access_token", "<redacted>") |> Map.put("user_token", "<redacted>")
+          log_params =
+            params
+            |> Map.put("access_token", "<redacted>")
+            |> Map.put("user_token", "<redacted>")
+            |> redact_presence_key()
+
           log_error(socket, "InvalidJoinPayload", %{changeset_errors: errors, params: log_params})
           %Join{} |> Join.changeset(params) |> Ecto.Changeset.apply_changes()
       end
@@ -118,6 +123,7 @@ defmodule RealtimeWeb.RealtimeChannel do
       |> assign(:policies, nil)
 
     with :ok <- SignalHandler.shutdown_in_progress?(),
+         :ok <- Join.validate_presence_key(join),
          {:ok, tenant} <- Cache.fetch_tenant_by_external_id(tenant_id),
          socket = assign(socket, PresenceHandler.join(join, tenant)),
          :ok <- only_private?(tenant, socket),
@@ -1082,6 +1088,13 @@ defmodule RealtimeWeb.RealtimeChannel do
 
   defp read_revoked?(true, false), do: true
   defp read_revoked?(_previous, _current), do: false
+
+  # The presence key is client-controlled and can be megabytes long, so it never goes to the logs.
+  defp redact_presence_key(%{"config" => %{"presence" => %{"key" => _} = presence} = config} = params) do
+    %{params | "config" => %{config | "presence" => %{presence | "key" => "<redacted>"}}}
+  end
+
+  defp redact_presence_key(params), do: params
 
   defp only_private?(tenant, %{assigns: %{private?: private?}}) do
     if tenant.private_only and !private? do
