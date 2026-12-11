@@ -47,6 +47,16 @@ jobs:
         run: epmd -daemon
       - name: Run tests
         run: MIX_ENV='test' mix test
+      - name: Run the replay scenarios
+        run: mix test test/rollcall/replay_test.exs --only replay
+      - name: Install Java and TLC
+        uses: jdx/mise-action@v4.0.1
+        with:
+          working_directory: rollcall
+          install_args: "java github:tlaplus/tlaplus"
+          env: false
+      - name: Check the replay traces against the model
+        run: tla/check_traces.sh
       - name: Check for warnings
         run: mix compile --force --warnings-as-errors
       - name: Run format check

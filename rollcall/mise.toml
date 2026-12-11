@@ -3,22 +3,12 @@ java = "temurin-25"
 "github:tlaplus/tlaplus" = { version = "latest", asset_pattern = "tla2tools.jar" }
 
 [tasks.replay]
-description = "Run the replay scenarios and check each trace against the model: mise run replay [-- name ...]"
+description = "Run the replay scenarios and check each trace against the model: mise run replay [-- name ...]. CI runs the same two steps."
 dir = "{{config_root}}"
 run = '''
 set -e
 mix test test/rollcall/replay_test.exs --only replay
-tla_dir="{{config_root}}/tla"
-jar="$(mise where github:tlaplus/tlaplus)/tla2tools.jar"
-status=0
-for trace_dir in "$tla_dir"/traces/*/; do
-  name="$(basename "$trace_dir")"
-  if [ "$#" -gt 0 ] && ! printf '%s\n' "$@" | grep -qx "$name"; then continue; fi
-  echo "== $name"
-  java -Djava.io.tmpdir="${TMPDIR:-/tmp}" -DTLA-Library="$trace_dir" -XX:+UseParallelGC -cp "$jar" tlc2.TLC \
-    -workers auto -metadir "$trace_dir/states" -config "$tla_dir/PresenceReplay.cfg" "$tla_dir/PresenceReplay.tla" || status=1
-done
-exit $status
+tla/check_traces.sh "$@"
 '''
 
 [tasks.tlc]
