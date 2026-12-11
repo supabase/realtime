@@ -4,6 +4,8 @@ defmodule Realtime.PromEx.Plugins.PolicyEvalTest do
   use Realtime.DataCase, async: false
   use Mimic
 
+  import ExUnit.CaptureLog
+
   setup :set_mimic_from_context
 
   alias Realtime.FeatureFlags
@@ -13,6 +15,7 @@ defmodule Realtime.PromEx.Plugins.PolicyEvalTest do
   alias Realtime.Tenants.Authorization.Policies.BroadcastPolicies
   alias Realtime.Tenants.Authorization.Policies.PresencePolicies
   alias Realtime.Tenants.PolicyEvalCache
+  alias Realtime.Tenants.PolicyEvalEnforce
   alias Realtime.Tenants.PolicyEvalProfile
   alias Realtime.Tenants.PolicyEvalShadow
 
@@ -125,6 +128,57 @@ defmodule Realtime.PromEx.Plugins.PolicyEvalTest do
     assert :ok = PolicyEvalShadow.write(:fake_conn, context(tenant_id), [:broadcast], {:ok, %Policies{}})
 
     assert_eventually metric_value(unavailable) == before + 1
+  end
+
+  test "counts enforce decisions and calls and records their duration, without a tenant tag" do
+    tenant_id = random_string()
+    expect(FeatureFlags, :enabled?, fn "policy_eval_enforce", ^tenant_id -> true end)
+    expect(PolicyEvalCache, :fetch, fn :fake_conn, ^tenant_id, _opts -> {:ok, cached(always_allow_snapshot())} end)
+
+    decision = "realtime_tenants_policy_eval_enforce_read_decisions_total"
+    calls = "realtime_tenants_policy_eval_enforce_read_calls_total"
+    duration = "realtime_tenants_policy_eval_enforce_read_enforce_duration_count"
+    tags = [outcome: "allow", extension: "broadcast", reason: "none", role: "authenticated"]
+    decisions_before = metric_value(decision, tags)
+    calls_before = metric_value(calls, result: "decided")
+    durations_before = metric_value(duration)
+
+    assert {:ok, [broadcast: true]} = PolicyEvalEnforce.read(:fake_conn, context(tenant_id), [:broadcast])
+
+    assert_eventually metric_value(decision, tags) == decisions_before + 1
+    assert_eventually metric_value(calls, result: "decided") == calls_before + 1
+    assert_eventually metric_value(duration) == durations_before + 1
+    refute PromEx.get_metrics(MetricsTest) |> IO.iodata_to_binary() =~ tenant_id
+  end
+
+  test "counts an enforce call that fell back and an unavailable snapshot" do
+    tenant_id = random_string()
+    expect(FeatureFlags, :enabled?, fn "policy_eval_enforce", ^tenant_id -> true end)
+    expect(PolicyEvalCache, :fetch, fn :fake_conn, ^tenant_id, _opts -> {:error, :boom} end)
+
+    decision = "realtime_tenants_policy_eval_enforce_write_decisions_total"
+    calls = "realtime_tenants_policy_eval_enforce_write_calls_total"
+    tags = [outcome: "unavailable", extension: "broadcast"]
+    decisions_before = metric_value(decision, tags)
+    calls_before = metric_value(calls, result: "fallback")
+
+    assert :fallback = PolicyEvalEnforce.write(:fake_conn, context(tenant_id), [:broadcast])
+
+    assert_eventually metric_value(decision, tags) == decisions_before + 1
+    assert_eventually metric_value(calls, result: "fallback") == calls_before + 1
+  end
+
+  test "counts enforce calls that raised" do
+    tenant_id = random_string()
+    expect(FeatureFlags, :enabled?, fn "policy_eval_enforce", ^tenant_id -> true end)
+    expect(PolicyEvalCache, :fetch, fn :fake_conn, ^tenant_id, _opts -> raise "boom" end)
+
+    exceptions = "realtime_tenants_policy_eval_enforce_read_exceptions_total"
+    before = metric_value(exceptions)
+
+    capture_log(fn -> assert :fallback = PolicyEvalEnforce.read(:fake_conn, context(tenant_id), [:broadcast]) end)
+
+    assert_eventually metric_value(exceptions) == before + 1
   end
 
   test "counts snapshot refreshes by result, without a tenant tag" do

@@ -40,6 +40,10 @@ defmodule Realtime.Tenants.PolicyEvalCache do
 
   Besides that, `reload/3` replaces an entry early, at most once per entry: shadow mode calls it on a
   mismatch, to tell a snapshot that went stale within the cache's limits from a real mismatch.
+
+  Enforce mode (`Realtime.Tenants.PolicyEvalEnforce`) decides with the same entries. Its callers wait
+  for the answer, so its load on a miss waits for a connection (`fetch/3` with `queue: true`). While
+  the tenant's database must not get more work, it only takes an entry the cache holds (`cached/1`).
   """
   require Cachex.Spec
 
@@ -103,17 +107,35 @@ defmodule Realtime.Tenants.PolicyEvalCache do
   `db_conn` is whatever connection the caller already has for the tenant; this module has no opinion
   on how it was obtained. `{:error, _}` can also come from Cachex itself (cache not running, the
   fallback crashing), not just a failed load — handled the same way either way.
+
+  Option `queue:` (default `false`) is for the load on a miss: with `true` it waits for a connection,
+  for callers that wait for the answer. Callers that arrive during a load share it, whichever of them
+  started it. A background refresh never waits for a connection.
   """
-  @spec fetch(DBConnection.conn(), String.t()) :: {:ok, Entry.t()} | {:error, term()}
-  def fetch(db_conn, tenant_id) do
+  @spec fetch(DBConnection.conn(), String.t(), queue: boolean()) :: {:ok, Entry.t()} | {:error, term()}
+  def fetch(db_conn, tenant_id, opts \\ []) do
+    queue? = Keyword.get(opts, :queue, false)
+
     result =
       __MODULE__
-      |> Cachex.fetch(tenant_id, fn _key -> load(db_conn, tenant_id) end)
+      |> Cachex.fetch(tenant_id, fn _key -> load(db_conn, tenant_id, queue?) end)
       |> fetch_result()
 
     with {:ok, entry} <- result do
       if Entry.age_ms(entry) >= refresh_after(), do: refresh_in_background(db_conn, tenant_id, entry)
       {:ok, entry}
+    end
+  end
+
+  @doc """
+  Returns the tenant's entry only if the cache holds one, whatever its age within `max_age`. It loads
+  nothing and starts no refresh, for a caller that must not add work for the tenant's database.
+  """
+  @spec cached(String.t()) :: {:ok, Entry.t()} | {:error, :not_cached}
+  def cached(tenant_id) do
+    case Cachex.get(__MODULE__, tenant_id) do
+      {:ok, %Entry{} = entry} -> {:ok, entry}
+      _nothing_or_a_cached_failure -> {:error, :not_cached}
     end
   end
 
@@ -157,18 +179,24 @@ defmodule Realtime.Tenants.PolicyEvalCache do
 
   # Cachex.fetch/3's fallback result for a load: the entry with its own expiry, or the failure for
   # retry_after.
-  defp load(db_conn, tenant_id) do
-    case load_entry(db_conn, tenant_id, :ttl) do
+  defp load(db_conn, tenant_id, queue?) do
+    case load_entry(db_conn, tenant_id, :ttl, queue?) do
       {:ok, entry} -> {:commit, entry, expire: remaining(entry)}
       {:error, _} = error -> {:commit, error, expire: retry_after()}
     end
   end
 
   # The start time is taken before the load: whatever the load reads is at least as old as that.
-  defp load_entry(db_conn, tenant_id, load_reason) do
+  # Only the load on a miss can wait for a connection, see fetch/3.
+  defp load_entry(db_conn, tenant_id, load_reason, queue? \\ false) do
     started_at = Entry.now()
 
-    with {:ok, snapshot} <- PolicyEvalLoader.load(db_conn, tenant_id) do
+    loaded =
+      if queue?,
+        do: PolicyEvalLoader.load(db_conn, tenant_id, queue: true),
+        else: PolicyEvalLoader.load(db_conn, tenant_id)
+
+    with {:ok, snapshot} <- loaded do
       {:ok, Entry.new(snapshot, load_reason, started_at)}
     end
   end
