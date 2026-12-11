@@ -253,8 +253,8 @@ defmodule Realtime.Presence.RollcallTransportTest do
       {:ok, state} = RollcallTransport.init(scope, pubsub: Realtime.PubSub)
       partition = "realtime:partition-#{scope}"
 
-      fastlane = FastlaneSender.fastlane_metadata(self(), Phoenix.Socket.V1.JSONSerializer, partition, :error, scope)
-      subscribe_from_other_process(partition, sender: FastlaneSender.sender(fastlane))
+      sender = FastlaneSender.sender(self(), Phoenix.Socket.V1.JSONSerializer, partition, :error, scope)
+      subscribe_from_other_process(partition, sender: sender)
 
       {:ok, state: state, partition: partition}
     end

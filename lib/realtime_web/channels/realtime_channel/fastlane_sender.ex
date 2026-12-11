@@ -2,7 +2,7 @@ defmodule RealtimeWeb.RealtimeChannel.FastlaneSender do
   @moduledoc """
   `Phoenix.PubSub.Sender` for channel fastlane subscriptions.
 
-  Inspired by Phoenix.Channel.Server.dispatch/3. Subscribe with `sender/1` and broadcast with the default
+  Inspired by Phoenix.Channel.Server.dispatch/3. Subscribe with `sender/8` and broadcast with the default
   `Phoenix.PubSub` dispatcher, which calls `send/4` and `finalize/1`.
   """
 
@@ -12,7 +12,17 @@ defmodule RealtimeWeb.RealtimeChannel.FastlaneSender do
   alias Phoenix.Socket.Broadcast
   alias RealtimeWeb.Socket.UserBroadcast
 
-  def fastlane_metadata(
+  @presence_diff "presence_diff"
+  @broadcast "broadcast"
+
+  @doc """
+  Returns the `:sender` subscription option that delivers through this module.
+
+  `fastlane_pid` is the socket transport pid and `topic` is the channel join topic.
+  """
+  @spec sender(pid(), module(), String.t(), atom(), String.t(), term(), boolean() | nil, boolean()) ::
+          {module(), tuple()}
+  def sender(
         fastlane_pid,
         serializer,
         topic,
@@ -22,20 +32,10 @@ defmodule RealtimeWeb.RealtimeChannel.FastlaneSender do
         presence_read? \\ true,
         broadcast_read? \\ true
       ) do
-    {:rc_fastlane, fastlane_pid, serializer, topic, log_level, tenant_id, replayed_message_ids, presence_read?,
-     broadcast_read?}
+    {__MODULE__,
+     {:rc_fastlane, fastlane_pid, serializer, topic, log_level, tenant_id, replayed_message_ids, presence_read?,
+      broadcast_read?}}
   end
-
-  @presence_diff "presence_diff"
-  @broadcast "broadcast"
-
-  @doc """
-  Returns the `:sender` subscription option that delivers through this module.
-
-  `metadata` comes from `fastlane_metadata/8`.
-  """
-  @spec sender(tuple()) :: {module(), tuple()}
-  def sender(metadata), do: {__MODULE__, metadata}
 
   @doc """
   Delivers one message to one fastlane subscription.

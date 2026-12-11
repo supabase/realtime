@@ -30,16 +30,9 @@ defmodule RealtimeWeb.BroadcastControllerTest do
   end
 
   defp subscribe(tenant_topic, topic) do
-    fastlane =
-      RealtimeChannel.FastlaneSender.fastlane_metadata(
-        self(),
-        Phoenix.Socket.V1.JSONSerializer,
-        topic,
-        :error,
-        "tenant_id"
-      )
+    sender = RealtimeChannel.FastlaneSender.sender(self(), Phoenix.Socket.V1.JSONSerializer, topic, :error, "tenant_id")
 
-    Endpoint.subscribe(tenant_topic, sender: RealtimeChannel.FastlaneSender.sender(fastlane))
+    Endpoint.subscribe(tenant_topic, sender: sender)
   end
 
   defp assert_receive_messages(count) do

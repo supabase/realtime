@@ -346,8 +346,8 @@ defmodule RealtimeWeb.TenantBroadcasterTest do
   describe "delivery timing" do
     setup %{tenant_id: tenant_id} do
       topic = "delivery:#{tenant_id}"
-      meta = FastlaneSender.fastlane_metadata(self(), Phoenix.Socket.V1.JSONSerializer, topic, :error, tenant_id)
-      :ok = Endpoint.subscribe(topic, sender: FastlaneSender.sender(meta))
+      sender = FastlaneSender.sender(self(), Phoenix.Socket.V1.JSONSerializer, topic, :error, tenant_id)
+      :ok = Endpoint.subscribe(topic, sender: sender)
       ref = :telemetry_test.attach_event_handlers(self(), [Realtime.Broadcast.Metrics.latency_event()])
       %{topic: topic, ref: ref}
     end

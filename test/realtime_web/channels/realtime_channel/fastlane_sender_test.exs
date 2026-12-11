@@ -16,14 +16,15 @@ defmodule RealtimeWeb.RealtimeChannel.FastlaneSenderTest do
     end
   end
 
-  describe "fastlane_metadata/8" do
+  describe "sender/8" do
     test "info level" do
-      assert FastlaneSender.fastlane_metadata(self(), Serializer, "realtime:topic", :info, "tenant_id") ==
-               {:rc_fastlane, self(), Serializer, "realtime:topic", :info, "tenant_id", MapSet.new(), true, true}
+      assert FastlaneSender.sender(self(), Serializer, "realtime:topic", :info, "tenant_id") ==
+               {FastlaneSender,
+                {:rc_fastlane, self(), Serializer, "realtime:topic", :info, "tenant_id", MapSet.new(), true, true}}
     end
 
     test "presence_read? defaults to true and can be set to false" do
-      assert FastlaneSender.fastlane_metadata(
+      assert FastlaneSender.sender(
                self(),
                Serializer,
                "realtime:topic",
@@ -32,16 +33,18 @@ defmodule RealtimeWeb.RealtimeChannel.FastlaneSenderTest do
                MapSet.new(),
                false
              ) ==
-               {:rc_fastlane, self(), Serializer, "realtime:topic", :info, "tenant_id", MapSet.new(), false, true}
+               {FastlaneSender,
+                {:rc_fastlane, self(), Serializer, "realtime:topic", :info, "tenant_id", MapSet.new(), false, true}}
     end
 
     test "non-info level" do
-      assert FastlaneSender.fastlane_metadata(self(), Serializer, "realtime:topic", :warning, "tenant_id") ==
-               {:rc_fastlane, self(), Serializer, "realtime:topic", :warning, "tenant_id", MapSet.new(), true, true}
+      assert FastlaneSender.sender(self(), Serializer, "realtime:topic", :warning, "tenant_id") ==
+               {FastlaneSender,
+                {:rc_fastlane, self(), Serializer, "realtime:topic", :warning, "tenant_id", MapSet.new(), true, true}}
     end
 
     test "replayed message ids" do
-      assert FastlaneSender.fastlane_metadata(
+      assert FastlaneSender.sender(
                self(),
                Serializer,
                "realtime:topic",
@@ -49,11 +52,12 @@ defmodule RealtimeWeb.RealtimeChannel.FastlaneSenderTest do
                "tenant_id",
                MapSet.new([1])
              ) ==
-               {:rc_fastlane, self(), Serializer, "realtime:topic", :warning, "tenant_id", MapSet.new([1]), true, true}
+               {FastlaneSender,
+                {:rc_fastlane, self(), Serializer, "realtime:topic", :warning, "tenant_id", MapSet.new([1]), true, true}}
     end
 
     test "broadcast_read? defaults to true and can be set to false" do
-      assert FastlaneSender.fastlane_metadata(
+      assert FastlaneSender.sender(
                self(),
                Serializer,
                "realtime:topic",
@@ -63,7 +67,8 @@ defmodule RealtimeWeb.RealtimeChannel.FastlaneSenderTest do
                true,
                false
              ) ==
-               {:rc_fastlane, self(), Serializer, "realtime:topic", :info, "tenant_id", MapSet.new(), true, false}
+               {FastlaneSender,
+                {:rc_fastlane, self(), Serializer, "realtime:topic", :info, "tenant_id", MapSet.new(), true, false}}
     end
   end
 
@@ -244,7 +249,7 @@ defmodule RealtimeWeb.RealtimeChannel.FastlaneSenderTest do
     end
 
     test "delivers messages it does not handle unchanged to the channel process" do
-      fastlane = FastlaneSender.fastlane_metadata(self(), TestSerializer, "realtime:topic", :error, "tenant123")
+      fastlane = FastlaneSender.sender(self(), TestSerializer, "realtime:topic", :error, "tenant123")
 
       assert dispatch([{self(), fastlane}], :none, :some_message) == :ok
 
@@ -1059,7 +1064,7 @@ defmodule RealtimeWeb.RealtimeChannel.FastlaneSenderTest do
 
     test "sends the unstamped message to sockets and records one sample",
          %{tenant_id: tenant_id, ref: ref, message: message} do
-      fastlane = FastlaneSender.fastlane_metadata(self(), V1.JSONSerializer, "realtime:a", :error, tenant_id)
+      fastlane = FastlaneSender.sender(self(), V1.JSONSerializer, "realtime:a", :error, tenant_id)
 
       assert dispatch([{self(), fastlane}, {self(), :not_fastlane}], nil, message) == :ok
 
@@ -1107,13 +1112,16 @@ defmodule RealtimeWeb.RealtimeChannel.FastlaneSenderTest do
   end
 
   # Delivers like Phoenix.PubSub does for one Registry partition: subscriptions created with
-  # FastlaneSender.sender/1 go through the sender, the others get the message as is.
+  # FastlaneSender.sender/8 go through the sender, the others get the message as is. Entries take
+  # either the sender/8 result or its bare metadata tuple.
   defp dispatch(subscribers, from, msg) do
     entries =
       Enum.map(subscribers, fn
+        {pid, {FastlaneSender, metadata}} ->
+          {pid, [FastlaneSender | metadata]}
+
         {pid, {:rc_fastlane, _, _, _, _, _, _, _, _} = metadata} ->
-          {module, metadata} = FastlaneSender.sender(metadata)
-          {pid, [module | metadata]}
+          {pid, [FastlaneSender | metadata]}
 
         entry ->
           entry
