@@ -25,6 +25,10 @@ records from 1 in `TraceData.tla`.
 
 Git ignores `tla/traces/`.
 
+CI runs the same two steps in the workflow `Rollcall Tests`. Step 1 is the
+`mix test` command. Step 2 is `tla/check_traces.sh`, which runs TLC on each
+trace. The script fails when it finds no trace.
+
 ## How a trace becomes a behaviour
 
 `Rollcall.TraceExport` (in `test/support`) converts the trace points of a run

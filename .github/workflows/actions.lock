@@ -72,6 +72,7 @@ workflows:
         - 'actions/cache@v5.0.4'
         - 'actions/checkout@v6.0.2'
         - 'erlef/setup-beam@v1.24.0'
+        - 'jdx/mise-action@v4.0.1'
     '.github/workflows/security-audit.yml':
         - 'actions/cache@v5.0.4'
         - 'actions/checkout@v6.0.2'
