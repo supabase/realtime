@@ -738,8 +738,6 @@ defmodule Rollcall.Tracker do
 
     :telemetry.execute(Metrics.tracker_stop(), %{}, %{scope: state.scope, reason: reason})
 
-    # A trace point comes before the send. A peer can then not emit the event of the
-    # receive before this event.
     tp(:rollcall_tracker_goodbye_sent, %{
       scope: state.scope,
       origin: self(),
@@ -1010,8 +1008,6 @@ defmodule Rollcall.Tracker do
           snapshot_entries = View.fetch(state.view, Local.ids(local))
           snapshot = Messages.snapshot(self(), State.current_stamp(state), snapshot_entries)
 
-          # The trace point comes before the send. The peer can then not emit the event of
-          # the receive before this event.
           tp(
             :rollcall_tracker_reply_sent,
             %{
