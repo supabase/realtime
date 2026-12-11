@@ -33,6 +33,15 @@ defmodule RealtimeWeb.ErrorCatalog do
             level: :error | :warning,
             throttle: {pos_integer(), pos_integer()} | nil
           }
+
+    @doc """
+    Returns the text of the log line, after the code: `log_message` when it is set, otherwise `message`.
+    A `log_message` that is not a string is inspected.
+    """
+    @spec log_text(t()) :: String.t()
+    def log_text(%__MODULE__{log_message: nil, message: message}), do: message
+    def log_text(%__MODULE__{log_message: text}) when is_binary(text), do: text
+    def log_text(%__MODULE__{log_message: term}), do: inspect(term, pretty: true)
   end
 
   @spec lookup(term()) :: ClientError.t()
@@ -260,6 +269,51 @@ defmodule RealtimeWeb.ErrorCatalog do
       client_error(error, :exception, "UnknownErrorOnChannel", "Unknown Error on Channel")
       | log_message: Exception.message(exception)
     }
+  end
+
+  def lookup({:error, :rls_policy_error, reason} = error) do
+    client_error(error, :rls_policy_error, "RlsPolicyError", reason)
+  end
+
+  def lookup({:error, :presence_track_unauthorized, channel_name} = error) do
+    client_error(
+      error,
+      :presence_track_unauthorized,
+      "Unauthorized",
+      "You do not have permissions to track presence on this Channel topic: #{channel_name}"
+    )
+  end
+
+  def lookup({:error, :presence_rate_limit_exceeded} = error) do
+    client_error(
+      error,
+      :presence_rate_limit_exceeded,
+      "ClientPresenceRateLimitReached",
+      "Client presence rate limit exceeded"
+    )
+  end
+
+  def lookup({:error, :invalid_presence_payload} = error) do
+    client_error(
+      error,
+      :invalid_presence_payload,
+      "InvalidPresencePayload",
+      "Presence track payload must be a map"
+    )
+  end
+
+  # Presence matches on the reason, and sends its own message: "Track message size exceeded".
+  def lookup({:error, :payload_size_exceeded} = error) do
+    client_error(error, :payload_size_exceeded, "PayloadSizeExceeded", "Payload size exceeded")
+  end
+
+  # The client sends the event, so the message keeps only its first 64 characters
+  def lookup({:error, :unknown_presence_event, event} = error) do
+    client_error(error, :unknown_presence_event, "UnknownPresenceEvent", String.slice(event, 0, 64))
+  end
+
+  def lookup({:error, :unable_to_track_presence, reason} = error) do
+    client_error(error, :unable_to_track_presence, "UnableToTrackPresence", reason)
   end
 
   # Only an access token refresh returns it. No entry path logs it.

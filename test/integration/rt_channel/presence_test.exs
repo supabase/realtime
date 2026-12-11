@@ -684,7 +684,10 @@ defmodule Realtime.Integration.RtChannel.PresenceTest do
           refute_receive %Message{event: "phx_leave", topic: ^topic}, 3000
         end)
 
-      assert log =~ ~r/external_id=#{tenant.external_id}.*UnableToHandlePresence/
+      assert log =~
+               ~r/external_id=#{tenant.external_id}.*\[error\] UnableToHandlePresence: UnableToConnectToProject: Realtime was unable to connect to the project database/
+
+      refute log =~ ~r/external_id=#{tenant.external_id}.*UnableToHandlePresence: :/
     end
 
     @tag policies: []

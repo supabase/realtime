@@ -58,12 +58,16 @@ defmodule RealtimeWeb.RealtimeChannel.Logging do
   @doc """
   Logs a `RealtimeWeb.ErrorCatalog.ClientError` as `"Code: message"` at its level, if the socket's log level
   allows that level. A socket's log level never stops an error.
+
+  `nil` means there is nothing to log, for an error an entry path does not log.
   """
-  @spec log_client_error(socket :: Phoenix.Socket.t(), RealtimeWeb.ErrorCatalog.ClientError.t()) :: :ok
+  @spec log_client_error(socket :: Phoenix.Socket.t(), RealtimeWeb.ErrorCatalog.ClientError.t() | nil) :: :ok
+  def log_client_error(_socket, nil), do: :ok
+
   def log_client_error(socket, %RealtimeWeb.ErrorCatalog.ClientError{} = client_error) do
-    %{code: code, level: level, message: message, log_message: log_message, throttle: throttle} = client_error
+    %{code: code, level: level, throttle: throttle} = client_error
     opts = if throttle, do: [throttle: throttle], else: []
-    maybe_log(socket, level, code, log_message || message, opts)
+    maybe_log(socket, level, code, RealtimeWeb.ErrorCatalog.ClientError.log_text(client_error), opts)
     :ok
   end
 
