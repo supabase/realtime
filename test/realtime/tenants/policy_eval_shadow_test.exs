@@ -76,7 +76,8 @@ defmodule Realtime.Tenants.PolicyEvalShadowTest do
     )
   end
 
-  defp cached(snapshot, load_reason \\ :ttl), do: PolicyEvalCache.Entry.new(snapshot, load_reason)
+  defp cached(snapshot, load_reason \\ :ttl),
+    do: PolicyEvalCache.Entry.new(snapshot, load_reason, PolicyEvalCache.Entry.now())
 
   # What Authorization's handle_policies_result/2 returns for any Postgrex.Error from the check.
   defp policy_error(code, pg_code, message),
