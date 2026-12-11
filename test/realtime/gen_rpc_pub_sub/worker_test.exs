@@ -16,6 +16,9 @@ defmodule Realtime.GenRpcPubSub.WorkerTest do
   @presence_replication_event [:realtime, :presence, :replication, :received]
   @view_hash "vh"
   @relay_key 4242
+  # The first push in the VM loads modules on demand, which can exceed the default 100ms wait
+  # while test files still compile (esp. on CI)
+  @first_push_timeout to_timeout(second: 5)
 
   setup do
     worker = start_link_supervised!({Worker, {Realtime.PubSub, __MODULE__}})
@@ -51,7 +54,7 @@ defmodule Realtime.GenRpcPubSub.WorkerTest do
       message = {:tb, tenant_id, {:delivery_stamp, System.system_time(:microsecond), :"other@127.0.0.2", broadcast}}
       send(worker, Worker.forward_to_local(topic, message, RealtimeWeb.RealtimeChannel.MessageDispatcher))
 
-      assert_receive {:socket_push, :text, _}
+      assert_receive {:socket_push, :text, _}, @first_push_timeout
       assert_receive {[:realtime, :broadcast, :delivery, :latency], ^ref, _, %{tenant: ^tenant_id, origin: :remote}}
     end
   end

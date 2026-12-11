@@ -1467,6 +1467,47 @@ defmodule RealtimeWeb.RealtimeChannelTest do
     end
   end
 
+  describe "presence key size limit" do
+    test "rejects a join with an oversized key and logs an error", %{tenant: tenant} do
+      jwt = Generators.generate_jwt_token(tenant)
+      {:ok, %Socket{} = socket} = connect(UserSocket, %{"log_level" => "error"}, conn_opts(tenant, jwt))
+
+      limit = Application.fetch_env!(:realtime, :presence_key_max_bytes)
+      key = "KEY" <> String.duplicate("x", limit)
+      config = %{"config" => %{"presence" => %{"enabled" => true, "key" => key}}}
+
+      log =
+        capture_log(fn ->
+          assert {:error, %{reason: "PresenceKeyTooLarge" <> _ = reason}} =
+                   subscribe_and_join(socket, "realtime:test", config)
+
+          assert reason =~ "the maximum is #{limit} bytes"
+        end)
+
+      # capture_log also collects logs from concurrently running tests, so only look at this tenant's
+      lines = log |> String.split("\n") |> Enum.filter(&(&1 =~ "PresenceKeyTooLarge" and &1 =~ tenant.external_id))
+      assert length(lines) == 1
+      refute log =~ key
+    end
+
+    test "does not log the oversized key when the join payload is also invalid", %{tenant: tenant} do
+      jwt = Generators.generate_jwt_token(tenant)
+      {:ok, %Socket{} = socket} = connect(UserSocket, %{"log_level" => "error"}, conn_opts(tenant, jwt))
+
+      limit = Application.fetch_env!(:realtime, :presence_key_max_bytes)
+      key = "KEY" <> String.duplicate("x", limit)
+      config = %{"config" => %{"private" => "maybe", "presence" => %{"key" => key}}}
+
+      log =
+        capture_log(fn ->
+          assert {:error, %{reason: "PresenceKeyTooLarge" <> _}} = subscribe_and_join(socket, "realtime:test", config)
+        end)
+
+      assert log |> String.split("\n") |> Enum.any?(&(&1 =~ "InvalidJoinPayload" and &1 =~ tenant.external_id))
+      refute log =~ key
+    end
+  end
+
   describe "joins per socket" do
     setup %{tenant: tenant} do
       # Starts the tenant database connection so the joins below don't wait for it

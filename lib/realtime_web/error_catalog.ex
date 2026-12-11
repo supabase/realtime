@@ -225,6 +225,15 @@ defmodule RealtimeWeb.ErrorCatalog do
     )
   end
 
+  def lookup({:error, :presence_key_too_large, %{size_bytes: size_bytes, max_bytes: max_bytes}} = error) do
+    client_error(
+      error,
+      :presence_key_too_large,
+      "PresenceKeyTooLarge",
+      "Presence key is #{size_bytes} bytes, the maximum is #{max_bytes} bytes"
+    )
+  end
+
   def lookup({:error, :topic_name_required} = error) do
     client_error(error, :topic_name_required, "TopicNameRequired", "You must provide a topic name")
   end
