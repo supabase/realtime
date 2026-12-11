@@ -15,8 +15,6 @@ defmodule Rollcall.NetworkHelpers do
 
   import ExUnit.Assertions
 
-  use Snabbkaffex, only: :trace
-
   alias Rollcall.Tracker
   alias Rollcall.Tracker.State
   alias Rollcall.Transport.InMemory
@@ -84,7 +82,6 @@ defmodule Rollcall.NetworkHelpers do
   @doc "Kills `tracker` and waits until it is dead. The tracker runs no callback."
   @spec kill_node(pid()) :: :ok
   def kill_node(tracker) do
-    tp(:rollcall_test_kill, %{tracker: tracker})
     ref = Process.monitor(tracker)
     Process.exit(tracker, :kill)
     assert_receive {:DOWN, ^ref, :process, ^tracker, :killed}
@@ -128,79 +125,6 @@ defmodule Rollcall.NetworkHelpers do
   def tick(tracker, times \\ 1) do
     for _ <- 1..times, do: send(tracker, :tick)
     sync(tracker)
-  end
-
-  @doc """
-  Runs one heartbeat period for `trackers`, then waits until the network is quiet.
-
-  The function emits the trace point `:rollcall_test_round`, which marks the
-  start of the period. Each tracker handles its `:tick` before any message that
-  another tracker sends during the period. This is the tick of the model: all
-  timers fire, and no delivery happens in between.
-
-  Use it in the trace replay scenarios. `tick/2` ticks one tracker only.
-  """
-  @spec tick_round([pid()]) :: :ok
-  def tick_round(trackers) do
-    Enum.each(trackers, &:sys.suspend/1)
-    tp(:rollcall_test_round, %{})
-    Enum.each(trackers, &send(&1, :tick))
-    Enum.each(trackers, &:sys.resume/1)
-    quiesce(trackers)
-  end
-
-  @doc """
-  Like `tick_round/1`. The function also runs `fun` while `tracker` is between its
-  tick and the messages of the other trackers.
-
-  `fun` is a call to `tracker`, for example a track. The tracker handles the call
-  after its tick and before any message that another tracker sends in the period.
-  Use it for a change that happens after the tick and before the reply to a request.
-  """
-  @spec tick_round_with([pid()], pid(), (-> term())) :: :ok
-  def tick_round_with(trackers, tracker, fun) do
-    others = trackers -- [tracker]
-
-    Enum.each(trackers, &:sys.suspend/1)
-    tp(:rollcall_test_round, %{})
-    send(tracker, :tick)
-    task = Task.async(fun)
-    wait_for_queue(tracker, 2)
-    Enum.each(others, &send(&1, :tick))
-    Enum.each(others, &:sys.resume/1)
-    Enum.each(others, &sync/1)
-    :sys.resume(tracker)
-    Task.await(task)
-    quiesce(trackers)
-  end
-
-  defp wait_for_queue(tracker, length) do
-    {:message_queue_len, current} = Process.info(tracker, :message_queue_len)
-
-    if current < length do
-      Process.sleep(1)
-      wait_for_queue(tracker, length)
-    end
-  end
-
-  @doc """
-  Returns when `trackers` have handled every message, including the replies that
-  the handling sent.
-  """
-  @spec quiesce([pid()]) :: :ok
-  def quiesce(trackers) do
-    Enum.each(trackers, &sync/1)
-    Enum.each(trackers, &:sys.suspend/1)
-
-    pending? =
-      Enum.any?(trackers, fn tracker ->
-        {:message_queue_len, length} = Process.info(tracker, :message_queue_len)
-        length > 0
-      end)
-
-    Enum.each(trackers, &:sys.resume/1)
-
-    if pending?, do: quiesce(trackers), else: :ok
   end
 
   @doc "Returns after `tracker` handled every message that reached it before the call."

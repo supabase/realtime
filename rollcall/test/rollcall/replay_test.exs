@@ -120,6 +120,7 @@ defmodule Rollcall.ReplayTest do
         tick_round([a, b])
         tick_round([a, b])
 
+        tp(:rollcall_test_kill, %{tracker: b})
         kill_node(b)
         tick_round([a])
         tick_round([a])
@@ -151,6 +152,61 @@ defmodule Rollcall.ReplayTest do
 
       [{a, :a}, {b, :b}]
     end)
+  end
+
+  # Runs one heartbeat period for `trackers` and waits until the network is quiet. The trace point
+  # `:rollcall_test_round` marks the start of the period. Each tracker handles its `:tick` before any
+  # message that another tracker sends in the period. This is the tick of the model: all timers
+  # fire, and no delivery happens in between.
+  defp tick_round(trackers) do
+    Enum.each(trackers, &:sys.suspend/1)
+    tp(:rollcall_test_round, %{})
+    Enum.each(trackers, &send(&1, :tick))
+    Enum.each(trackers, &:sys.resume/1)
+    quiesce(trackers)
+  end
+
+  # Like `tick_round/1`. `fun` is a call to `tracker`, for example a track. The tracker handles the
+  # call after its tick and before any message that another tracker sends in the period.
+  defp tick_round_with(trackers, tracker, fun) do
+    others = trackers -- [tracker]
+
+    Enum.each(trackers, &:sys.suspend/1)
+    tp(:rollcall_test_round, %{})
+    send(tracker, :tick)
+    task = Task.async(fun)
+    wait_for_queue(tracker, 2)
+    Enum.each(others, &send(&1, :tick))
+    Enum.each(others, &:sys.resume/1)
+    Enum.each(others, &sync/1)
+    :sys.resume(tracker)
+    Task.await(task)
+    quiesce(trackers)
+  end
+
+  defp wait_for_queue(tracker, length) do
+    {:message_queue_len, current} = Process.info(tracker, :message_queue_len)
+
+    if current < length do
+      Process.sleep(1)
+      wait_for_queue(tracker, length)
+    end
+  end
+
+  # Returns when `trackers` have handled every message, including the replies that the handling sent.
+  defp quiesce(trackers) do
+    Enum.each(trackers, &sync/1)
+    Enum.each(trackers, &:sys.suspend/1)
+
+    pending? =
+      Enum.any?(trackers, fn tracker ->
+        {:message_queue_len, length} = Process.info(tracker, :message_queue_len)
+        length > 0
+      end)
+
+    Enum.each(trackers, &:sys.resume/1)
+
+    if pending?, do: quiesce(trackers), else: :ok
   end
 
   # Runs `scenario`, which returns a list of `{pid, :a | :b}`: each tracker that the scenario

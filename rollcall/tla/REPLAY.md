@@ -42,7 +42,7 @@ requests that the trackers sent in one period. `PresenceReplay.tla` extends
 equal the messages of the action.
 
 The model has one `Tick` for the whole cluster. The implementation has one
-timer for each tracker. `Rollcall.NetworkHelpers.tick_round/1` makes the
+timer for each tracker. `tick_round/1` in `replay_test.exs` makes the
 two equal. It queues a `:tick` in every tracker before any tracker runs. Each
 tracker then handles its tick before any message of another tracker in that
 period. The helper emits the trace point `:rollcall_test_round` at the start
