@@ -903,6 +903,8 @@ the configs `Presence9*.cfg`. They are now `Presence*.cfg`, and the module
 is `Presence.tla`.
 
 What: two changes to step 9. Each makes the model match the implementation.
+A trace of the implementation did not fit step 9 without them. `REPLAY.md`
+describes the replay.
 
 - `Replace(n, old, new)`: a running tracker swaps one local ref for a
   fresh ref. It raises the version by one and tells the client. The

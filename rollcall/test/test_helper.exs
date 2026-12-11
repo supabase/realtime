@@ -8,4 +8,5 @@
 
 Mox.defmock(Rollcall.MockTransport, for: Rollcall.Transport)
 
-ExUnit.start()
+# The replay scenarios write traces for the model. `mise run replay` runs them.
+ExUnit.start(exclude: [:replay])

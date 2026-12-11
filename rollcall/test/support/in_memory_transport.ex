@@ -75,10 +75,16 @@ defmodule Rollcall.Transport.InMemory.Network do
   that node, scope and partition. Drops do not apply to publications.
 
   `drop_next/2` makes the network discard the next deliveries. The count is for
-  deliveries, so a broadcast to two recipients uses two.
+  deliveries, so a broadcast to two recipients uses two. Each discarded delivery
+  emits the trace point `:rollcall_network_dropped`. The event has the keys
+  `scope`, `from`, `to`, `kind`, `incarnation` and `version`. `from` and `to` are
+  fake nodes. A request has no stamp, so its `incarnation` and `version` are `nil`.
   """
 
   use GenServer
+  use Snabbkaffex, only: :trace
+
+  alias Rollcall.Tracker.Messages
 
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, :ok, opts)
 
@@ -114,12 +120,20 @@ defmodule Rollcall.Transport.InMemory.Network do
   @spec drop_next(GenServer.server(), pos_integer()) :: :ok
   def drop_next(network, count \\ 1), do: GenServer.call(network, {:drop_next, count})
 
-  @doc "Cancels the deliveries that `drop_next/2` has not used yet."
+  @doc """
+  Discards the next `count` deliveries of messages that the fake node `from_node` sent.
+
+  Deliveries from other nodes are not affected. A broadcast to two recipients uses two.
+  """
+  @spec drop_from(GenServer.server(), node(), pos_integer()) :: :ok
+  def drop_from(network, from_node, count \\ 1), do: GenServer.call(network, {:drop_from, from_node, count})
+
+  @doc "Cancels the deliveries that `drop_next/2` and `drop_from/3` have not used yet."
   @spec clear_drops(GenServer.server()) :: :ok
   def clear_drops(network), do: GenServer.call(network, :clear_drops)
 
   @impl true
-  def init(:ok), do: {:ok, %{members: %{}, nodes: %{}, subscribers: %{}, monitors: %{}, drops: 0}}
+  def init(:ok), do: {:ok, %{members: %{}, nodes: %{}, subscribers: %{}, monitors: %{}, drops: 0, drops_from: %{}}}
 
   @impl true
   def handle_call({:join, scope, pid, node}, _from, state) do
@@ -171,8 +185,12 @@ defmodule Rollcall.Transport.InMemory.Network do
     {:reply, :ok, %{state | drops: state.drops + count}}
   end
 
+  def handle_call({:drop_from, from_node, count}, _from, state) do
+    {:reply, :ok, %{state | drops_from: Map.update(state.drops_from, from_node, count, &(&1 + count))}}
+  end
+
   def handle_call(:clear_drops, _from, state) do
-    {:reply, :ok, %{state | drops: 0}}
+    {:reply, :ok, %{state | drops: 0, drops_from: %{}}}
   end
 
   @impl true
@@ -190,10 +208,30 @@ defmodule Rollcall.Transport.InMemory.Network do
      }}
   end
 
-  defp deliver(%{drops: drops} = state, _pid, _raw) when drops > 0, do: %{state | drops: drops - 1}
+  defp deliver(state, pid, {:in_memory, _scope, from_node, _message} = raw) do
+    cond do
+      Map.get(state.drops_from, from_node, 0) > 0 ->
+        drop(%{state | drops_from: Map.update!(state.drops_from, from_node, &(&1 - 1))}, pid, raw)
 
-  defp deliver(state, pid, raw) do
-    send(pid, raw)
+      state.drops > 0 ->
+        drop(%{state | drops: state.drops - 1}, pid, raw)
+
+      true ->
+        send(pid, raw)
+        state
+    end
+  end
+
+  defp drop(state, pid, {:in_memory, scope, from_node, message}) do
+    tp(:rollcall_network_dropped, %{
+      scope: scope,
+      from: from_node,
+      to: Map.fetch!(state.nodes, pid),
+      kind: Messages.kind(message),
+      incarnation: Messages.incarnation(message),
+      version: Messages.version(message)
+    })
+
     state
   end
 

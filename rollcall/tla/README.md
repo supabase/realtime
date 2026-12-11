@@ -67,7 +67,8 @@ Every config header gives the expected result.
 Steps 1 to 5 are the snapshot protocol. Step 7 adds the client. Step 8
 adds diffs. Step 9 is the full protocol. Since step 9, `Presence.tla` also
 has `Replace` and the goodbye version. `NOTES.md` lists the changes since
-step 9. Earlier modules use the names Join and Leave for the
+step 9. A run of the implementation is a behaviour of the model. See
+`REPLAY.md`. Earlier modules use the names Join and Leave for the
 tracker lifecycle. From step 7 the names are Start and Stop.
 
 ## Run times
