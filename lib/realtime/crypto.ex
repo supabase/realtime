@@ -5,8 +5,7 @@ defmodule Realtime.Crypto do
   AES-256-GCM ciphertext carries a `"g1:"` prefix, legacy AES-128-ECB ciphertext is bare base64.
   `:` is not in the base64 alphabet, so `decrypt!/1` picks the cipher from the value itself.
 
-  New writes use GCM when `:db_enc_write_gcm` is set; `Realtime.Tenants.EncryptionReconciler`
-  re-encrypts legacy values in place. Once nothing is on ECB, the ECB branch and `:db_enc_key` go.
+  The cipher for a tenant's writes is chosen by `Realtime.Tenants.Encryption`.
   """
 
   require Logger
@@ -16,11 +15,14 @@ defmodule Realtime.Crypto do
   @type cipher :: :gcm | :ecb
 
   @doc """
-  Encrypts the given text. Uses `:db_enc_write_gcm` to pick the cipher unless `:cipher` is given.
+  Encrypts `text` with AES-128-ECB, or with AES-256-GCM when `cipher: :gcm` is given.
+
+  ECB is the default so that only callers that checked `Realtime.Tenants.Encryption.cipher_for/1`
+  write GCM.
   """
   @spec encrypt!(binary(), [{:cipher, cipher()}]) :: binary()
   def encrypt!(text, opts \\ []) do
-    case Keyword.get(opts, :cipher, default_cipher()) do
+    case Keyword.get(opts, :cipher, :ecb) do
       :gcm -> encrypt_gcm!(text)
       :ecb -> encrypt_ecb!(text)
     end
@@ -32,6 +34,22 @@ defmodule Realtime.Crypto do
   @spec decrypt!(binary()) :: binary()
   def decrypt!(@gcm_prefix <> base64_text), do: decrypt_gcm!(base64_text)
   def decrypt!(base64_text), do: decrypt_ecb!(base64_text)
+
+  @doc """
+  Returns whether `ciphertext` decrypts to `plaintext`.
+
+  Returns false when either value is not a binary or `ciphertext` cannot be decrypted, so a stored value
+  that can't be read is replaced by the new one instead of failing the write. The comparison takes the
+  same time whether or not the values match.
+  """
+  @spec decrypts_to?(term(), term()) :: boolean()
+  def decrypts_to?(ciphertext, plaintext) when is_binary(ciphertext) and is_binary(plaintext) do
+    :crypto.hash_equals(:crypto.hash(:sha256, decrypt!(ciphertext)), :crypto.hash(:sha256, plaintext))
+  rescue
+    _ in [ArgumentError, ErlangError, MatchError, RuntimeError] -> false
+  end
+
+  def decrypts_to?(_ciphertext, _plaintext), do: false
 
   @doc """
   Whether the given ciphertext is AES-256-GCM.
@@ -81,10 +99,6 @@ defmodule Realtime.Crypto do
   @spec legacy_settings?(map(), [String.t()]) :: boolean()
   def legacy_settings?(settings, keys) do
     Enum.any?(keys, &(is_binary(settings[&1]) and not gcm?(settings[&1])))
-  end
-
-  defp default_cipher do
-    if write_gcm?(), do: :gcm, else: :ecb
   end
 
   defp gcm_requested?, do: Application.get_env(:realtime, :db_enc_write_gcm, false)

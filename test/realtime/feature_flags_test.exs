@@ -6,6 +6,7 @@ defmodule Realtime.FeatureFlagsTest do
 
   alias Realtime.Api
   alias Realtime.Api.FeatureFlag
+  alias Realtime.Api.Tenant
   alias Realtime.FeatureFlags
   alias Realtime.FeatureFlags.Cache
   alias Realtime.Repo
@@ -142,6 +143,27 @@ defmodule Realtime.FeatureFlagsTest do
       {:ok, _} = Api.upsert_feature_flag(%{name: "disabled_for_tenant", enabled: true})
       tenant = tenant_fixture(%{feature_flags: %{"disabled_for_tenant" => false}})
       refute FeatureFlags.enabled?("disabled_for_tenant", tenant.external_id)
+    end
+  end
+
+  describe "enabled?/2 with a %Tenant{}" do
+    test "reads the override from the struct, not the tenant cache" do
+      {:ok, _} = Api.upsert_feature_flag(%{name: "struct_flag", enabled: false})
+      reject(&TenantsCache.get_tenant_by_external_id/1)
+
+      assert FeatureFlags.enabled?("struct_flag", %Tenant{
+               external_id: "tenant_1",
+               feature_flags: %{"struct_flag" => true}
+             })
+
+      refute FeatureFlags.enabled?("struct_flag", %Tenant{external_id: "tenant_1", feature_flags: %{}})
+    end
+
+    test "returns false when the flag does not exist, whatever the override says" do
+      refute FeatureFlags.enabled?("missing_flag", %Tenant{
+               external_id: "tenant_1",
+               feature_flags: %{"missing_flag" => true}
+             })
     end
   end
 

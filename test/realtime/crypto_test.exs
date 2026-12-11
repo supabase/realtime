@@ -21,9 +21,9 @@ defmodule Realtime.CryptoTest do
       end
     end
 
-    test "defaults to GCM when :db_enc_write_gcm is set" do
+    test "defaults to the legacy cipher even with :db_enc_write_gcm set - GCM is opt-in per call" do
       assert Crypto.write_gcm?()
-      assert Crypto.gcm?(Crypto.encrypt!("my-secret"))
+      refute Crypto.gcm?(Crypto.encrypt!("my-secret"))
     end
 
     test "GCM is non-deterministic - a fresh random IV is used every call" do
@@ -36,6 +36,31 @@ defmodule Realtime.CryptoTest do
       tampered = "g1:" <> Base.encode64(<<iv::binary, tag::binary, "x", ciphertext::binary>>)
 
       assert_raise RuntimeError, ~r/GCM decryption failed/, fn -> Crypto.decrypt!(tampered) end
+    end
+  end
+
+  describe "decrypts_to?/2" do
+    for cipher <- [:gcm, :ecb] do
+      test "matches the plaintext of #{cipher} ciphertext" do
+        ciphertext = Crypto.encrypt!("secret", cipher: unquote(cipher))
+
+        assert Crypto.decrypts_to?(ciphertext, "secret")
+        refute Crypto.decrypts_to?(ciphertext, "other")
+      end
+    end
+
+    test "is false for ciphertext that can't be decrypted" do
+      "g1:" <> body = Crypto.encrypt!("secret", cipher: :gcm)
+
+      refute Crypto.decrypts_to?("g1:" <> String.reverse(body), "secret")
+      refute Crypto.decrypts_to?("g1:not base64", "secret")
+      refute Crypto.decrypts_to?("not base64", "secret")
+    end
+
+    test "is false when either value is not a binary" do
+      refute Crypto.decrypts_to?(nil, "secret")
+      refute Crypto.decrypts_to?(5432, "5432")
+      refute Crypto.decrypts_to?(Crypto.encrypt!("5432"), 5432)
     end
   end
 
