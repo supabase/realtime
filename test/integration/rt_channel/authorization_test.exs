@@ -31,18 +31,23 @@ defmodule Realtime.Integration.RtChannel.AuthorizationTest do
       config = %{broadcast: %{self: true}, private: false}
       topic = "realtime:#{topic}"
 
-      WebsocketClient.join(socket, topic, %{config: config})
+      log =
+        capture_log(fn ->
+          WebsocketClient.join(socket, topic, %{config: config})
 
-      assert_receive %Message{
-                       event: "phx_reply",
-                       payload: %{
-                         "response" => %{
-                           "reason" => "PrivateOnly: This project only allows private channels"
+          assert_receive %Message{
+                           event: "phx_reply",
+                           payload: %{
+                             "response" => %{
+                               "reason" => "PrivateOnly: This project only allows private channels"
+                             },
+                             "status" => "error"
+                           }
                          },
-                         "status" => "error"
-                       }
-                     },
-                     500
+                         500
+        end)
+
+      assert log =~ "PrivateOnly: This project only allows private channels"
     end
 
     @tag policies: [:authenticated_read_broadcast_and_presence, :authenticated_write_broadcast_and_presence]
@@ -136,6 +141,7 @@ defmodule Realtime.Integration.RtChannel.AuthorizationTest do
         end)
 
       assert log =~ "RlsPolicyError"
+      assert log =~ "Unauthorized: You do not have permissions to read from this Channel topic: #{topic}"
     end
   end
 
@@ -146,10 +152,15 @@ defmodule Realtime.Integration.RtChannel.AuthorizationTest do
       config = %{broadcast: %{self: true}, private: false}
       realtime_topic = "realtime:"
 
-      WebsocketClient.join(socket, realtime_topic, %{config: config})
+      log =
+        capture_log(fn ->
+          WebsocketClient.join(socket, realtime_topic, %{config: config})
 
-      assert_receive %Message{event: "phx_reply", payload: %{"response" => response, "status" => "error"}}, 500
-      assert response == %{"reason" => "TopicNameRequired: You must provide a topic name"}
+          assert_receive %Message{event: "phx_reply", payload: %{"response" => response, "status" => "error"}}, 500
+          assert response == %{"reason" => "TopicNameRequired: You must provide a topic name"}
+        end)
+
+      assert log =~ "TopicNameRequired: You must provide a topic name"
 
       refute_receive %Message{event: "phx_reply"}
       refute_receive %Message{event: "presence_state"}
