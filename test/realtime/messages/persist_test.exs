@@ -387,6 +387,7 @@ defmodule Realtime.Messages.PersistTest do
       ref = Process.monitor(pid)
       Process.exit(consumer(conn), :kill)
       assert_receive {:DOWN, ^ref, :process, ^pid, :killed}
+      await_unregistered(conn)
 
       assert {:ok, _} = persist_and_wait(conn, tenant_id, "t", "e", {:json, %{}})
     end
@@ -491,6 +492,12 @@ defmodule Realtime.Messages.PersistTest do
     ref = Process.monitor(pid)
     GenServer.stop(conn)
     assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
+    await_unregistered(conn)
+  end
+
+  # The registry removes the producer's entry only after it exits, so until then a sender still finds it
+  defp await_unregistered(conn) do
+    assert_eventually Realtime.Registry.Unique |> Registry.lookup({Producer, conn}) |> Enum.empty?(), interval: 10
   end
 
   defp hibernating?(pid) do
