@@ -35,8 +35,8 @@ defmodule RealtimeWeb.RealtimeChannel do
   alias RealtimeWeb.ErrorCatalog
   alias RealtimeWeb.RealtimeChannel.AccessTokenErrors
   alias RealtimeWeb.RealtimeChannel.BroadcastHandler
+  alias RealtimeWeb.RealtimeChannel.FastlaneSender
   alias RealtimeWeb.RealtimeChannel.JoinErrors
-  alias RealtimeWeb.RealtimeChannel.MessageDispatcher
   alias RealtimeWeb.RealtimeChannel.PresenceHandler
   alias RealtimeWeb.RequestMetrics
 
@@ -142,10 +142,10 @@ defmodule RealtimeWeb.RealtimeChannel do
       tenant_topic = Tenants.tenant_topic(tenant_id, sub_topic, !socket.assigns.private?)
 
       # fastlane subscription
-      metadata = fastlane_metadata(socket, replayed_message_ids)
+      sender = fastlane_sender(socket, replayed_message_ids)
 
-      RealtimeWeb.Endpoint.subscribe(tenant_topic, metadata: metadata)
-      RealtimeWeb.Endpoint.subscribe("realtime:operations:" <> tenant_id, metadata: metadata)
+      RealtimeWeb.Endpoint.subscribe(tenant_topic, sender: sender)
+      RealtimeWeb.Endpoint.subscribe("realtime:operations:" <> tenant_id, sender: sender)
 
       replication_ready_opt_in? = Join.replication_ready?(join)
 
@@ -175,7 +175,7 @@ defmodule RealtimeWeb.RealtimeChannel do
         self_broadcast: Join.self_broadcast?(join),
         tenant_topic: tenant_topic,
         channel_name: sub_topic,
-        fastlane_metadata: metadata,
+        fastlane_sender: sender,
         replayed_message_ids: replayed_message_ids,
         access_token_verified_at: nil,
         pending_access_token: nil
@@ -228,7 +228,7 @@ defmodule RealtimeWeb.RealtimeChannel do
     {:noreply, socket}
   end
 
-  # MessageDispatcher sends this when the events rate counter is not running on this node.
+  # FastlaneSender sends this when the events rate counter is not running on this node.
   # The counter is for reporting only, so the limit is not enforced here.
   def handle_info(:ensure_rate_counter, %{assigns: %{tenant: tenant_id}} = socket) do
     with %Tenant{} = tenant <- Cache.get_tenant_by_external_id(tenant_id) do
@@ -1036,10 +1036,10 @@ defmodule RealtimeWeb.RealtimeChannel do
   #     these diffs to the channel process (handle_info) instead of fastlaning, where presence.read
   #     is consulted at delivery time (it is authorized on-demand when presence is auto-enabled via
   #     a track message - see PresenceHandler).
-  defp fastlane_metadata(socket, replayed_message_ids) do
+  defp fastlane_sender(socket, replayed_message_ids) do
     %{assigns: %{tenant: tenant_id, log_level: log_level, policies: policies}} = socket
 
-    MessageDispatcher.fastlane_metadata(
+    FastlaneSender.sender(
       socket.transport_pid,
       socket.serializer,
       socket.topic,
@@ -1052,19 +1052,19 @@ defmodule RealtimeWeb.RealtimeChannel do
   end
 
   defp maybe_resubscribe_fastlane(socket) do
-    %{assigns: %{fastlane_metadata: current, tenant: tenant_id, tenant_topic: tenant_topic}} = socket
+    %{assigns: %{fastlane_sender: current, tenant: tenant_id, tenant_topic: tenant_topic}} = socket
 
-    case fastlane_metadata(socket, socket.assigns.replayed_message_ids) do
+    case fastlane_sender(socket, socket.assigns.replayed_message_ids) do
       ^current ->
         socket
 
       updated ->
         for pubsub_topic <- [tenant_topic, "realtime:operations:" <> tenant_id] do
           RealtimeWeb.Endpoint.unsubscribe(pubsub_topic)
-          RealtimeWeb.Endpoint.subscribe(pubsub_topic, metadata: updated)
+          RealtimeWeb.Endpoint.subscribe(pubsub_topic, sender: updated)
         end
 
-        assign(socket, :fastlane_metadata, updated)
+        assign(socket, :fastlane_sender, updated)
     end
   end
 

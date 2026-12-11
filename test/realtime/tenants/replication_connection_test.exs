@@ -521,7 +521,11 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
         "payload" => payload
       })
 
-      assert_receive %RealtimeWeb.Socket.UserBroadcast{user_event: "INSERT", user_payload: received_payload}, 2000
+      assert_receive {:tb, _tenant_id,
+                      {:delivery_stamp, _sent_at, _origin,
+                       %RealtimeWeb.Socket.UserBroadcast{user_event: "INSERT", user_payload: received_payload}}},
+                     2000
+
       assert Jason.decode!(received_payload) == payload
 
       # The event still counts towards the events-per-second rate used for billing
@@ -591,12 +595,14 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
         [binary, event, topic]
       )
 
-      assert_receive %RealtimeWeb.Socket.UserBroadcast{
-                       user_event: ^event,
-                       user_payload_encoding: :binary,
-                       user_payload: ^binary,
-                       metadata: %{"id" => _id}
-                     },
+      assert_receive {:tb, _tenant_id,
+                      {:delivery_stamp, _sent_at, _origin,
+                       %RealtimeWeb.Socket.UserBroadcast{
+                         user_event: ^event,
+                         user_payload_encoding: :binary,
+                         user_payload: ^binary,
+                         metadata: %{"id" => _id}
+                       }}},
                      500
     end
 
@@ -649,12 +655,14 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
         [<<>>, event, topic]
       )
 
-      assert_receive %RealtimeWeb.Socket.UserBroadcast{
-                       user_event: ^event,
-                       user_payload_encoding: :binary,
-                       user_payload: <<>>,
-                       metadata: %{"id" => _id}
-                     },
+      assert_receive {:tb, _tenant_id,
+                      {:delivery_stamp, _sent_at, _origin,
+                       %RealtimeWeb.Socket.UserBroadcast{
+                         user_event: ^event,
+                         user_payload_encoding: :binary,
+                         user_payload: <<>>,
+                         metadata: %{"id" => _id}
+                       }}},
                      500
     end
 
@@ -738,12 +746,14 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
             [topic, event]
           )
 
-        assert_receive %RealtimeWeb.Socket.UserBroadcast{
-                         user_event: ^event,
-                         user_payload_encoding: :json,
-                         user_payload: user_payload,
-                         metadata: %{"id" => ^id}
-                       },
+        assert_receive {:tb, _tenant_id,
+                        {:delivery_stamp, _sent_at, _origin,
+                         %RealtimeWeb.Socket.UserBroadcast{
+                           user_event: ^event,
+                           user_payload_encoding: :json,
+                           user_payload: user_payload,
+                           metadata: %{"id" => ^id}
+                         }}},
                        500
 
         assert Jason.decode!(user_payload) == value
@@ -1205,8 +1215,8 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
   end
 
   defp subscribe(tenant_topic, topic) do
-    fastlane =
-      RealtimeWeb.RealtimeChannel.MessageDispatcher.fastlane_metadata(
+    sender =
+      RealtimeWeb.RealtimeChannel.FastlaneSender.sender(
         self(),
         Phoenix.Socket.V1.JSONSerializer,
         topic,
@@ -1214,7 +1224,7 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
         "tenant_id"
       )
 
-    Endpoint.subscribe(tenant_topic, metadata: fastlane)
+    Endpoint.subscribe(tenant_topic, sender: sender)
   end
 
   defp assert_process_down(pid, timeout \\ 100) do
