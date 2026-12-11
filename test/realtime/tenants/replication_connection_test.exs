@@ -1215,8 +1215,8 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
   end
 
   defp subscribe(tenant_topic, topic) do
-    fastlane =
-      RealtimeWeb.RealtimeChannel.FastlaneSender.fastlane_metadata(
+    sender =
+      RealtimeWeb.RealtimeChannel.FastlaneSender.sender(
         self(),
         Phoenix.Socket.V1.JSONSerializer,
         topic,
@@ -1224,7 +1224,7 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
         "tenant_id"
       )
 
-    Endpoint.subscribe(tenant_topic, sender: RealtimeWeb.RealtimeChannel.FastlaneSender.sender(fastlane))
+    Endpoint.subscribe(tenant_topic, sender: sender)
   end
 
   defp assert_process_down(pid, timeout \\ 100) do

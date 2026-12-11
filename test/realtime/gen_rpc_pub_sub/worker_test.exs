@@ -38,8 +38,8 @@ defmodule Realtime.GenRpcPubSub.WorkerTest do
       tenant_id = "worker-#{System.unique_integer([:positive])}"
       topic = "#{@topic}-#{tenant_id}"
 
-      meta =
-        RealtimeWeb.RealtimeChannel.FastlaneSender.fastlane_metadata(
+      sender =
+        RealtimeWeb.RealtimeChannel.FastlaneSender.sender(
           self(),
           Phoenix.Socket.V1.JSONSerializer,
           topic,
@@ -47,10 +47,7 @@ defmodule Realtime.GenRpcPubSub.WorkerTest do
           tenant_id
         )
 
-      :ok =
-        Phoenix.PubSub.subscribe(Realtime.PubSub, topic,
-          sender: RealtimeWeb.RealtimeChannel.FastlaneSender.sender(meta)
-        )
+      :ok = Phoenix.PubSub.subscribe(Realtime.PubSub, topic, sender: sender)
 
       ref = :telemetry_test.attach_event_handlers(self(), [Realtime.Broadcast.Metrics.latency_event()])
 

@@ -491,8 +491,8 @@ defmodule Realtime.PresenceTest do
   defp track_with_fastlane_subscriber(%{tenant: tenant, topic: topic, client: client}, flags) do
     enable(flags)
     :ok = Presence.watch(tenant)
-    metadata = FastlaneSender.fastlane_metadata(self(), V2Serializer, topic, :error, tenant)
-    :ok = Phoenix.PubSub.subscribe(Realtime.PubSub, topic, sender: FastlaneSender.sender(metadata))
+    sender = FastlaneSender.sender(self(), V2Serializer, topic, :error, tenant)
+    :ok = Phoenix.PubSub.subscribe(Realtime.PubSub, topic, sender: sender)
 
     {:ok, :track, _ref} = Presence.track(client, tenant, topic, "alice", %{})
 
