@@ -190,7 +190,7 @@ defmodule Rollcall.TraceExport do
   # One record for each action of the model, in the order of the model.
   #
   # The tick of the model covers the tick of every tracker. The messages that the trackers sent
-  # in the ticks of one period go into the tick record. `tick_round/1` makes each tracker handle
+  # in the ticks of one period go into the tick record. `tick_round/1` in the replay test makes each tracker handle
   # its tick before any message of the period, so the tick record comes first.
   defp records([], _ctx), do: []
 
