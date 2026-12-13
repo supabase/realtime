@@ -20,6 +20,13 @@ defmodule Extensions.PostgresCdcRls.FastlaneSender do
   @spec sender(tuple()) :: {module(), tuple()}
   def sender(metadata), do: {__MODULE__, metadata}
 
+  @doc """
+  Delivers one change to one fastlane subscription.
+
+  `Phoenix.PubSub` calls this function once for each subscription in a Registry partition. The first call
+  gets `nil` as `state`. It wraps the JSON payload in a `Jason.Fragment` and starts an empty encode cache.
+  Later calls get that `{data, cache}` state back, so each `{serializer, topic, ids}` group is encoded once.
+  """
   @impl Phoenix.PubSub.Sender
   def send(pid, metadata, {_type, payload, _sub_ids} = message, nil),
     do: send(pid, metadata, message, {Jason.Fragment.new(payload), %{}})
