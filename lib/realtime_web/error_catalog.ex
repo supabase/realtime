@@ -250,17 +250,43 @@ defmodule RealtimeWeb.ErrorCatalog do
     client_error(error, :muster_join_timeout, "MusterJoinError", "timed out after #{timeout_ms}ms")
   end
 
-  def lookup({:error, {:postgres_subscribe, reason}} = error) do
-    %{client_error(error, :postgres_subscribe, "RealtimeDisabledForConfiguration", reason) | level: :warning}
+  # The subscription params are invalid. A retry fails the same way.
+  def lookup({:error, :postgres_subscribe_invalid_params, reason} = error) do
+    %{
+      client_error(error, :postgres_subscribe_invalid_params, "RealtimeDisabledForConfiguration", reason)
+      | level: :warning
+    }
   end
 
-  def lookup({:error, {:postgres_subscribe_timeout, timeout_ms}} = error) do
+  # The subscribe failed for a reason that can pass later, so the channel retries.
+  def lookup({:error, :postgres_subscribe_failed, reason} = error) do
+    %{client_error(error, :postgres_subscribe_failed, "RealtimeDisabledForConfiguration", reason) | level: :warning}
+  end
+
+  # The CDC manager of the tenant is not ready, because it is starting or waiting. The channel subscribes again.
+  def lookup({:error, :postgres_subscribe_cdc_not_ready, pg_change_params} = error) do
+    %{
+      client_error(
+        error,
+        :postgres_subscribe_cdc_not_ready,
+        "ReconnectSubscribeToPostgres",
+        "Re-connecting to PostgreSQL with params: " <> inspect(pg_change_params)
+      )
+      | level: :warning
+    }
+  end
+
+  def lookup({:error, :postgres_subscribe_timeout, timeout_ms} = error) do
     client_error(
       error,
       :postgres_subscribe_timeout,
       "PostgresChangesSubscribeTimeout",
       "Timed out after #{timeout_ms}ms waiting for the postgres_changes subscription"
     )
+  end
+
+  def lookup({:error, :postgres_subscribe_exception, exception} = error) do
+    %{client_error(error, :postgres_subscribe_exception, "UnableToSubscribeToPostgres", exception) | level: :warning}
   end
 
   # The exception text goes in the log line, not to the client
