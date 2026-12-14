@@ -2552,6 +2552,27 @@ defmodule RealtimeWeb.RealtimeChannelTest do
 
       assert_process_down(channel_pid)
     end
+
+    test "unknown error is sent as the catalog message and logs the error", %{tenant: tenant} do
+      jwt = Generators.generate_jwt_token(tenant)
+      {:ok, %Socket{} = socket} = connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, jwt))
+
+      assert %Socket{channel_pid: channel_pid} = socket = subscribe_and_join!(socket, "realtime:test", %{})
+
+      log =
+        capture_log(fn ->
+          expect(RealtimeWeb.ChannelsAuthorization, :authorize_conn, fn _, _, _, _ -> {:error, :some_unknown_error} end)
+          allow(RealtimeWeb.ChannelsAuthorization, self(), channel_pid)
+
+          push(socket, "access_token", %{"access_token" => distinct_token(tenant, "unknown")})
+
+          assert_push "system", %{extension: "system", status: "error", message: message, channel: "test"}
+          assert message == "Unknown Error on Channel"
+          assert_process_down(channel_pid)
+        end)
+
+      assert log =~ "UnknownErrorOnChannel: :some_unknown_error"
+    end
   end
 
   describe "confirm token" do
@@ -2618,6 +2639,72 @@ defmodule RealtimeWeb.RealtimeChannelTest do
 
       assert_receive {:socket_close, ^channel_pid, :normal}
     end
+
+    test "expired token logs ChannelShutdown", %{tenant: tenant} do
+      {log, message} = recheck_error(tenant, {:error, :expired_token, "Token has expired 3 seconds ago"})
+
+      assert message == "Token has expired 3 seconds ago"
+      assert log =~ "ChannelShutdown: Token has expired 3 seconds ago"
+    end
+
+    test "missing claims", %{tenant: tenant} do
+      {log, message} = recheck_error(tenant, {:error, :missing_claims})
+
+      assert message == "Fields `role` and `exp` are required in JWT"
+      assert log =~ "ChannelShutdown: Fields `role` and `exp` are required in JWT"
+    end
+
+    test "signer error without a key ID", %{tenant: tenant} do
+      {log, message} = recheck_error(tenant, {:error, :error_generating_signer})
+
+      assert message == "Failed to generate JWT signer, check your JWT secret or JWKS configuration"
+      assert log =~ "JwtSignerError: Failed to generate JWT signer, check your JWT secret or JWKS configuration"
+    end
+
+    test "unknown error is sent as the catalog message", %{tenant: tenant} do
+      {log, message} = recheck_error(tenant, {:error, :some_unknown_error})
+
+      assert message == "Unknown Error on Channel"
+      assert log =~ "UnknownErrorOnChannel: :some_unknown_error"
+    end
+
+    test "exp that is not in the future", %{tenant: tenant} do
+      {_log, message} = recheck_error(tenant, {:ok, %{"role" => "authenticated", "exp" => Joken.current_time()}})
+
+      assert message == "Token expiration time is invalid"
+    end
+
+    test "malformed token", %{tenant: tenant} do
+      {log, message} = recheck_error(tenant, {:error, :token_malformed})
+
+      assert message == "The token provided is not a valid JWT"
+      assert log =~ "ChannelShutdown: The token provided is not a valid JWT"
+    end
+  end
+
+  # Joins, makes the next token validation return `authorize_result`, fires the re-check and
+  # returns the captured log and the message of the system push that closes the channel.
+  defp recheck_error(tenant, authorize_result) do
+    jwt = Generators.generate_jwt_token(tenant)
+    {:ok, %Socket{} = socket} = connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, jwt))
+    %Socket{channel_pid: channel_pid} = subscribe_and_join!(socket, "realtime:test", %{})
+
+    log =
+      capture_log(fn ->
+        expect(RealtimeWeb.ChannelsAuthorization, :authorize_conn, fn _, _, _, _ -> authorize_result end)
+        allow(RealtimeWeb.ChannelsAuthorization, self(), channel_pid)
+
+        send(channel_pid, :confirm_token)
+        assert_process_down(channel_pid)
+      end)
+
+    assert_receive %Socket.Message{
+      topic: "realtime:test",
+      event: "system",
+      payload: %{message: message, status: "error", extension: "system", channel: "test"}
+    }
+
+    {log, message}
   end
 
   describe "access_token throttling" do
