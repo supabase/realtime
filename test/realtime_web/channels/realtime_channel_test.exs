@@ -2646,11 +2646,17 @@ defmodule RealtimeWeb.RealtimeChannelTest do
       assert message == ":some_unknown_error"
     end
 
-    # exp is the current second. The clock can tick over before the comparison, so exp - now is "0" or "-1".
-    test "exp that is not in the future is sent as an integer", %{tenant: tenant} do
+    test "exp that is not in the future", %{tenant: tenant} do
       {_log, message} = recheck_error(tenant, {:ok, %{"role" => "authenticated", "exp" => Joken.current_time()}})
 
-      assert message in ["0", "-1"]
+      assert message == "Token expiration time is invalid"
+    end
+
+    test "malformed token", %{tenant: tenant} do
+      {log, message} = recheck_error(tenant, {:error, :token_malformed})
+
+      assert message == "The token provided is not a valid JWT"
+      assert log =~ "ChannelShutdown: The token provided is not a valid JWT"
     end
   end
 
