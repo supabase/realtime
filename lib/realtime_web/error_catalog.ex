@@ -263,6 +263,19 @@ defmodule RealtimeWeb.ErrorCatalog do
     %{client_error(error, :postgres_subscribe_failed, "RealtimeDisabledForConfiguration", reason) | level: :warning}
   end
 
+  # The CDC manager of the tenant is not ready, because it is starting or waiting. The channel subscribes again.
+  def lookup({:error, :postgres_subscribe_cdc_not_ready, pg_change_params} = error) do
+    %{
+      client_error(
+        error,
+        :postgres_subscribe_cdc_not_ready,
+        "ReconnectSubscribeToPostgres",
+        "Re-connecting to PostgreSQL with params: " <> inspect(pg_change_params)
+      )
+      | level: :warning
+    }
+  end
+
   def lookup({:error, :postgres_subscribe_timeout, timeout_ms} = error) do
     client_error(
       error,

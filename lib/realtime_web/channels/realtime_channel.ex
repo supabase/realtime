@@ -300,20 +300,11 @@ defmodule RealtimeWeb.RealtimeChannel do
         push_postgres_changes_subscribed(socket, channel_name)
         {:noreply, assign(socket, :pg_sub_ref, nil)}
 
-      {:error, :not_connected} ->
-        maybe_log_warning(
-          socket,
-          "ReconnectSubscribeToPostgres",
-          "Re-connecting to PostgreSQL with params: " <> inspect(pg_change_params)
-        )
-
-        {:noreply, assign(socket, :pg_sub_ref, postgres_subscribe())}
-
       error ->
-        fail_postgres_subscribe(socket, error)
+        handle_postgres_subscribe_error(socket, error)
     end
   rescue
-    error -> fail_postgres_subscribe(socket, {:error, :postgres_subscribe_exception, error})
+    error -> handle_postgres_subscribe_error(socket, {:error, :postgres_subscribe_exception, error})
   end
 
   def handle_info(:apply_pending_access_token, socket), do: apply_pending_access_token(socket)
@@ -851,8 +842,9 @@ defmodule RealtimeWeb.RealtimeChannel do
 
   @spec postgres_subscribe_attempt(Tenant.t(), list()) ::
           {:ok, term()}
-          | {:error, :not_connected}
-          | {:error, :postgres_subscribe_invalid_params | :postgres_subscribe_failed, term()}
+          | {:error,
+             :postgres_subscribe_cdc_not_ready | :postgres_subscribe_invalid_params | :postgres_subscribe_failed,
+             term()}
   defp postgres_subscribe_attempt(%Tenant{external_id: tenant_id} = tenant, pg_change_params) do
     {:ok, module} = PostgresCdc.driver(tenant.postgres_cdc_default)
     settings = PostgresCdc.filter_settings(tenant.postgres_cdc_default, tenant.extensions)
@@ -863,7 +855,7 @@ defmodule RealtimeWeb.RealtimeChannel do
       {:ok, response}
     else
       nil ->
-        {:error, :not_connected}
+        {:error, :postgres_subscribe_cdc_not_ready, pg_change_params}
 
       {:error, {reason, error}} when reason in @postgres_subscribe_fatal_reasons ->
         {:error, :postgres_subscribe_invalid_params, error}
@@ -906,7 +898,7 @@ defmodule RealtimeWeb.RealtimeChannel do
         send(self(), :postgres_changes_subscribed)
         :ok
 
-      {:error, :not_connected} ->
+      {:error, :postgres_subscribe_cdc_not_ready, _} ->
         sleep_and_retry_postgres_subscribe(socket, wait)
 
       {:error, :postgres_subscribe_invalid_params, _} = error ->
@@ -1141,12 +1133,19 @@ defmodule RealtimeWeb.RealtimeChannel do
   defp channel_error_backoff_ms, do: :persistent_term.get({__MODULE__, :channel_error_backoff_ms})
 
   # Logs the error, pushes it to the client and subscribes again unless the error is permanent
-  defp fail_postgres_subscribe(%{assigns: %{channel_name: channel_name}} = socket, error) do
+  defp handle_postgres_subscribe_error(%{assigns: %{channel_name: channel_name}} = socket, error) do
     client_error = ErrorCatalog.lookup(error)
     log_client_error(socket, client_error)
-    push_system_message("postgres_changes", socket, "error", client_error.message, channel_name)
 
-    pg_sub_ref = if PostgresChangesErrors.retry?(client_error), do: postgres_subscribe(5, 10)
+    if PostgresChangesErrors.push?(client_error),
+      do: push_system_message("postgres_changes", socket, "error", client_error.message, channel_name)
+
+    pg_sub_ref =
+      case PostgresChangesErrors.retry_after(client_error) do
+        {min, max} -> postgres_subscribe(min, max)
+        nil -> nil
+      end
+
     {:noreply, assign(socket, :pg_sub_ref, pg_sub_ref)}
   end
 end
