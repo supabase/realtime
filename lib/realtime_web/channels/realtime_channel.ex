@@ -40,6 +40,7 @@ defmodule RealtimeWeb.RealtimeChannel do
   alias RealtimeWeb.RealtimeChannel.PostgresChangesErrors
   alias RealtimeWeb.RealtimeChannel.PresenceErrors
   alias RealtimeWeb.RealtimeChannel.PresenceHandler
+  alias RealtimeWeb.RealtimeChannel.TokenRecheckErrors
   alias RealtimeWeb.RequestMetrics
 
   # A JWT `exp` can be arbitrarily far in the future and `Process.send_after/3` rejects delays past
@@ -320,26 +321,10 @@ defmodule RealtimeWeb.RealtimeChannel do
         pg_change_params = Enum.map(pg_change_params, &Map.put(&1, :claims, claims))
         {:noreply, assign(socket, %{confirm_token_ref: confirm_token_ref, pg_change_params: pg_change_params})}
 
-      {:error, :missing_claims} ->
-        shutdown_response(socket, "Fields `role` and `exp` are required in JWT")
-
-      {:error, :expired_token, msg} ->
-        shutdown_response(socket, msg)
-
-      {:error, {:error_generating_signer, kid}} ->
-        msg =
-          "Failed to generate JWT signer for key ID (kid) #{inspect(kid)}, check your JWT secret or JWKS configuration"
-
-        log_error(socket, "JwtSignerError", msg)
-        shutdown_response(socket, msg)
-
-      {:error, :error_generating_signer} ->
-        msg = "Failed to generate JWT signer, check your JWT secret or JWKS configuration"
-        log_error(socket, "JwtSignerError", msg)
-        shutdown_response(socket, msg)
-
-      {:error, error} ->
-        shutdown_response(socket, Realtime.Logs.to_log(error))
+      error ->
+        client_error = ErrorCatalog.lookup(error)
+        if TokenRecheckErrors.log?(client_error), do: log_client_error(socket, client_error)
+        shutdown_response(socket, client_error.message)
     end
   end
 
