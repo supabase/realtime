@@ -979,12 +979,12 @@ defmodule RealtimeWeb.RealtimeChannelTest do
                            }
                          },
                          500
+
+          assert_process_down(channel_pid)
         end)
 
       assert_presence_log(log, tenant, "ClientPresenceRateLimitReached: Client presence rate limit exceeded")
       assert log =~ "ChannelShutdown: Client presence rate limit exceeded"
-
-      assert_process_down(channel_pid)
     end
 
     test "client rate limits are independent per connection", %{tenant: tenant} do
