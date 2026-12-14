@@ -326,6 +326,117 @@ defmodule RealtimeWeb.RealtimeChannelTest do
       assert socket.assigns.pg_sub_ref != nil
     end
 
+    test "a retryable subscribe error logs the code and the error, pushes the error and retries", %{tenant: tenant} do
+      stub(Extensions.PostgresCdcRls, :handle_after_connect, fn _, _, _, _ -> {:error, "Too many database timeouts"} end)
+
+      log =
+        capture_log(fn ->
+          assert {:ok, _reply, socket} = join_postgres_changes(tenant, %{"log_level" => "warning"})
+
+          assert_push "system",
+                      %{
+                        message: ~s({:error, "Too many database timeouts"}),
+                        status: "error",
+                        extension: "postgres_changes",
+                        channel: "test"
+                      },
+                      5000
+
+          assert Server.socket(socket.channel_pid).assigns.pg_sub_ref != nil
+        end)
+
+      # The code is wrong for a retryable error. ERROR_CODES.md describes RealtimeDisabledForConfiguration as a
+      # configuration that cannot provide Postgres Changes. This test pins the current code until it is fixed.
+      assert log =~ ~s(RealtimeDisabledForConfiguration: {:error, "Too many database timeouts"})
+    end
+
+    test "a fatal subscribe error is not logged below the warning log level but is still pushed", %{tenant: tenant} do
+      stub(Extensions.PostgresCdcRls, :handle_after_connect, fn _, _, _, _ ->
+        {:error, {:malformed_subscription_params, "bad params"}}
+      end)
+
+      log =
+        capture_log(fn ->
+          assert {:ok, _reply, socket} = join_postgres_changes(tenant)
+
+          assert_push "system",
+                      %{message: "bad params", status: "error", extension: "postgres_changes", channel: "test"},
+                      5000
+
+          assert Server.socket(socket.channel_pid).assigns.pg_sub_ref == nil
+        end)
+
+      refute log =~ "bad params"
+    end
+
+    test "a subscribe error with an error code and message is pushed as \"code: message\" and logged as the map", %{
+      tenant: tenant
+    } do
+      stub(Extensions.PostgresCdcRls, :handle_after_connect, fn _, _, _, _ ->
+        {:error, {:malformed_subscription_params, %{error_code: "X", error_message: "y"}}}
+      end)
+
+      log =
+        capture_log(fn ->
+          assert {:ok, _reply, _socket} = join_postgres_changes(tenant, %{"log_level" => "warning"})
+
+          assert_push "system",
+                      %{message: "X: y", status: "error", extension: "postgres_changes", channel: "test"},
+                      5000
+        end)
+
+      assert log =~ ~s(RealtimeDisabledForConfiguration: %{error_code: "X", error_message: "y"})
+    end
+
+    test "an exception while subscribing logs UnableToSubscribeToPostgres, pushes the exception and retries", %{
+      tenant: tenant
+    } do
+      stub(Extensions.PostgresCdcRls, :handle_connect, fn _ -> raise "boom" end)
+
+      log =
+        capture_log(fn ->
+          assert {:ok, _reply, socket} = join_postgres_changes(tenant, %{"log_level" => "warning"})
+
+          assert_push "system",
+                      %{
+                        message: ~s(%RuntimeError{message: "boom"}),
+                        status: "error",
+                        extension: "postgres_changes",
+                        channel: "test"
+                      },
+                      5000
+
+          assert Server.socket(socket.channel_pid).assigns.pg_sub_ref != nil
+        end)
+
+      assert log =~ ~s(UnableToSubscribeToPostgres: %RuntimeError{message: "boom"})
+    end
+
+    test "a subscribe attempt without a connection logs ReconnectSubscribeToPostgres, pushes nothing and retries", %{
+      tenant: tenant
+    } do
+      test_pid = self()
+
+      stub(Extensions.PostgresCdcRls, :handle_connect, fn _ ->
+        send(test_pid, :connect_attempted)
+        nil
+      end)
+
+      log =
+        capture_log(fn ->
+          assert {:ok, _reply, socket} = join_postgres_changes(tenant, %{"log_level" => "warning"})
+
+          # The second attempt starts after the first attempt has logged and scheduled the retry
+          assert_receive :connect_attempted, 5000
+          assert_receive :connect_attempted, 5000
+
+          refute_push "system", _
+          assert Server.socket(socket.channel_pid).assigns.pg_sub_ref != nil
+        end)
+
+      assert log =~ "ReconnectSubscribeToPostgres: Re-connecting to PostgreSQL with params: "
+    end
+
     test "wait rejects the join when the subscription is not established in time", %{tenant: tenant} do
       expect(Extensions.PostgresCdcRls, :handle_connect, 2, fn _ -> nil end)
 
@@ -3364,6 +3475,14 @@ defmodule RealtimeWeb.RealtimeChannelTest do
         x_headers: [{"x-api-key", token}]
       }
     ]
+  end
+
+  defp join_postgres_changes(tenant, connect_params \\ %{}) do
+    jwt = Generators.generate_jwt_token(tenant)
+    {:ok, %Socket{} = socket} = connect(UserSocket, connect_params, conn_opts(tenant, jwt))
+    config = %{"postgres_changes" => [%{"event" => "INSERT", "schema" => "public"}]}
+
+    subscribe_and_join(socket, "realtime:test", %{"config" => config})
   end
 
   defp join_waiting_for_postgres_changes(tenant, options, changes \\ [%{"event" => "INSERT", "schema" => "public"}]) do
