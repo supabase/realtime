@@ -651,6 +651,71 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
 
   # handle/3 and maybe_reply_error/2 return {channel_result, outcome}. The outcome is :success or
   # {kind, reason}, and it is the same with or without ack.
+  describe "handle/2 when the tenant database connection fails" do
+    for {connect_error, ack, outcome, log_line} <- [
+          {{:error, :rpc_error, :timeout}, :unable_to_handle_broadcast,
+           {:internal_failure, :unable_to_handle_broadcast}, "UnableToHandleBroadcast: :timeout"},
+          {{:error, :something_unexpected}, :unable_to_handle_broadcast,
+           {:internal_failure, :unable_to_handle_broadcast}, "UnableToHandleBroadcast: :something_unexpected"},
+          {{:error, :connect_rate_limit_reached}, :database_connection_rate_limit_reached,
+           {:upstream_failure, :database_connection_rate_limit_reached},
+           "DatabaseConnectionRateLimitReached: :connect_rate_limit_reached"},
+          {{:error, :initializing}, :initializing_project_connection,
+           {:upstream_failure, :initializing_project_connection}, "InitializingProjectConnection: :initializing"},
+          {{:error, :tenant_database_connection_initializing}, :initializing_project_connection,
+           {:upstream_failure, :initializing_project_connection},
+           "InitializingProjectConnection: :tenant_database_connection_initializing"},
+          {{:error, :tenant_db_too_many_connections}, :database_lack_of_connections,
+           {:upstream_failure, :database_lack_of_connections},
+           "DatabaseLackOfConnections: :tenant_db_too_many_connections"},
+          {{:error, :tenant_database_unavailable}, :unable_to_connect_to_project,
+           {:upstream_failure, :unable_to_connect_to_project}, "UnableToConnectToProject: :tenant_database_unavailable"}
+        ] do
+      @tag connect_error: connect_error, ack: ack, outcome: outcome, log_line: log_line
+      test "#{inspect(connect_error)} replies #{ack}, logs it and has outcome #{inspect(outcome)}", %{
+        tenant: tenant,
+        topic: topic,
+        connect_error: connect_error,
+        ack: ack,
+        outcome: outcome,
+        log_line: log_line
+      } do
+        socket = socket_fixture(tenant, topic)
+        stub(Connect, :lookup_or_start_connection, fn _ -> connect_error end)
+
+        log =
+          capture_log(fn ->
+            assert {{:reply, {:error, %{error: ^ack}}, _socket}, ^outcome} = BroadcastHandler.handle(%{}, socket)
+          end)
+
+        assert log =~ log_line
+      end
+    end
+
+    test "logs with the socket metadata and emits the channel error telemetry", %{tenant: tenant, topic: topic} do
+      jwt = Generators.generate_jwt_token(tenant)
+      {:ok, claims} = Joken.peek_claims(jwt)
+      socket = tenant |> socket_fixture(topic) |> Phoenix.Socket.assign(:access_token, jwt)
+      tenant_id = tenant.external_id
+      event = [:realtime, :channel, :error]
+      ref = :telemetry_test.attach_event_handlers(self(), [event])
+
+      stub(Connect, :lookup_or_start_connection, fn _ -> {:error, :tenant_database_unavailable} end)
+
+      log =
+        capture_log(fn ->
+          assert {{:reply, {:error, %{error: :unable_to_connect_to_project}}, _socket},
+                  {:upstream_failure, :unable_to_connect_to_project}} = BroadcastHandler.handle(%{}, socket)
+        end)
+
+      assert log =~ "error_code=UnableToConnectToProject"
+      assert log =~ "external_id=#{tenant_id}"
+      assert log =~ "project=#{tenant_id}"
+      assert log =~ "exp=#{claims["exp"]}"
+      assert_receive {^event, ^ref, %{count: 1}, %{code: "UnableToConnectToProject", tenant: ^tenant_id}}
+    end
+  end
+
   describe "telemetry" do
     @tag policies: [:authenticated_read_broadcast, :authenticated_write_broadcast]
     test "a private broadcast emits the payload size and the write check with the tenant region",
