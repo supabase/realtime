@@ -4,5 +4,5 @@
   "pg15_latest": "supabase/postgres:15.20.0.006",
   "pg17": "supabase/postgres:17.12.0.006",
   "orioledb17": "supabase/postgres:17.11.0.025-orioledb",
-  "multigres": "ghcr.io/multigres/multigres-cluster-supabase:sha-44b8d61"
+  "multigres": "ghcr.io/multigres/multigres-cluster-supabase:sha-c91a839"
 }
