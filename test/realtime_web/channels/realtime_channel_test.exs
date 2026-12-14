@@ -319,7 +319,7 @@ defmodule RealtimeWeb.RealtimeChannelTest do
                   %{message: message, status: "error", extension: "postgres_changes", channel: "test_fail"},
                   5000
 
-      assert message =~ "{:error, \"Too many database timeouts\"}"
+      assert message == "Too many database timeouts"
       socket = Server.socket(socket.channel_pid)
 
       # It will try again in the future
@@ -335,7 +335,7 @@ defmodule RealtimeWeb.RealtimeChannelTest do
 
           assert_push "system",
                       %{
-                        message: ~s({:error, "Too many database timeouts"}),
+                        message: "Too many database timeouts",
                         status: "error",
                         extension: "postgres_changes",
                         channel: "test"
@@ -347,7 +347,7 @@ defmodule RealtimeWeb.RealtimeChannelTest do
 
       # The code is wrong for a retryable error. ERROR_CODES.md describes RealtimeDisabledForConfiguration as a
       # configuration that cannot provide Postgres Changes. This test pins the current code until it is fixed.
-      assert log =~ ~s(RealtimeDisabledForConfiguration: {:error, "Too many database timeouts"})
+      assert log =~ "RealtimeDisabledForConfiguration: Too many database timeouts"
     end
 
     test "a fatal subscribe error is not logged below the warning log level but is still pushed", %{tenant: tenant} do
@@ -367,25 +367,6 @@ defmodule RealtimeWeb.RealtimeChannelTest do
         end)
 
       refute log =~ "bad params"
-    end
-
-    test "a subscribe error with an error code and message is pushed as \"code: message\" and logged as the map", %{
-      tenant: tenant
-    } do
-      stub(Extensions.PostgresCdcRls, :handle_after_connect, fn _, _, _, _ ->
-        {:error, {:malformed_subscription_params, %{error_code: "X", error_message: "y"}}}
-      end)
-
-      log =
-        capture_log(fn ->
-          assert {:ok, _reply, _socket} = join_postgres_changes(tenant, %{"log_level" => "warning"})
-
-          assert_push "system",
-                      %{message: "X: y", status: "error", extension: "postgres_changes", channel: "test"},
-                      5000
-        end)
-
-      assert log =~ ~s(RealtimeDisabledForConfiguration: %{error_code: "X", error_message: "y"})
     end
 
     test "an exception while subscribing logs UnableToSubscribeToPostgres, pushes the exception and retries", %{
