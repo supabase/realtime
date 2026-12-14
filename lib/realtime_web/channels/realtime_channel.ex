@@ -345,7 +345,7 @@ defmodule RealtimeWeb.RealtimeChannel do
       error ->
         client_error = ErrorCatalog.lookup(error)
         if TokenRecheckErrors.log?(client_error), do: log_client_error(socket, client_error)
-        shutdown_response(socket, TokenRecheckErrors.message(client_error))
+        shutdown_response(socket, client_error.message)
     end
   end
 

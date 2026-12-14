@@ -2552,6 +2552,27 @@ defmodule RealtimeWeb.RealtimeChannelTest do
 
       assert_process_down(channel_pid)
     end
+
+    test "unknown error is sent as the catalog message and logs the error", %{tenant: tenant} do
+      jwt = Generators.generate_jwt_token(tenant)
+      {:ok, %Socket{} = socket} = connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, jwt))
+
+      assert %Socket{channel_pid: channel_pid} = socket = subscribe_and_join!(socket, "realtime:test", %{})
+
+      log =
+        capture_log(fn ->
+          expect(RealtimeWeb.ChannelsAuthorization, :authorize_conn, fn _, _, _, _ -> {:error, :some_unknown_error} end)
+          allow(RealtimeWeb.ChannelsAuthorization, self(), channel_pid)
+
+          push(socket, "access_token", %{"access_token" => distinct_token(tenant, "unknown")})
+
+          assert_push "system", %{extension: "system", status: "error", message: message, channel: "test"}
+          assert message == "Unknown Error on Channel"
+          assert_process_down(channel_pid)
+        end)
+
+      assert log =~ "UnknownErrorOnChannel: :some_unknown_error"
+    end
   end
 
   describe "confirm token" do
@@ -2640,10 +2661,11 @@ defmodule RealtimeWeb.RealtimeChannelTest do
       assert log =~ "JwtSignerError: Failed to generate JWT signer, check your JWT secret or JWKS configuration"
     end
 
-    test "unknown error is sent as the converted error", %{tenant: tenant} do
-      {_log, message} = recheck_error(tenant, {:error, :some_unknown_error})
+    test "unknown error is sent as the catalog message", %{tenant: tenant} do
+      {log, message} = recheck_error(tenant, {:error, :some_unknown_error})
 
-      assert message == ":some_unknown_error"
+      assert message == "Unknown Error on Channel"
+      assert log =~ "UnknownErrorOnChannel: :some_unknown_error"
     end
 
     test "exp that is not in the future", %{tenant: tenant} do
