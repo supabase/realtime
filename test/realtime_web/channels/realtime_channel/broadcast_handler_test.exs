@@ -411,6 +411,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
         end)
 
       refute log =~ "UnableToSetPolicies"
+      refute log =~ "[error]"
     end
 
     @tag policies: [:broken_write_presence]
@@ -427,23 +428,23 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
           refute_receive _, 200
         end)
 
-      assert log =~ "RlsPolicyError"
+      assert log =~ "RlsPolicyError: %Postgrex.Error{"
+      assert log =~ ~s(message: "test error")
     end
 
     test "query canceled during write authorization replies with query_canceled",
          %{topic: topic, tenant: tenant, db_conn: db_conn} do
       socket = socket_fixture(tenant, topic)
 
-      stub(Authorization, :get_write_authorizations, fn _, _, _, _ ->
-        {:error, :query_canceled, %Postgrex.Error{postgres: %{code: :query_canceled}}}
-      end)
+      error = %Postgrex.Error{postgres: %{code: :query_canceled}}
+      stub(Authorization, :get_write_authorizations, fn _, _, _, _ -> {:error, :query_canceled, error} end)
 
       log =
         capture_log(fn ->
           {:reply, {:error, %{error: :query_canceled}}, _socket} = handle(%{}, db_conn, socket)
         end)
 
-      assert log =~ "QueryCanceled"
+      assert log =~ "QueryCanceled: #{inspect(error, pretty: true)}"
     end
 
     test "missing partition during write authorization replies with missing_partition",
@@ -457,7 +458,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
           {:reply, {:error, %{error: :missing_partition}}, _socket} = handle(%{}, db_conn, socket)
         end)
 
-      assert log =~ "MissingPartition"
+      assert log =~ "MissingPartition: Realtime was unable to find the expected messages partition"
     end
 
     test "tenant database unavailable during write authorization replies with unable_to_connect_to_project",
@@ -472,7 +473,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
             handle(%{}, db_conn, socket)
         end)
 
-      assert log =~ "UnableToConnectToProject"
+      assert log =~ "UnableToConnectToProject: Realtime was unable to connect to the project database"
     end
 
     test "unexpected error during write authorization replies with unable_to_set_policies",
@@ -486,7 +487,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
           {:reply, {:error, %{error: :unable_to_set_policies}}, _socket} = handle(%{}, db_conn, socket)
         end)
 
-      assert log =~ "UnableToSetPolicies"
+      assert log =~ "UnableToSetPolicies: :something_unexpected"
     end
 
     test "with write false policy and no ack, user does not get a reply", %{
@@ -515,7 +516,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
           assert {:noreply, _socket} = handle(%{}, db_conn, socket)
         end)
 
-      assert log =~ "UnableToSetPolicies"
+      assert log =~ "UnableToSetPolicies: :something_unexpected"
     end
 
     test "handle payload size excedding limits in private channels", %{topic: topic, tenant: tenant, db_conn: db_conn} do
@@ -1173,7 +1174,10 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
         end)
 
       refute_receive {:socket_push, _encoding, _data}
-      assert log =~ "PersistenceInvalidTtl"
+
+      assert log =~
+               "PersistenceInvalidTtl: persist ttl must be a positive integer of seconds from 1 to #{Realtime.Messages.max_ttl_seconds()}"
+
       assert {:ok, []} = Repo.all(db_conn, messages_for(topic), Message)
     end
 
