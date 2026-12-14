@@ -96,7 +96,10 @@ defmodule Realtime.PromEx do
         name: name,
         metrics: metrics,
         global_tags: global_tags(),
-        storage: {Realtime.Monitoring.Peep.PartitionedTables, tables: 4, routing_tag: :tenant}
+        storage:
+          {Realtime.Monitoring.Peep.PartitionedTables,
+           tables: Application.get_env(:realtime, :metrics_storage_tables, System.schedulers_online()),
+           routing_tag: :tenant}
       )
     end
 
