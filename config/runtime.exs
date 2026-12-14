@@ -140,6 +140,7 @@ max_gen_rpc_clients = Env.get_integer("MAX_GEN_RPC_CLIENTS", 5)
 max_gen_rpc_call_clients = Env.get_integer("MAX_GEN_RPC_CALL_CLIENTS", 1)
 measure_traffic_interval_in_ms = Env.get_integer("MEASURE_TRAFFIC_INTERVAL_IN_MS", to_timeout(second: 10))
 metrics_cleaner_schedule_timer_in_ms = Env.get_integer("METRICS_CLEANER_SCHEDULE_TIMER_IN_MS", to_timeout(minute: 30))
+metrics_storage_tables = Env.get_integer("METRICS_STORAGE_TABLES", System.schedulers_online())
 metrics_pusher_auth = System.get_env("METRICS_PUSHER_AUTH")
 metrics_pusher_compress = Env.get_boolean("METRICS_PUSHER_COMPRESS", true)
 metrics_pusher_enabled = Env.get_boolean("METRICS_PUSHER_ENABLED", false)
@@ -317,6 +318,7 @@ config :realtime,
   tenant_max_events_per_second: tenant_max_events_per_second,
   tenant_max_joins_per_second: tenant_max_joins_per_second,
   metrics_cleaner_schedule_timer_in_ms: metrics_cleaner_schedule_timer_in_ms,
+  metrics_storage_tables: metrics_storage_tables,
   metrics_rpc_timeout: metrics_rpc_timeout_in_ms,
   tenant_cache_expiration: tenant_cache_expiration_in_ms,
   policy_eval_snapshot_cache_expiration: policy_eval_snapshot_cache_expiration_in_ms,
