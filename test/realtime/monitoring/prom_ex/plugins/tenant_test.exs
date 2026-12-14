@@ -317,7 +317,6 @@ defmodule Realtime.PromEx.Plugins.TenantTest do
         tenant_metadata(external_id),
         "a topic",
         message,
-        Phoenix.PubSub,
         :presence
       )
 
@@ -338,7 +337,6 @@ defmodule Realtime.PromEx.Plugins.TenantTest do
         tenant_metadata(external_id),
         "a topic",
         message,
-        Phoenix.PubSub,
         :broadcast
       )
 

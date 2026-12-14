@@ -38,8 +38,8 @@ defmodule Realtime.GenRpcPubSub.WorkerTest do
       tenant_id = "worker-#{System.unique_integer([:positive])}"
       topic = "#{@topic}-#{tenant_id}"
 
-      meta =
-        RealtimeWeb.RealtimeChannel.MessageDispatcher.fastlane_metadata(
+      sender =
+        RealtimeWeb.RealtimeChannel.FastlaneSender.sender(
           self(),
           Phoenix.Socket.V1.JSONSerializer,
           topic,
@@ -47,12 +47,13 @@ defmodule Realtime.GenRpcPubSub.WorkerTest do
           tenant_id
         )
 
-      {:ok, _} = Registry.register(Realtime.PubSub, topic, meta)
+      :ok = Phoenix.PubSub.subscribe(Realtime.PubSub, topic, sender: sender)
+
       ref = :telemetry_test.attach_event_handlers(self(), [Realtime.Broadcast.Metrics.latency_event()])
 
       broadcast = %Phoenix.Socket.Broadcast{topic: topic, event: "e", payload: %{}}
       message = {:tb, tenant_id, {:delivery_stamp, System.system_time(:microsecond), :"other@127.0.0.2", broadcast}}
-      send(worker, Worker.forward_to_local(topic, message, RealtimeWeb.RealtimeChannel.MessageDispatcher))
+      send(worker, Worker.forward_to_local(topic, message, Phoenix.PubSub))
 
       assert_receive {:socket_push, :text, _}, @first_push_timeout
       assert_receive {[:realtime, :broadcast, :delivery, :latency], ^ref, _, %{tenant: ^tenant_id, origin: :remote}}

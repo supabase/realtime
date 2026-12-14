@@ -1336,8 +1336,8 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
 
     topic = random_string()
     # Simulate fastlane
-    fastlane =
-      RealtimeWeb.RealtimeChannel.MessageDispatcher.fastlane_metadata(
+    sender =
+      RealtimeWeb.RealtimeChannel.FastlaneSender.sender(
         self(),
         context.serializer,
         "realtime:#{topic}",
@@ -1345,7 +1345,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
         "tenant_id"
       )
 
-    Endpoint.subscribe("realtime:#{topic}", metadata: fastlane)
+    Endpoint.subscribe("realtime:#{topic}", sender: sender)
 
     if policies = context[:policies] do
       sub = context[:sub]

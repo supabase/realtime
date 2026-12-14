@@ -11,7 +11,6 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandler do
   alias Realtime.RateCounter
   alias Realtime.Tenants
   alias Realtime.TokenBucket
-  alias RealtimeWeb.RealtimeChannel
   alias RealtimeWeb.RequestMetrics
   alias RealtimeWeb.TenantBroadcaster
   alias Phoenix.Socket
@@ -200,7 +199,6 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandler do
         tenant_metadata,
         tenant_topic,
         broadcast,
-        RealtimeChannel.MessageDispatcher,
         :broadcast
       )
     else
@@ -209,7 +207,6 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandler do
         self(),
         tenant_topic,
         broadcast,
-        RealtimeChannel.MessageDispatcher,
         :broadcast
       )
     end
