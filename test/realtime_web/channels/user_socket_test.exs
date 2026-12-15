@@ -17,7 +17,7 @@ defmodule RealtimeWeb.UserSocketTest do
       channels_count: 0
     }
   }
-  @state {%{channels: %{}, channels_inverse: %{}}, @socket}
+  @state {%{channels: %{}, channels_inverse: %{}, max_parse_heap_size: 4_000_000}, @socket}
 
   describe "disconnect/1" do
     test "returns :ok" do
@@ -249,10 +249,25 @@ defmodule RealtimeWeb.UserSocketTest do
     end
   end
 
+  describe "init/1 max parse heap size" do
+    setup do
+      stub_heap_shared_binaries_flag(false)
+      :ok
+    end
+
+    test "decodes with the same heap limit as the socket process" do
+      assert {:ok, {%{max_parse_heap_size: size}, _socket}} = UserSocket.init(@state)
+      assert size == :persistent_term.get({UserSocket, :websocket_max_heap_size})
+    end
+  end
+
   describe "no channels timer" do
     test "closes a socket without channels when its timer fires" do
       timer = make_ref()
-      state = {%{channels: %{}, channels_inverse: %{}}, %{@socket | private: %{no_channels_timer: timer}}}
+
+      state =
+        {%{channels: %{}, channels_inverse: %{}, max_parse_heap_size: 4_000_000},
+         %{@socket | private: %{no_channels_timer: timer}}}
 
       assert {:stop, {:shutdown, :no_channels}, {1001, "No channels joined"}, ^state} =
                UserSocket.handle_info({:timeout, timer, :no_channels}, state)
@@ -260,7 +275,9 @@ defmodule RealtimeWeb.UserSocketTest do
 
     test "ignores a timer that has since been replaced" do
       # Restarting the timer cancels the previous one asynchronously, so its message can still arrive
-      state = {%{channels: %{}, channels_inverse: %{}}, %{@socket | private: %{no_channels_timer: make_ref()}}}
+      state =
+        {%{channels: %{}, channels_inverse: %{}, max_parse_heap_size: 4_000_000},
+         %{@socket | private: %{no_channels_timer: make_ref()}}}
 
       assert {:ok, ^state} = UserSocket.handle_info({:timeout, make_ref(), :no_channels}, state)
     end
@@ -268,7 +285,10 @@ defmodule RealtimeWeb.UserSocketTest do
     test "clears the timer when it fires while channels are open" do
       timer = make_ref()
       channels = %{"realtime:topic" => {self(), make_ref(), :joined}}
-      state = {%{channels: channels, channels_inverse: %{}}, %{@socket | private: %{no_channels_timer: timer}}}
+
+      state =
+        {%{channels: channels, channels_inverse: %{}, max_parse_heap_size: 4_000_000},
+         %{@socket | private: %{no_channels_timer: timer}}}
 
       assert {:ok, {%{channels: ^channels}, %{private: %{no_channels_timer: nil}}}} =
                UserSocket.handle_info({:timeout, timer, :no_channels}, state)
@@ -276,7 +296,7 @@ defmodule RealtimeWeb.UserSocketTest do
 
     test "keeps the timer running when a join is rejected on a socket without channels" do
       socket = %{@socket | handler: UserSocket, private: %{no_channels_timer: make_ref()}}
-      state = {%{channels: %{}, channels_inverse: %{}}, socket}
+      state = {%{channels: %{}, channels_inverse: %{}, max_parse_heap_size: 4_000_000}, socket}
       # A topic without a channel is rejected by Phoenix without starting one
       raw = Jason.encode!(["1", "1", "unknown:topic", "phx_join", %{}])
 
@@ -291,7 +311,9 @@ defmodule RealtimeWeb.UserSocketTest do
         "realtime:b" => {self(), make_ref(), :leaving}
       }
 
-      state = {%{channels: channels, channels_inverse: %{}}, %{@socket | handler: UserSocket}}
+      state =
+        {%{channels: channels, channels_inverse: %{}, max_parse_heap_size: 4_000_000}, %{@socket | handler: UserSocket}}
+
       raw = Jason.encode!([nil, "1", "phoenix", "heartbeat", %{}])
 
       assert {:reply, :ok, _reply, {_, %{assigns: %{channels_count: 2}}}} =
