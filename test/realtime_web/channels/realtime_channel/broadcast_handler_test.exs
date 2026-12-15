@@ -851,6 +851,18 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
       assert {{:noreply, ^socket}, {:internal_failure, :unable_to_handle_broadcast}} =
                BroadcastHandler.maybe_reply_error(socket, :unable_to_handle_broadcast)
     end
+
+    for {code, outcome} <- [
+          persistence_buffer_full: :rejected,
+          persistence_unavailable: :upstream_failure
+        ] do
+      test "acks #{code} as #{outcome} with the code as the reason", %{topic: topic, tenant: tenant} do
+        socket = socket_fixture(tenant, topic, ack_broadcast: true)
+
+        assert {{:reply, {:error, %{error: unquote(code)}}, ^socket}, {unquote(outcome), unquote(code)}} =
+                 BroadcastHandler.maybe_reply_error(socket, unquote(code))
+      end
+    end
   end
 
   describe "broadcast persistence" do
