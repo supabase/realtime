@@ -19,10 +19,24 @@ defmodule RealtimeWeb.ErrorCatalog do
       * `log_message` - the text for the log line when it differs from `message`. It is `nil` otherwise.
       * `level` - the log level. The client's `log_level` connect param can stop a warning.
       * `throttle` - `{max_count, window_ms}` limits the log lines for each tenant and code.
+      * `kind` - the outcome category that the request metrics record for the error. `:rejected` means
+        Realtime refused the request. `:upstream_failure` means a dependency of Realtime failed.
+        `:internal_failure` means Realtime failed. The default is `:internal_failure`.
     """
 
     @enforce_keys [:reason, :error, :code, :message]
-    defstruct [:reason, :error, :code, :message, log_message: nil, level: :error, throttle: nil]
+    defstruct [
+      :reason,
+      :error,
+      :code,
+      :message,
+      log_message: nil,
+      level: :error,
+      throttle: nil,
+      kind: :internal_failure
+    ]
+
+    @type kind :: :rejected | :upstream_failure | :internal_failure
 
     @type t :: %__MODULE__{
             reason: atom(),
@@ -31,7 +45,8 @@ defmodule RealtimeWeb.ErrorCatalog do
             message: String.t(),
             log_message: term(),
             level: :error | :warning,
-            throttle: {pos_integer(), pos_integer()} | nil
+            throttle: {pos_integer(), pos_integer()} | nil,
+            kind: kind()
           }
 
     @doc """
@@ -57,7 +72,8 @@ defmodule RealtimeWeb.ErrorCatalog do
     jwt_warning(error, :invalid_claim, "JWT claim `#{claim}` is invalid")
   end
 
-  def lookup({:error, :unauthorized, msg} = error), do: client_error(error, :unauthorized, "Unauthorized", msg)
+  def lookup({:error, :unauthorized, msg} = error),
+    do: client_error(error, :unauthorized, "Unauthorized", msg, :rejected)
 
   def lookup({:error, :too_many_channels} = error) do
     client_error(error, :too_many_channels, "ChannelRateLimitReached", "Too many channels")
@@ -79,7 +95,8 @@ defmodule RealtimeWeb.ErrorCatalog do
       error,
       :increase_connection_pool,
       "IncreaseConnectionPool",
-      "Please increase your connection pool size"
+      "Please increase your connection pool size",
+      :upstream_failure
     )
   end
 
@@ -88,7 +105,8 @@ defmodule RealtimeWeb.ErrorCatalog do
       error,
       :tenant_db_too_many_connections,
       "DatabaseLackOfConnections",
-      "Database can't accept more connections, Realtime won't connect"
+      "Database can't accept more connections, Realtime won't connect",
+      :upstream_failure
     )
   end
 
@@ -97,7 +115,8 @@ defmodule RealtimeWeb.ErrorCatalog do
       error,
       :connect_rate_limit_reached,
       "DatabaseConnectionRateLimitReached",
-      "Too many database connections attempts per second"
+      "Too many database connections attempts per second",
+      :upstream_failure
     )
   end
 
@@ -118,12 +137,13 @@ defmodule RealtimeWeb.ErrorCatalog do
       error,
       :tenant_database_unavailable,
       "UnableToConnectToProject",
-      "Realtime was unable to connect to the project database"
+      "Realtime was unable to connect to the project database",
+      :upstream_failure
     )
   end
 
   def lookup({:error, :query_canceled, reason} = error),
-    do: client_error(error, :query_canceled, "QueryCanceled", reason)
+    do: client_error(error, :query_canceled, "QueryCanceled", reason, :upstream_failure)
 
   def lookup({:error, :missing_partition} = error) do
     client_error(
@@ -151,12 +171,19 @@ defmodule RealtimeWeb.ErrorCatalog do
       error,
       :initializing,
       "InitializingProjectConnection",
-      "Realtime is initializing the project connection"
+      "Realtime is initializing the project connection",
+      :upstream_failure
     )
   end
 
   def lookup({:error, :tenant_database_connection_initializing} = error) do
-    client_error(error, :initializing, "InitializingProjectConnection", "Connecting to the project database")
+    client_error(
+      error,
+      :initializing,
+      "InitializingProjectConnection",
+      "Connecting to the project database",
+      :upstream_failure
+    )
   end
 
   def lookup({:error, :token_malformed, msg} = error), do: client_error(error, :token_malformed, "MalformedJWT", msg)
@@ -298,7 +325,7 @@ defmodule RealtimeWeb.ErrorCatalog do
   end
 
   def lookup({:error, :rls_policy_error, reason} = error) do
-    client_error(error, :rls_policy_error, "RlsPolicyError", reason)
+    client_error(error, :rls_policy_error, "RlsPolicyError", reason, :upstream_failure)
   end
 
   def lookup({:error, :presence_track_unauthorized, channel_name} = error) do
@@ -330,7 +357,95 @@ defmodule RealtimeWeb.ErrorCatalog do
 
   # Presence matches on the reason, and sends its own message: "Track message size exceeded".
   def lookup({:error, :payload_size_exceeded} = error) do
-    client_error(error, :payload_size_exceeded, "PayloadSizeExceeded", "Payload size exceeded")
+    client_error(error, :payload_size_exceeded, "PayloadSizeExceeded", "Payload size exceeded", :rejected)
+  end
+
+  # The persistence reasons are the acks of a broadcast that asks to persist. A failed persistence logs in
+  # Realtime.Messages, and the rate limit logs one aggregate line, so no entry path logs these again.
+  def lookup({:error, :persistence_rate_limit} = error) do
+    client_error(
+      error,
+      :persistence_rate_limit,
+      "PersistenceRateLimit",
+      "Too many broadcasts to persist on this socket",
+      :rejected
+    )
+  end
+
+  def lookup({:error, :persistence_buffer_full} = error) do
+    client_error(
+      error,
+      :persistence_buffer_full,
+      "PersistenceBufferFull",
+      "The buffer of messages to persist is full",
+      :rejected
+    )
+  end
+
+  def lookup({:error, :persistence_invalid_ttl} = error) do
+    client_error(
+      error,
+      :persistence_invalid_ttl,
+      "PersistenceInvalidTtl",
+      "persist ttl must be a positive integer of seconds from 1 to #{Realtime.Messages.max_ttl_seconds()}",
+      :rejected
+    )
+  end
+
+  def lookup({:error, :persistence_unauthorized} = error) do
+    client_error(
+      error,
+      :persistence_unauthorized,
+      "PersistenceUnauthorized",
+      "You do not have permissions to persist broadcasts on this Channel topic",
+      :rejected
+    )
+  end
+
+  def lookup({:error, :persistence_failed} = error) do
+    client_error(error, :persistence_failed, "PersistenceFailed", "The broadcast was not persisted", :upstream_failure)
+  end
+
+  def lookup({:error, :persistence_unavailable} = error) do
+    client_error(
+      error,
+      :persistence_unavailable,
+      "PersistenceUnavailable",
+      "Persistence is not available",
+      :upstream_failure
+    )
+  end
+
+  def lookup({:error, :persistence_timeout} = error) do
+    client_error(
+      error,
+      :persistence_timeout,
+      "PersistenceTimeout",
+      "The broadcast was not persisted in time",
+      :upstream_failure
+    )
+  end
+
+  # A broadcast with a payload that Realtime cannot store. It acks persistence_failed.
+  def lookup({:error, :unsupported_payload} = error) do
+    client_error(
+      error,
+      :unsupported_payload,
+      "UnableToPersistMessage",
+      inspect(error, pretty: true),
+      :upstream_failure
+    )
+  end
+
+  # The socket has more broadcasts queued than its limit, so the channel closes.
+  def lookup({:error, :broadcast_backlog} = error) do
+    client_error(
+      error,
+      :broadcast_backlog,
+      "MessagePerSecondRateLimitReached",
+      "Too many broadcasts queued on this socket",
+      :rejected
+    )
   end
 
   # The client sends the event, so the message keeps only its first 64 characters
@@ -361,8 +476,8 @@ defmodule RealtimeWeb.ErrorCatalog do
     %{client_error(error, :unknown, "UnknownErrorOnChannel", "Unknown Error on Channel") | log_message: error}
   end
 
-  defp client_error(error, reason, code, message) do
-    %ClientError{reason: reason, error: error, code: code, message: text(message)}
+  defp client_error(error, reason, code, message, kind \\ :internal_failure) do
+    %ClientError{reason: reason, error: error, code: code, message: text(message), kind: kind}
   end
 
   defp jwt_warning(error, reason, message) do
