@@ -15,6 +15,7 @@ defmodule RealtimeWeb.RealtimeChannelTest do
   alias Realtime.RateCounter
   alias Realtime.Tenants
   alias Realtime.TokenBucket
+  alias RealtimeWeb.RequestMetrics
   alias RealtimeWeb.UserSocket
 
   setup do
@@ -871,6 +872,126 @@ defmodule RealtimeWeb.RealtimeChannelTest do
 
       assert log =~ "UnableToConnectToProject: Realtime was unable to connect to the project database"
     end
+  end
+
+  describe "broadcast error logs" do
+    @describetag policies: [:authenticated_all_topic_read]
+
+    setup %{tenant: tenant} do
+      telemetry_ref = :telemetry_test.attach_event_handlers(self(), [[:realtime, :channel, :error]])
+      jwt = Generators.generate_jwt_token(tenant)
+      {:ok, %Socket{} = socket} = connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, jwt))
+
+      config = %{"config" => %{"private" => true, "broadcast" => %{"ack" => true}}}
+      assert %Socket{channel_pid: channel_pid} = socket = subscribe_and_join!(socket, "realtime:test", config)
+
+      {:ok, socket: socket, channel_pid: channel_pid, telemetry_ref: telemetry_ref, tenant_id: tenant.external_id}
+    end
+
+    # The errors that the write authorization query returns
+    for {error, code, line} <- [
+          {{:error, :rls_policy_error, %Postgrex.Error{message: "test error"}}, "RlsPolicyError",
+           ~s(RlsPolicyError: %Postgrex.Error{)},
+          {{:error, :query_canceled, "timeout"}, "QueryCanceled", "QueryCanceled: timeout"},
+          {{:error, :missing_partition}, "MissingPartition",
+           "MissingPartition: Realtime was unable to find the expected messages partition"},
+          {{:error, :tenant_database_unavailable}, "UnableToConnectToProject",
+           "UnableToConnectToProject: Realtime was unable to connect to the project database"},
+          {{:error, :something_unexpected}, "UnableToSetPolicies", "UnableToSetPolicies: :something_unexpected"},
+          # No log line came from this error before
+          {{:error, :increase_connection_pool}, "IncreaseConnectionPool",
+           "IncreaseConnectionPool: Please increase your connection pool size"}
+        ] do
+      test "#{code} from the write authorization logs one line", %{socket: socket, channel_pid: channel_pid} do
+        expect(Authorization, :get_write_authorizations, fn _, _, _, _ -> unquote(Macro.escape(error)) end)
+        allow(Authorization, self(), channel_pid)
+
+        log = push_failed_broadcast(socket)
+
+        assert log =~ unquote(line)
+        assert log_count(log, unquote(code)) == 1
+      end
+    end
+
+    # The errors that the database connection lookup returns
+    for {error, code, line} <- [
+          {{:error, :tenant_database_unavailable}, "UnableToConnectToProject",
+           "UnableToConnectToProject: Realtime was unable to connect to the project database"},
+          {{:error, :tenant_db_too_many_connections}, "DatabaseLackOfConnections",
+           "DatabaseLackOfConnections: :tenant_db_too_many_connections"},
+          {{:error, :connect_rate_limit_reached}, "DatabaseConnectionRateLimitReached",
+           "DatabaseConnectionRateLimitReached: :connect_rate_limit_reached"},
+          {{:error, :initializing}, "InitializingProjectConnection", "InitializingProjectConnection: :initializing"},
+          {{:error, :tenant_database_connection_initializing}, "InitializingProjectConnection",
+           "InitializingProjectConnection: :tenant_database_connection_initializing"},
+          {{:error, :rpc_error, :timeout}, "UnableToHandleBroadcast", "UnableToHandleBroadcast: :timeout"},
+          {{:error, :something_unexpected}, "UnableToHandleBroadcast", "UnableToHandleBroadcast: :something_unexpected"}
+        ] do
+      test "#{inspect(error)} from the connection lookup logs one #{code} line",
+           %{socket: socket, channel_pid: channel_pid} do
+        expect(Connect, :lookup_or_start_connection, fn _ -> unquote(Macro.escape(error)) end)
+        allow(Connect, self(), channel_pid)
+
+        log = push_failed_broadcast(socket)
+
+        assert log =~ unquote(line)
+        assert log_count(log, unquote(code)) == 1
+      end
+    end
+
+    test "an invalid persist ttl logs one line", %{socket: socket} do
+      payload = {"my_event", :json, ~s({"a":"b"}), %{"persist" => %{"ttl" => 0}}}
+
+      log = push_failed_broadcast(socket, payload)
+
+      assert log =~ "PersistenceInvalidTtl: persist ttl must be a positive integer of seconds from 1 to"
+      assert log_count(log, "PersistenceInvalidTtl") == 1
+    end
+
+    test "a payload with an encoding that cannot be persisted logs one line", %{tenant: tenant, socket: socket} do
+      {:ok, db_conn} = Realtime.Database.connect(tenant, "realtime_test", :stop)
+
+      create_rls_policies(
+        db_conn,
+        [:authenticated_read_broadcast, :authenticated_write_broadcast, :authenticated_write_persistence],
+        %{topic: "test"}
+      )
+
+      GenServer.stop(db_conn)
+
+      payload = {"my_event", :text, "a text payload", %{"persist" => %{}}}
+
+      log = push_failed_broadcast(socket, payload)
+
+      assert log =~ "UnableToPersistMessage: {:error, :unsupported_payload}"
+      assert log_count(log, "UnableToPersistMessage") == 1
+    end
+
+    test "a write authorization error logs with the socket metadata and emits the channel error telemetry", context do
+      %{socket: socket, channel_pid: channel_pid, telemetry_ref: telemetry_ref, tenant_id: tenant_id} = context
+      expect(Authorization, :get_write_authorizations, fn _, _, _, _ -> {:error, :query_canceled, "timeout"} end)
+      allow(Authorization, self(), channel_pid)
+
+      log = push_failed_broadcast(socket)
+
+      assert log =~ "error_code=QueryCanceled"
+      assert log =~ "external_id=#{tenant_id}"
+      assert log =~ "project=#{tenant_id}"
+      assert log =~ "exp="
+
+      assert_received {[:realtime, :channel, :error], ^telemetry_ref, %{count: 1},
+                       %{code: "QueryCanceled", tenant: ^tenant_id}}
+    end
+
+    defp push_failed_broadcast(socket, payload \\ %{"event" => "my_event", "payload" => %{"a" => "b"}}) do
+      capture_log(fn ->
+        ref = push(socket, "broadcast", payload)
+        assert_receive %Socket.Reply{ref: ^ref, status: :error}, 500
+      end)
+    end
+
+    # Every log line of the error code has this metadata
+    defp log_count(log, code), do: length(String.split(log, "error_code=#{code}")) - 1
   end
 
   describe "presence" do
@@ -1750,6 +1871,25 @@ defmodule RealtimeWeb.RealtimeChannelTest do
 
       assert_received {@channel_error_event, ^telemetry_ref, %{count: 1},
                        %{code: @broadcast_limit_code, tenant: ^tenant_id}}
+    end
+
+    test "records the stop of the channel as a rejected request", context do
+      %{socket: socket, tenant_id: tenant_id} = context
+      request_ref = :telemetry_test.attach_event_handlers(self(), [RequestMetrics.event()])
+      socket = put_broadcast_bucket(socket, 10, 1)
+
+      assert %Socket{channel_pid: channel_pid} =
+               socket = subscribe_and_join!(socket, "realtime:test", %{"config" => @broadcast_ack_config})
+
+      :ok = :sys.suspend(channel_pid)
+      for _ <- 1..5, do: push(socket, "broadcast", %{"event" => "my_event", "payload" => %{}})
+
+      capture_log(fn ->
+        :ok = :sys.resume(channel_pid)
+        assert_process_down(channel_pid)
+      end)
+
+      assert_received {_event, ^request_ref, _, %{tenant: ^tenant_id, outcome: :rejected, reason: :broadcast_backlog}}
     end
 
     test "waits for the bucket while at most twice the burst is queued", context do
