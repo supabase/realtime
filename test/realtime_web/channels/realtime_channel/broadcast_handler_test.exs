@@ -669,7 +669,8 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
            {:upstream_failure, :database_lack_of_connections},
            "DatabaseLackOfConnections: :tenant_db_too_many_connections"},
           {{:error, :tenant_database_unavailable}, :unable_to_connect_to_project,
-           {:upstream_failure, :unable_to_connect_to_project}, "UnableToConnectToProject: :tenant_database_unavailable"}
+           {:upstream_failure, :unable_to_connect_to_project},
+           "UnableToConnectToProject: Realtime was unable to connect to the project database"}
         ] do
       @tag connect_error: connect_error, ack: ack, outcome: outcome, log_line: log_line
       test "#{inspect(connect_error)} replies #{ack}, logs it and has outcome #{inspect(outcome)}", %{

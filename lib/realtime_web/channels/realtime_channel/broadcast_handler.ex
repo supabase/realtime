@@ -75,7 +75,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandler do
         maybe_reply_error(socket, :unable_to_handle_broadcast)
 
       {:error, :tenant_database_unavailable} ->
-        Logging.log_error(socket, "UnableToConnectToProject", :tenant_database_unavailable)
+        Logging.log_error(socket, "UnableToConnectToProject", "Realtime was unable to connect to the project database")
         maybe_reply_error(socket, :unable_to_connect_to_project)
 
       {:error, :tenant_db_too_many_connections} ->

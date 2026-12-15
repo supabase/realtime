@@ -869,7 +869,7 @@ defmodule RealtimeWeb.RealtimeChannelTest do
           assert_receive %Socket.Reply{ref: ^ref, status: :error, payload: %{error: :unable_to_connect_to_project}}, 500
         end)
 
-      assert log =~ "UnableToConnectToProject: :tenant_database_unavailable"
+      assert log =~ "UnableToConnectToProject: Realtime was unable to connect to the project database"
     end
   end
 
