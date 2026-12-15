@@ -201,7 +201,13 @@ defmodule RealtimeWeb.ErrorCatalog do
   end
 
   def lookup({:error, :tenant_suspended} = error) do
-    client_error(error, :tenant_suspended, "RealtimeDisabledForTenant", "Realtime disabled for this tenant")
+    client_error(
+      error,
+      :tenant_suspended,
+      "RealtimeDisabledForTenant",
+      "Realtime disabled for this tenant",
+      :rejected
+    )
   end
 
   def lookup({:error, :signature_error} = error) do

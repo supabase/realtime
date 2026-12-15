@@ -160,7 +160,10 @@ defmodule RealtimeWeb.RealtimeChannel.RequestOutcomeTest do
         {{:error, :tenant_db_too_many_connections}, :upstream_failure, :database_lack_of_connections},
         {{:error, :connect_rate_limit_reached}, :upstream_failure, :database_connection_rate_limit_reached},
         {{:error, :initializing}, :upstream_failure, :initializing_project_connection},
-        {{:error, :rpc_error, "badrpc"}, :internal_failure, :unable_to_handle_broadcast}
+        {{:error, :rpc_error, "badrpc"}, :internal_failure, :unable_to_handle_broadcast},
+        {{:error, :tenant_suspended}, :rejected, :realtime_disabled_for_tenant},
+        # The catalog lists it for other paths, and a broadcast does not
+        {{:error, :tenant_not_found}, :internal_failure, :unable_to_handle_broadcast}
       ]
 
       for {error, outcome, reason} <- cases do

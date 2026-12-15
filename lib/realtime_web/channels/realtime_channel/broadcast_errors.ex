@@ -6,17 +6,15 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastErrors do
   broadcast: how it logs each error, and the atom that the client receives in the ack.
 
   The ack is the underscored log code, for example `UnableToConnectToProject` gives
-  `:unable_to_connect_to_project`. The errors that Realtime cannot name to the client ack
-  `:unable_to_handle_broadcast`.
+  `:unable_to_connect_to_project`. An error that this module does not list acks `:unable_to_handle_broadcast`
+  and logs under `UnableToHandleBroadcast`, even when the catalog lists it for another path.
 
   A broadcast logs the errors that the database connection lookup returns with the reason of the error after the code,
-  for example `DatabaseLackOfConnections: :tenant_db_too_many_connections`.
+  for example `DatabaseLackOfConnections: :tenant_db_too_many_connections`. `tenant_database_unavailable` logs
+  its catalog message, as the write authorization does.
   """
 
   alias RealtimeWeb.ErrorCatalog.ClientError
-
-  # The reasons that the client sees as :unable_to_handle_broadcast, and that log under that code.
-  @unhandled_reasons [:rpc_error, :rpc_timeout, :unknown, :exception]
 
   # The reasons that the database connection lookup returns, which log the reason of the error as the text.
   @connect_reasons [:tenant_db_too_many_connections, :connect_rate_limit_reached, :initializing]
@@ -34,21 +32,37 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastErrors do
     :persistence_timeout
   ]
 
+  # The reasons with their own ack and log line. Any other reason is unhandled.
+  @own_reasons @connect_reasons ++
+                 @silent_reasons ++
+                 [
+                   :rls_policy_error,
+                   :query_canceled,
+                   :increase_connection_pool,
+                   :missing_partition,
+                   :unable_to_set_policies,
+                   :tenant_database_unavailable,
+                   :tenant_suspended,
+                   :persistence_invalid_ttl,
+                   :unsupported_payload,
+                   :broadcast_backlog
+                 ]
+
   @doc """
   Returns the `ClientError` to log for a broadcast error, or `nil` when the broadcast does not log it.
   """
   @spec log_as(ClientError.t()) :: ClientError.t() | nil
   def log_as(%ClientError{reason: reason}) when reason in @silent_reasons, do: nil
 
-  def log_as(%ClientError{reason: reason} = client_error) when reason in @unhandled_reasons do
-    %{client_error | code: "UnableToHandleBroadcast", log_message: detail(client_error)}
-  end
-
   def log_as(%ClientError{reason: reason} = client_error) when reason in @connect_reasons do
     %{client_error | log_message: detail(client_error)}
   end
 
-  def log_as(%ClientError{} = client_error), do: client_error
+  def log_as(%ClientError{reason: reason} = client_error) when reason in @own_reasons, do: client_error
+
+  def log_as(%ClientError{} = client_error) do
+    %{client_error | code: "UnableToHandleBroadcast", log_message: detail(client_error)}
+  end
 
   @doc """
   Returns the atom for the ack of a broadcast error, or `nil` when the channel closes instead of acking.
@@ -56,8 +70,11 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastErrors do
   @spec ack(ClientError.t()) :: atom() | nil
   def ack(%ClientError{reason: :broadcast_backlog}), do: nil
   def ack(%ClientError{reason: :unsupported_payload}), do: :persistence_failed
-  def ack(%ClientError{reason: reason}) when reason in @unhandled_reasons, do: :unable_to_handle_broadcast
-  def ack(%ClientError{code: code}), do: code |> Macro.underscore() |> String.to_atom()
+
+  def ack(%ClientError{reason: reason, code: code}) when reason in @own_reasons,
+    do: code |> Macro.underscore() |> String.to_atom()
+
+  def ack(%ClientError{}), do: :unable_to_handle_broadcast
 
   @doc """
   Returns the response to a broadcast error. `{:shutdown, message}` stops the channel. `{:reply, reply}` is the ack
@@ -82,6 +99,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastErrors do
   def outcome(%ClientError{kind: kind, reason: :broadcast_backlog}), do: {kind, :broadcast_backlog}
   def outcome(%ClientError{kind: kind} = client_error), do: {kind, ack(client_error)}
 
-  # The last element of the error: the reason that the handler returned with it.
-  defp detail(%ClientError{error: error}), do: elem(error, tuple_size(error) - 1)
+  # The last element of an error tuple: the reason that the handler returned with it.
+  defp detail(%ClientError{error: error}) when is_tuple(error), do: elem(error, tuple_size(error) - 1)
+  defp detail(%ClientError{error: error}), do: error
 end

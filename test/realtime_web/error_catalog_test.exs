@@ -33,6 +33,7 @@ defmodule RealtimeWeb.ErrorCatalogTest do
           {{:error, :persistence_unavailable}, :persistence_unavailable, "PersistenceUnavailable", :upstream_failure},
           {{:error, :persistence_timeout}, :persistence_timeout, "PersistenceTimeout", :upstream_failure},
           {{:error, :unsupported_payload}, :unsupported_payload, "UnableToPersistMessage", :upstream_failure},
+          {{:error, :tenant_suspended}, :tenant_suspended, "RealtimeDisabledForTenant", :rejected},
           {{:error, :missing_partition}, :missing_partition, "MissingPartition", :internal_failure},
           {{:error, :unable_to_set_policies, :x}, :unable_to_set_policies, "UnableToSetPolicies", :internal_failure},
           {{:error, :rpc_error, :timeout}, :rpc_timeout, "TimeoutOnRpcCall", :internal_failure},
