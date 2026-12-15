@@ -62,11 +62,22 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandler do
         }
       } = socket
 
+      # A message that is persisted goes out with the id it is stored with, so a client that also gets it
+      # from replay can tell it was already delivered
+      message_id = if persist?(policies, persist), do: Ecto.UUID.generate()
+
       # Broadcast first to prioritize throughput.
-      send_message(Realtime.Telemetry.tenant_metadata(socket.assigns), self_broadcast, tenant_topic, payload)
+      send_message(
+        Realtime.Telemetry.tenant_metadata(socket.assigns),
+        self_broadcast,
+        tenant_topic,
+        payload,
+        message_id
+      )
 
       result =
         maybe_persist(
+          message_id: message_id,
           policies: policies,
           db_conn: db_conn,
           tenant_id: tenant_id,
@@ -191,8 +202,8 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandler do
 
   defp reply_success(socket, _result), do: {{:noreply, socket}, :success}
 
-  defp send_message(tenant_metadata, self_broadcast, tenant_topic, payload) do
-    broadcast = build_broadcast(tenant_topic, payload)
+  defp send_message(tenant_metadata, self_broadcast, tenant_topic, payload, message_id \\ nil) do
+    broadcast = build_broadcast(tenant_topic, payload, message_id)
 
     if self_broadcast do
       TenantBroadcaster.pubsub_broadcast(
@@ -213,20 +224,21 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandler do
   end
 
   # No idea why Dialyzer is complaining here
-  @dialyzer {:nowarn_function, build_broadcast: 2}
+  @dialyzer {:nowarn_function, build_broadcast: 3}
 
   # Message payload was built by V2 Serializer which was originally UserBroadcastPush
-  # We are not using the metadata for anything just yet.
-  defp build_broadcast(topic, {user_event, user_payload_encoding, user_payload, _metadata}) do
+  # The client's metadata is not sent on, only the id of a persisted message.
+  defp build_broadcast(topic, {user_event, user_payload_encoding, user_payload, _metadata}, message_id) do
     %RealtimeWeb.Socket.UserBroadcast{
       topic: topic,
       user_event: user_event,
       user_payload_encoding: user_payload_encoding,
-      user_payload: user_payload
+      user_payload: user_payload,
+      metadata: if(message_id, do: %{"id" => message_id})
     }
   end
 
-  defp build_broadcast(topic, payload) do
+  defp build_broadcast(topic, payload, _message_id) do
     %Phoenix.Socket.Broadcast{topic: topic, event: @event_type, payload: payload}
   end
 
@@ -244,6 +256,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandler do
   #     was asked to be saved but the policy denies returns an error
   #   * `:persist` - what the sender asked for, or `nil` to not save it
   #   * `:persist_bucket` - the socket's persisted messages per second, see `RealtimeWeb.UserSocket`
+  #   * `:message_id` - the id the message was broadcast with
   #
   # All are required.
   @spec maybe_persist(keyword()) :: :ok | {:pending, reference()} | {:error, atom()}
@@ -274,18 +287,19 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandler do
     topic = Keyword.fetch!(opts, :topic)
     payload = Keyword.fetch!(opts, :payload)
     ack_broadcast = Keyword.fetch!(opts, :ack_broadcast)
+    message_id = Keyword.fetch!(opts, :message_id)
 
     expires_at = opts |> Keyword.fetch!(:persist) |> Map.fetch!(:ttl) |> Messages.expires_at()
 
     case convert_to_persistable_fields(payload) do
       {:ok, event, event_payload} when ack_broadcast ->
         ref = make_ref()
-        persist_opts = [expires_at: expires_at, reply_to: {self(), {:persisted, ref}}]
+        persist_opts = [id: message_id, expires_at: expires_at, reply_to: {self(), {:persisted, ref}}]
         Messages.persist(db_conn, tenant_id, topic, event, event_payload, persist_opts)
         {:pending, ref}
 
       {:ok, event, event_payload} ->
-        Messages.persist(db_conn, tenant_id, topic, event, event_payload, expires_at: expires_at)
+        Messages.persist(db_conn, tenant_id, topic, event, event_payload, id: message_id, expires_at: expires_at)
 
       {:error, :unsupported_payload} = error ->
         log_error("UnableToPersistMessage", error)

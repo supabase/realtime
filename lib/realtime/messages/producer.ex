@@ -74,7 +74,10 @@ defmodule Realtime.Messages.Producer do
        pending_demand: 0,
        timer: nil,
        next_flush_at: System.monotonic_time(:millisecond),
-       drops: %{}
+       drops: %{},
+       enqueued: 0,
+       written: 0,
+       syncs: []
      }}
   end
 
@@ -95,9 +98,29 @@ defmodule Realtime.Messages.Producer do
     end
   end
 
+  # Replies once every message queued before it was written or failed. `Realtime.Messages.replay/5` waits on
+  # it, so a replay includes the messages that were already broadcast but not written yet
+  def handle_call(:sync, _from, %{written: written, enqueued: enqueued} = state) when written >= enqueued do
+    {:reply, :ok, [], state}
+  end
+
+  def handle_call(:sync, from, state) do
+    {:noreply, [], %{state | syncs: [{state.enqueued, from} | state.syncs]}}
+  end
+
+  # The consumer asks for the next batch once it wrote the previous one
   @impl true
   def handle_demand(incoming_demand, state) do
-    dispatch_events(%{state | pending_demand: state.pending_demand + incoming_demand, writing: {0, 0}})
+    {written_count, _bytes} = state.writing
+
+    %{
+      state
+      | pending_demand: state.pending_demand + incoming_demand,
+        writing: {0, 0},
+        written: state.written + written_count
+    }
+    |> reply_syncs()
+    |> dispatch_events()
   end
 
   @doc """
@@ -155,7 +178,21 @@ defmodule Realtime.Messages.Producer do
   end
 
   defp enqueue(state, entry, caller) do
-    %{state | queue: :queue.in({entry, caller}, state.queue), count: state.count + 1, bytes: state.bytes + entry.bytes}
+    %{
+      state
+      | queue: :queue.in({entry, caller}, state.queue),
+        count: state.count + 1,
+        bytes: state.bytes + entry.bytes,
+        enqueued: state.enqueued + 1
+    }
+  end
+
+  defp reply_syncs(%{syncs: []} = state), do: state
+
+  defp reply_syncs(state) do
+    {done, waiting} = Enum.split_with(state.syncs, fn {target, _from} -> state.written >= target end)
+    Enum.each(done, fn {_target, from} -> GenStage.reply(from, :ok) end)
+    %{state | syncs: waiting}
   end
 
   defp dispatch_events(%{pending_demand: 0} = state), do: {:noreply, [], state}
