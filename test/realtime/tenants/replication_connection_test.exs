@@ -4,7 +4,6 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
 
   import ExUnit.CaptureLog
 
-  alias Realtime.Api
   alias Realtime.Api.Message
   alias Realtime.Database
   alias Realtime.FeatureFlags
@@ -493,7 +492,7 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
       assert logs =~ "UnableToBroadcastChanges: :payload_size_exceeded"
     end
 
-    test "message is not broadcast and logs error when rate limit is exceeded", %{tenant: tenant} do
+    test "message is sent and counted when rate limit is exceeded", %{tenant: tenant} do
       events_per_second_rate = Tenants.events_per_second_rate(tenant)
 
       # Start with a clean rate counter and push it well above the limit so the
@@ -502,29 +501,35 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
       {:ok, _} = RateCounter.new(events_per_second_rate)
       GenCounter.add(events_per_second_rate.id, tenant.max_events_per_second * 60 + 1)
       {:ok, %{limit: %{triggered: true}}} = RateCounterHelper.tick!(events_per_second_rate)
+      count_before = GenCounter.get(events_per_second_rate.id)
 
-      logs =
-        capture_log(fn ->
-          start_supervised!(
-            {ReplicationConnection, %ReplicationConnection{tenant_id: tenant.external_id, monitored_pid: self()}},
-            restart: :transient
-          )
+      start_link_supervised!(
+        {ReplicationConnection, %ReplicationConnection{tenant_id: tenant.external_id, monitored_pid: self()}},
+        restart: :transient
+      )
 
-          topic = random_string()
-          tenant_topic = Tenants.tenant_topic(tenant.external_id, topic, false)
-          assert :ok = Endpoint.subscribe(tenant_topic)
+      topic = random_string()
+      tenant_topic = Tenants.tenant_topic(tenant.external_id, topic, false)
+      assert :ok = Endpoint.subscribe(tenant_topic)
 
-          message_fixture(tenant, %{
-            "event" => "INSERT",
-            "topic" => topic,
-            "private" => true,
-            "payload" => %{"value" => random_string()}
-          })
+      payload = %{"value" => random_string()}
 
-          refute_receive _any, 500
-        end)
+      message_fixture(tenant, %{
+        "event" => "INSERT",
+        "topic" => topic,
+        "private" => true,
+        "payload" => payload
+      })
 
-      assert logs =~ "UnableToBroadcastChanges: :too_many_requests"
+      assert_receive {:tb, _tenant_id,
+                      {:delivery_stamp, _sent_at, _origin,
+                       %RealtimeWeb.Socket.UserBroadcast{user_event: "INSERT", user_payload: received_payload}}},
+                     2000
+
+      assert Jason.decode!(received_payload) == payload
+
+      # The event still counts towards the events-per-second rate used for billing
+      assert GenCounter.get(events_per_second_rate.id) == count_before + 1
     end
 
     test "payload without id", %{tenant: tenant, db_conn: db_conn} do
@@ -590,12 +595,14 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
         [binary, event, topic]
       )
 
-      assert_receive %RealtimeWeb.Socket.UserBroadcast{
-                       user_event: ^event,
-                       user_payload_encoding: :binary,
-                       user_payload: ^binary,
-                       metadata: %{"id" => _id}
-                     },
+      assert_receive {:tb, _tenant_id,
+                      {:delivery_stamp, _sent_at, _origin,
+                       %RealtimeWeb.Socket.UserBroadcast{
+                         user_event: ^event,
+                         user_payload_encoding: :binary,
+                         user_payload: ^binary,
+                         metadata: %{"id" => _id}
+                       }}},
                      500
     end
 
@@ -648,12 +655,14 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
         [<<>>, event, topic]
       )
 
-      assert_receive %RealtimeWeb.Socket.UserBroadcast{
-                       user_event: ^event,
-                       user_payload_encoding: :binary,
-                       user_payload: <<>>,
-                       metadata: %{"id" => _id}
-                     },
+      assert_receive {:tb, _tenant_id,
+                      {:delivery_stamp, _sent_at, _origin,
+                       %RealtimeWeb.Socket.UserBroadcast{
+                         user_event: ^event,
+                         user_payload_encoding: :binary,
+                         user_payload: <<>>,
+                         metadata: %{"id" => _id}
+                       }}},
                      500
     end
 
@@ -737,16 +746,49 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
             [topic, event]
           )
 
-        assert_receive %RealtimeWeb.Socket.UserBroadcast{
-                         user_event: ^event,
-                         user_payload_encoding: :json,
-                         user_payload: user_payload,
-                         metadata: %{"id" => ^id}
-                       },
+        assert_receive {:tb, _tenant_id,
+                        {:delivery_stamp, _sent_at, _origin,
+                         %RealtimeWeb.Socket.UserBroadcast{
+                           user_event: ^event,
+                           user_payload_encoding: :json,
+                           user_payload: user_payload,
+                           metadata: %{"id" => ^id}
+                         }}},
                        500
 
         assert Jason.decode!(user_payload) == value
       end
+    end
+
+    test "starts and broadcasts when the database sends notices to the client", %{tenant: tenant, db_conn: db_conn} do
+      # With client_min_messages at debug1 the walsender sends a DEBUG NoticeResponse for
+      # START_REPLICATION. ReplicationConnection overides client_min_messages to avoid this
+      %{rows: [[database]]} = Postgrex.query!(db_conn, "SELECT current_database()", [])
+      Postgrex.query!(db_conn, ~s(ALTER DATABASE "#{database}" SET client_min_messages = debug1), [])
+      on_exit(fn -> reset_client_min_messages(tenant, database) end)
+
+      start_link_supervised!(
+        {ReplicationConnection, %ReplicationConnection{tenant_id: tenant.external_id, monitored_pid: self()}},
+        restart: :transient
+      )
+
+      topic = random_string()
+      tenant_topic = Tenants.tenant_topic(tenant.external_id, topic, false)
+      subscribe(tenant_topic, topic)
+
+      value = random_string()
+
+      message_fixture(tenant, %{
+        "topic" => topic,
+        "private" => true,
+        "event" => "INSERT",
+        "payload" => %{"value" => value}
+      })
+
+      assert_receive {:socket_push, :text, data}
+
+      assert %{"event" => "broadcast", "payload" => %{"payload" => %{"value" => ^value}}} =
+               data |> IO.iodata_to_binary() |> Jason.decode!()
     end
 
     test "fails on existing replication slot", %{tenant: tenant} do
@@ -768,7 +810,6 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
     test "handle standby connections exceeds max_wal_senders", %{tenant: tenant} do
       {:ok, settings} = Database.from_tenant(tenant, "realtime_test", :stop)
       opts = Database.opts(settings)
-      parent = self()
 
       {:ok, table_conn} = Database.connect(tenant, "realtime_test", :stop)
 
@@ -776,7 +817,6 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
       # rather than hardcoded: the budget differs per image, and a Multigres
       # cluster spends some of it on its own replication.
       %{rows: [[max_wal_senders]]} = Postgrex.query!(table_conn, "SELECT current_setting('max_wal_senders')::int", [])
-      GenServer.stop(table_conn)
 
       pids =
         for i <- 0..max_wal_senders do
@@ -793,7 +833,6 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
 
           spawn(fn ->
             {:ok, pid} = PostgresReplication.start_link(replication_slot_opts)
-            send(parent, :ready)
 
             receive do
               :stop -> Process.exit(pid, :kill)
@@ -806,10 +845,12 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
         Process.sleep(2000)
       end)
 
-      assert_receive :ready, 5000
-      assert_receive :ready, 5000
-      assert_receive :ready, 5000
-      assert_receive :ready, 5000
+      # start_link/1 returns {:ok, pid} even for the connections that don't get a WAL
+      # sender (they keep reconnecting), so it says nothing about the budget. Wait on
+      # the server until it is spent; starting earlier lets ReplicationConnection take
+      # a sender that one of ours hasn't claimed yet and succeed.
+      assert_eventually wal_budget_spent?(table_conn), timeout: 30_000, interval: 100
+      GenServer.stop(table_conn)
 
       assert {:error, :max_wal_senders_reached} = ReplicationConnection.start(tenant, self())
     end
@@ -839,7 +880,6 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
     test "if proper tables are included, starts replication", %{tenant: tenant, db_conn: db_conn} do
       publication_name = "supabase_realtime_messages_publication"
 
-      enable_broadcast_persistence_flag!(tenant)
       Postgrex.query!(db_conn, "DROP PUBLICATION IF EXISTS #{publication_name}", [])
       create_messages_publication(db_conn, publication_name)
 
@@ -858,6 +898,8 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
     end
 
     test "keeps publication untouched when broadcast persistence is disabled", %{tenant: tenant, db_conn: db_conn} do
+      {:ok, tenant} = FeatureFlags.set_tenant_flag("broadcast_persistence", tenant.external_id, false)
+      Realtime.Tenants.Cache.update_cache(tenant)
       publication_name = "supabase_realtime_messages_publication"
 
       Postgrex.query!(db_conn, "DROP PUBLICATION IF EXISTS #{publication_name}", [])
@@ -889,7 +931,6 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
     } do
       publication_name = "supabase_realtime_messages_publication"
 
-      enable_broadcast_persistence_flag!(tenant)
       Postgrex.query!(db_conn, "DROP PUBLICATION IF EXISTS #{publication_name}", [])
 
       capture_log(fn ->
@@ -924,7 +965,6 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
     test "recreates publication without a row filter", %{tenant: tenant, db_conn: db_conn} do
       publication_name = "supabase_realtime_messages_publication"
 
-      enable_broadcast_persistence_flag!(tenant)
       Postgrex.query!(db_conn, "DROP PUBLICATION IF EXISTS #{publication_name}", [])
       Postgrex.query!(db_conn, "CREATE PUBLICATION #{publication_name} FOR TABLE realtime.messages", [])
 
@@ -1105,9 +1145,9 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
       assert {:noreply, message, ^state} = ReplicationConnection.handle_data(keep_alive, state)
 
       assert [<<?r, received::64, flushed::64, applied::64, _clock::64, reply_byte::8>>] = message
-      assert received == wal_end + 1
-      assert flushed == wal_end + 1
-      assert applied == wal_end + 1
+      assert received == wal_end
+      assert flushed == wal_end
+      assert applied == wal_end
       # :later maps to reply byte 0
       assert reply_byte == 0
     end
@@ -1120,9 +1160,9 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
       assert {:noreply, message, ^state} = ReplicationConnection.handle_data(keep_alive, state)
 
       assert [<<?r, received::64, flushed::64, applied::64, _clock::64, reply_byte::8>>] = message
-      assert received == wal_end + 1
-      assert flushed == wal_end + 1
-      assert applied == wal_end + 1
+      assert received == wal_end
+      assert flushed == wal_end
+      assert applied == wal_end
       # :now maps to reply byte 1
       assert reply_byte == 1
     end
@@ -1132,9 +1172,9 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
     setup do
       :telemetry.detach(__MODULE__)
 
-      :telemetry.attach(
+      :telemetry.attach_many(
         __MODULE__,
-        [:realtime, :tenants, :broadcast_from_database],
+        [[:realtime, :tenants, :broadcast_from_database], [:realtime, :tenants, :payload, :size]],
         &__MODULE__.handle_telemetry/4,
         pid: self()
       )
@@ -1164,7 +1204,10 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
 
       assert_receive {[:realtime, :tenants, :broadcast_from_database],
                       %{latency_committed_at: latency_committed_at, latency_inserted_at: latency_inserted_at},
-                      %{tenant: ^external_id}}
+                      %{tenant: ^external_id, tenant_region: "us-east-1"}}
+
+      assert_receive {[:realtime, :tenants, :payload, :size], %{size: _},
+                      %{tenant: ^external_id, tenant_region: "us-east-1", message_type: :broadcast}}
 
       assert latency_committed_at
       assert latency_inserted_at
@@ -1172,8 +1215,8 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
   end
 
   defp subscribe(tenant_topic, topic) do
-    fastlane =
-      RealtimeWeb.RealtimeChannel.MessageDispatcher.fastlane_metadata(
+    sender =
+      RealtimeWeb.RealtimeChannel.FastlaneSender.sender(
         self(),
         Phoenix.Socket.V1.JSONSerializer,
         topic,
@@ -1181,7 +1224,7 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
         "tenant_id"
       )
 
-    Endpoint.subscribe(tenant_topic, metadata: fastlane)
+    Endpoint.subscribe(tenant_topic, sender: sender)
   end
 
   defp assert_process_down(pid, timeout \\ 100) do
@@ -1206,15 +1249,10 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
     message
   end
 
-  # Enables the `broadcast_persistence` flag for real: the flag is created and pushed into the local
-  # FeatureFlags cache so the replication connection process reads it synchronously, and torn down
-  # afterwards so it does not leak into other tests via the shared in-memory cache.
-  defp enable_broadcast_persistence_flag!(tenant) do
-    {:ok, flag} = Api.upsert_feature_flag(%{name: "broadcast_persistence", enabled: false})
-    FeatureFlags.Cache.update_cache(flag)
-    {:ok, tenant} = FeatureFlags.set_tenant_flag("broadcast_persistence", tenant.external_id, true)
-    Realtime.Tenants.Cache.update_cache(tenant)
-    on_exit(fn -> FeatureFlags.Cache.invalidate_cache("broadcast_persistence") end)
+  defp reset_client_min_messages(tenant, database) do
+    {:ok, conn} = Database.connect(tenant, "realtime_test", :stop)
+    Postgrex.query!(conn, ~s(ALTER DATABASE "#{database}" RESET client_min_messages), [])
+    GenServer.stop(conn)
   end
 
   defp create_messages_publication(db_conn, publication_name) do

@@ -1,5 +1,6 @@
 defmodule RealtimeWeb.UserSocketTest do
   use ExUnit.Case, async: true
+  use Mimic
   import ExUnit.CaptureLog
   import Plug.Test
 
@@ -8,9 +9,15 @@ defmodule RealtimeWeb.UserSocketTest do
 
   @socket %Phoenix.Socket{
     serializer: V2Serializer,
-    assigns: %{tenant: "test-tenant", access_token: "test-token", log_level: :error, channels_count: 0}
+    assigns: %{
+      tenant: "test-tenant",
+      tenant_region: "us-east-1",
+      access_token: "test-token",
+      log_level: :error,
+      channels_count: 0
+    }
   }
-  @state {%{channels: %{}, channels_inverse: %{}}, @socket}
+  @state {%{channels: %{}, channels_inverse: %{}, max_parse_heap_size: 4_000_000}, @socket}
 
   describe "disconnect/1" do
     test "returns :ok" do
@@ -204,22 +211,63 @@ defmodule RealtimeWeb.UserSocketTest do
     test "fires output_bytes and input_bytes telemetry with the tenant", %{ref: ref, state: state} do
       assert {:ok, ^state} = UserSocket.handle_info({:measure_traffic, 0, 0}, state)
 
-      assert_received {[:realtime, :channel, :output_bytes], ^ref, %{size: 0}, %{tenant: "test-tenant"}}
-      assert_received {[:realtime, :channel, :input_bytes], ^ref, %{size: 0}, %{tenant: "test-tenant"}}
+      metadata = %{tenant: "test-tenant", tenant_region: "us-east-1"}
+      assert_received {[:realtime, :channel, :output_bytes], ^ref, %{size: 0}, ^metadata}
+      assert_received {[:realtime, :channel, :input_bytes], ^ref, %{size: 0}, ^metadata}
     end
 
     test "clamps deltas to zero when the previous stats exceed the current ones", %{ref: ref, state: state} do
       assert {:ok, ^state} = UserSocket.handle_info({:measure_traffic, 1000, 500}, state)
 
-      assert_received {[:realtime, :channel, :output_bytes], ^ref, %{size: 0}, %{tenant: "test-tenant"}}
-      assert_received {[:realtime, :channel, :input_bytes], ^ref, %{size: 0}, %{tenant: "test-tenant"}}
+      metadata = %{tenant: "test-tenant", tenant_region: "us-east-1"}
+      assert_received {[:realtime, :channel, :output_bytes], ^ref, %{size: 0}, ^metadata}
+      assert_received {[:realtime, :channel, :input_bytes], ^ref, %{size: 0}, ^metadata}
+    end
+  end
+
+  describe "init/1 max heap size" do
+    test "does not count shared binaries when websocket_heap_shared_binaries is off" do
+      stub_heap_shared_binaries_flag(false)
+
+      assert {:ok, _state} = UserSocket.init(@state)
+
+      assert {:max_heap_size, %{size: size, kill: true, include_shared_binaries: false}} =
+               Process.info(self(), :max_heap_size)
+
+      assert size == :persistent_term.get({UserSocket, :websocket_max_heap_size})
+    end
+
+    test "counts shared binaries when websocket_heap_shared_binaries is on" do
+      stub_heap_shared_binaries_flag(true)
+
+      assert {:ok, _state} = UserSocket.init(@state)
+
+      assert {:max_heap_size, %{size: size, kill: true, error_logger: true, include_shared_binaries: true}} =
+               Process.info(self(), :max_heap_size)
+
+      assert size == :persistent_term.get({UserSocket, :websocket_max_heap_size})
+    end
+  end
+
+  describe "init/1 max parse heap size" do
+    setup do
+      stub_heap_shared_binaries_flag(false)
+      :ok
+    end
+
+    test "decodes with the same heap limit as the socket process" do
+      assert {:ok, {%{max_parse_heap_size: size}, _socket}} = UserSocket.init(@state)
+      assert size == :persistent_term.get({UserSocket, :websocket_max_heap_size})
     end
   end
 
   describe "no channels timer" do
     test "closes a socket without channels when its timer fires" do
       timer = make_ref()
-      state = {%{channels: %{}, channels_inverse: %{}}, %{@socket | private: %{no_channels_timer: timer}}}
+
+      state =
+        {%{channels: %{}, channels_inverse: %{}, max_parse_heap_size: 4_000_000},
+         %{@socket | private: %{no_channels_timer: timer}}}
 
       assert {:stop, {:shutdown, :no_channels}, {1001, "No channels joined"}, ^state} =
                UserSocket.handle_info({:timeout, timer, :no_channels}, state)
@@ -227,7 +275,9 @@ defmodule RealtimeWeb.UserSocketTest do
 
     test "ignores a timer that has since been replaced" do
       # Restarting the timer cancels the previous one asynchronously, so its message can still arrive
-      state = {%{channels: %{}, channels_inverse: %{}}, %{@socket | private: %{no_channels_timer: make_ref()}}}
+      state =
+        {%{channels: %{}, channels_inverse: %{}, max_parse_heap_size: 4_000_000},
+         %{@socket | private: %{no_channels_timer: make_ref()}}}
 
       assert {:ok, ^state} = UserSocket.handle_info({:timeout, make_ref(), :no_channels}, state)
     end
@@ -235,7 +285,10 @@ defmodule RealtimeWeb.UserSocketTest do
     test "clears the timer when it fires while channels are open" do
       timer = make_ref()
       channels = %{"realtime:topic" => {self(), make_ref(), :joined}}
-      state = {%{channels: channels, channels_inverse: %{}}, %{@socket | private: %{no_channels_timer: timer}}}
+
+      state =
+        {%{channels: channels, channels_inverse: %{}, max_parse_heap_size: 4_000_000},
+         %{@socket | private: %{no_channels_timer: timer}}}
 
       assert {:ok, {%{channels: ^channels}, %{private: %{no_channels_timer: nil}}}} =
                UserSocket.handle_info({:timeout, timer, :no_channels}, state)
@@ -243,7 +296,7 @@ defmodule RealtimeWeb.UserSocketTest do
 
     test "keeps the timer running when a join is rejected on a socket without channels" do
       socket = %{@socket | handler: UserSocket, private: %{no_channels_timer: make_ref()}}
-      state = {%{channels: %{}, channels_inverse: %{}}, socket}
+      state = {%{channels: %{}, channels_inverse: %{}, max_parse_heap_size: 4_000_000}, socket}
       # A topic without a channel is rejected by Phoenix without starting one
       raw = Jason.encode!(["1", "1", "unknown:topic", "phx_join", %{}])
 
@@ -258,7 +311,9 @@ defmodule RealtimeWeb.UserSocketTest do
         "realtime:b" => {self(), make_ref(), :leaving}
       }
 
-      state = {%{channels: channels, channels_inverse: %{}}, %{@socket | handler: UserSocket}}
+      state =
+        {%{channels: channels, channels_inverse: %{}, max_parse_heap_size: 4_000_000}, %{@socket | handler: UserSocket}}
+
       raw = Jason.encode!([nil, "1", "phoenix", "heartbeat", %{}])
 
       assert {:reply, :ok, _reply, {_, %{assigns: %{channels_count: 2}}}} =
@@ -280,6 +335,7 @@ defmodule RealtimeWeb.UserSocketTest do
           {:too_many_connections, 429, "Too many connected users"},
           {:too_many_node_joins, 429, "Too many joins per second"}
         ] do
+      @tag :client_contract
       test "maps #{reason} to a #{status} JSON response" do
         conn = UserSocket.handle_error(conn(:get, "/socket/websocket"), unquote(reason))
 
@@ -345,5 +401,12 @@ defmodule RealtimeWeb.UserSocketTest do
       assert conn.status == 500
       assert Jason.decode!(conn.resp_body) == %{"error" => "Error connecting to Realtime"}
     end
+  end
+
+  defp stub_heap_shared_binaries_flag(enabled) do
+    stub(Realtime.FeatureFlags, :enabled?, fn
+      "websocket_heap_shared_binaries", "test-tenant" -> enabled
+      flag, tenant_id -> Mimic.call_original(Realtime.FeatureFlags, :enabled?, [flag, tenant_id])
+    end)
   end
 end

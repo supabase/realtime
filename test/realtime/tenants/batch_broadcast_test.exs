@@ -6,7 +6,6 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
 
   import Ecto.Query, only: [from: 2]
 
-  alias Realtime.FeatureFlags
   alias Realtime.Api.Message
   alias Realtime.Database
   alias Realtime.GenCounter
@@ -42,7 +41,7 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
       }
 
       expect(GenCounter, :add, 3, fn ^broadcast_events_key -> :ok end)
-      expect(TenantBroadcaster, :pubsub_broadcast, 3, fn _, _, _, _, _ -> :ok end)
+      expect(TenantBroadcaster, :pubsub_broadcast, 3, fn _, _, _, _ -> :ok end)
 
       assert :ok = broadcast(nil, tenant, messages, false)
     end
@@ -57,7 +56,7 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
 
       expect(GenCounter, :add, fn ^broadcast_events_key -> :ok end)
 
-      expect(TenantBroadcaster, :pubsub_broadcast, fn _, topic, _, _, _ ->
+      expect(TenantBroadcaster, :pubsub_broadcast, fn _, topic, _, _ ->
         refute String.contains?(topic, "-private")
       end)
 
@@ -76,7 +75,7 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
 
       expect(GenCounter, :add, fn ^broadcast_events_key -> :ok end)
 
-      expect(TenantBroadcaster, :pubsub_broadcast, fn _, _, broadcast, _, _ ->
+      expect(TenantBroadcaster, :pubsub_broadcast, fn _, _, broadcast, _ ->
         assert %Phoenix.Socket.Broadcast{
                  payload: %{
                    "payload" => %{"data" => "test"},
@@ -105,7 +104,7 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
       }
 
       expect(GenCounter, :add, 2, fn ^broadcast_events_key -> :ok end)
-      expect(TenantBroadcaster, :pubsub_broadcast, 2, fn _, _, _, _, _ -> :ok end)
+      expect(TenantBroadcaster, :pubsub_broadcast, 2, fn _, _, _, _ -> :ok end)
 
       assert :ok = broadcast(nil, tenant, messages, true)
     end
@@ -120,7 +119,7 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
 
       expect(GenCounter, :add, fn ^broadcast_events_key -> :ok end)
 
-      expect(TenantBroadcaster, :pubsub_broadcast, fn _, topic, _, _, _ ->
+      expect(TenantBroadcaster, :pubsub_broadcast, fn _, topic, _, _ ->
         assert String.contains?(topic, "-private")
       end)
 
@@ -155,7 +154,7 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
         {:ok, %Policies{broadcast: %BroadcastPolicies{write: true}}}
       end)
 
-      expect(TenantBroadcaster, :pubsub_broadcast, 1, fn _, _, _, _, _ -> :ok end)
+      expect(TenantBroadcaster, :pubsub_broadcast, 1, fn _, _, _, _ -> :ok end)
 
       assert :ok = broadcast(auth_params, tenant, messages, false)
     end
@@ -180,7 +179,7 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
         {:ok, %Policies{broadcast: %BroadcastPolicies{write: false}}}
       end)
 
-      reject(&TenantBroadcaster.pubsub_broadcast/5)
+      reject(&TenantBroadcaster.pubsub_broadcast/4)
 
       messages = %{
         messages: [%{topic: topic, payload: %{"data" => "test"}, event: "event1", private: true}]
@@ -188,7 +187,7 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
 
       assert :ok = broadcast(auth_params, tenant, messages, false)
 
-      assert calls(&TenantBroadcaster.pubsub_broadcast/5) == []
+      assert calls(&TenantBroadcaster.pubsub_broadcast/4) == []
     end
 
     test "broadcasts only authorized topics in mixed authorization batch", %{tenant: tenant} do
@@ -223,7 +222,7 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
       end)
 
       # Only one topic will actually be broadcasted
-      expect(TenantBroadcaster, :pubsub_broadcast, 1, fn _, _, %Phoenix.Socket.Broadcast{topic: ^topic}, _, _ ->
+      expect(TenantBroadcaster, :pubsub_broadcast, 1, fn _, _, %Phoenix.Socket.Broadcast{topic: ^topic}, _ ->
         :ok
       end)
 
@@ -262,7 +261,7 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
         {:ok, %Policies{broadcast: %BroadcastPolicies{write: true}}}
       end)
 
-      expect(TenantBroadcaster, :pubsub_broadcast, 3, fn _, _, _, _, _ -> :ok end)
+      expect(TenantBroadcaster, :pubsub_broadcast, 3, fn _, _, _, _ -> :ok end)
 
       assert :ok = broadcast(auth_params, tenant, messages, false)
     end
@@ -274,7 +273,7 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
       |> stub(:new, fn _ -> {:ok, nil} end)
       |> stub(:get, fn ^events_per_second_rate -> {:ok, %RateCounter{avg: 0}} end)
 
-      reject(&TenantBroadcaster.pubsub_broadcast/5)
+      reject(&TenantBroadcaster.pubsub_broadcast/4)
       reject(&Connect.lookup_or_start_connection/1)
 
       messages = %{
@@ -283,7 +282,48 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
 
       assert :ok = broadcast(nil, tenant, messages, false)
 
-      assert calls(&TenantBroadcaster.pubsub_broadcast/5) == []
+      assert calls(&TenantBroadcaster.pubsub_broadcast/4) == []
+    end
+  end
+
+  describe "telemetry" do
+    setup %{tenant: tenant} do
+      {:ok, db_conn} = Database.connect(tenant, "realtime_test", :stop)
+      %{db_conn: db_conn}
+    end
+
+    test "a private broadcast emits the write check and the payload size with the tenant region", %{
+      tenant: tenant,
+      db_conn: db_conn
+    } do
+      topic = random_string()
+      sub = random_string()
+      role = "authenticated"
+      external_id = tenant.external_id
+      payload_size = [:realtime, :tenants, :payload, :size]
+      write_check = [:realtime, :tenants, :write_authorization_check]
+      ref = :telemetry_test.attach_event_handlers(self(), [payload_size, write_check])
+
+      create_rls_policies(db_conn, [:authenticated_write_broadcast], %{topic: topic})
+      expect(Connect, :lookup_or_start_connection, fn _ -> {:ok, db_conn} end)
+
+      auth_params = %{
+        tenant_id: external_id,
+        topic: topic,
+        headers: [{"header-1", "value-1"}],
+        claims: %{"sub" => sub, "role" => role, "exp" => Joken.current_time() + 1_000},
+        role: role,
+        sub: sub
+      }
+
+      messages = %{messages: [%{topic: topic, payload: %{"data" => "private"}, event: "event1", private: true}]}
+
+      assert :ok = broadcast(auth_params, tenant, messages, false)
+
+      assert_receive {^write_check, ^ref, _, %{tenant: ^external_id, tenant_region: "us-east-1"}}
+
+      assert_receive {^payload_size, ^ref, _,
+                      %{tenant: ^external_id, tenant_region: "us-east-1", message_type: :broadcast}}
     end
   end
 
@@ -335,7 +375,7 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
         {:ok, %Policies{broadcast: %BroadcastPolicies{write: true}}}
       end)
 
-      expect(TenantBroadcaster, :pubsub_broadcast, 3, fn _, _, _, _, _ -> :ok end)
+      expect(TenantBroadcaster, :pubsub_broadcast, 3, fn _, _, _, _ -> :ok end)
 
       messages = %{
         messages: [
@@ -347,7 +387,7 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
 
       assert :ok = broadcast(auth_params, tenant, messages, false)
 
-      broadcast_calls = calls(&TenantBroadcaster.pubsub_broadcast/5)
+      broadcast_calls = calls(&TenantBroadcaster.pubsub_broadcast/4)
       assert length(broadcast_calls) == 3
     end
   end
@@ -359,7 +399,7 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
       messages = %{messages: [%{topic: topic, payload: %{"data" => "test"}, event: "event1"}]}
 
       expect(GenCounter, :add, fn ^broadcast_events_key -> :ok end)
-      expect(TenantBroadcaster, :pubsub_broadcast, 1, fn _, _, _, _, _ -> :ok end)
+      expect(TenantBroadcaster, :pubsub_broadcast, 1, fn _, _, _, _ -> :ok end)
 
       conn =
         build_conn()
@@ -378,7 +418,7 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
     test "returns changeset error when topic is missing", %{tenant: tenant} do
       messages = %{messages: [%{payload: %{"data" => "test"}, event: "event1"}]}
 
-      reject(&TenantBroadcaster.pubsub_broadcast/5)
+      reject(&TenantBroadcaster.pubsub_broadcast/4)
 
       result = broadcast(nil, tenant, messages, false)
       assert {:error, %Ecto.Changeset{valid?: false}} = result
@@ -388,7 +428,7 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
       topic = random_string()
       messages = %{messages: [%{topic: topic, event: "event1"}]}
 
-      reject(&TenantBroadcaster.pubsub_broadcast/5)
+      reject(&TenantBroadcaster.pubsub_broadcast/4)
 
       result = broadcast(nil, tenant, messages, false)
       assert {:error, %Ecto.Changeset{valid?: false}} = result
@@ -398,16 +438,64 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
       topic = random_string()
       messages = %{messages: [%{topic: topic, payload: %{"data" => "test"}}]}
 
-      reject(&TenantBroadcaster.pubsub_broadcast/5)
+      reject(&TenantBroadcaster.pubsub_broadcast/4)
       result = broadcast(nil, tenant, messages, false)
       assert {:error, %Ecto.Changeset{valid?: false}} = result
     end
 
     test "returns changeset error when messages array is empty", %{tenant: tenant} do
       messages = %{messages: []}
-      reject(&TenantBroadcaster.pubsub_broadcast/5)
+      reject(&TenantBroadcaster.pubsub_broadcast/4)
       result = broadcast(nil, tenant, messages, false)
       assert {:error, %Ecto.Changeset{valid?: false}} = result
+    end
+  end
+
+  describe "private-only tenant" do
+    test "refuses the whole batch when one message is public, before it counts", %{tenant: tenant} do
+      tenant = %{tenant | private_only: true}
+
+      messages = %{
+        messages: [
+          %{topic: random_string(), payload: %{"data" => "test1"}, event: "event1", private: true},
+          %{topic: random_string(), payload: %{"data" => "test2"}, event: "event2"}
+        ]
+      }
+
+      reject(&Authorization.get_write_authorizations/3)
+      reject(&GenCounter.add/1)
+      reject(&TenantBroadcaster.pubsub_broadcast/4)
+
+      assert {{:error, :forbidden, "This project only allows private channels"},
+              [{:rejected, :batch_rejected}, {:rejected, :private_only}]} =
+               BatchBroadcast.broadcast(nil, tenant, messages, false)
+    end
+
+    test "refuses public messages from a super user", %{tenant: tenant} do
+      tenant = %{tenant | private_only: true}
+      messages = %{messages: [%{topic: random_string(), payload: %{"data" => "test"}, event: "event1"}]}
+
+      reject(&TenantBroadcaster.pubsub_broadcast/4)
+
+      assert {:error, :forbidden, "This project only allows private channels"} =
+               broadcast(nil, tenant, messages, true)
+    end
+
+    test "broadcasts private messages", %{tenant: tenant} do
+      tenant = %{tenant | private_only: true}
+
+      messages = %{
+        messages: [%{topic: random_string(), payload: %{"data" => "test"}, event: "event1", private: true}]
+      }
+
+      expect(GenCounter, :add, fn _ -> :ok end)
+
+      expect(TenantBroadcaster, :pubsub_broadcast, fn _, topic, _, _ ->
+        assert String.contains?(topic, "-private")
+        :ok
+      end)
+
+      assert {:ok, [:success]} = BatchBroadcast.broadcast(nil, tenant, messages, true)
     end
   end
 
@@ -421,7 +509,7 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
       |> stub(:new, fn _ -> {:ok, nil} end)
       |> stub(:get, fn ^events_per_second_rate -> {:ok, %RateCounter{avg: tenant.max_events_per_second + 1}} end)
 
-      reject(&TenantBroadcaster.pubsub_broadcast/5)
+      reject(&TenantBroadcaster.pubsub_broadcast/4)
 
       result = broadcast(nil, tenant, messages, false)
       assert {:error, :too_many_requests, "You have exceeded your rate limit"} = result
@@ -443,7 +531,7 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
         {:ok, %RateCounter{avg: tenant.max_events_per_second - 5}}
       end)
 
-      reject(&TenantBroadcaster.pubsub_broadcast/5)
+      reject(&TenantBroadcaster.pubsub_broadcast/4)
 
       result = broadcast(nil, tenant, messages, false)
 
@@ -469,7 +557,7 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
       end)
 
       expect(GenCounter, :add, 2, fn ^broadcast_events_key -> :ok end)
-      expect(TenantBroadcaster, :pubsub_broadcast, 2, fn _, _, _, _, _ -> :ok end)
+      expect(TenantBroadcaster, :pubsub_broadcast, 2, fn _, _, _, _ -> :ok end)
 
       assert :ok = broadcast(nil, tenant, messages, false)
     end
@@ -485,7 +573,7 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
         ]
       }
 
-      reject(&TenantBroadcaster.pubsub_broadcast/5)
+      reject(&TenantBroadcaster.pubsub_broadcast/4)
 
       result = broadcast(nil, tenant, messages, false)
 
@@ -501,11 +589,6 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
 
   describe "message persistence" do
     setup %{tenant: tenant} do
-      stub(FeatureFlags, :enabled?, fn
-        "broadcast_persistence", _tenant_id -> true
-        flag, tenant_id -> call_original(FeatureFlags, :enabled?, [flag, tenant_id])
-      end)
-
       {:ok, db_conn} = Database.connect(tenant, "realtime_test", :stop)
       Tenants.create_messages_partitions(db_conn)
 
@@ -532,7 +615,7 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
       messages = %{messages: [%{topic: topic, payload: %{"data" => "x"}, event: "event1", private: true}]}
 
       expect(GenCounter, :add, fn _ -> :ok end)
-      expect(TenantBroadcaster, :pubsub_broadcast, fn _, _, _, _, _ -> :ok end)
+      expect(TenantBroadcaster, :pubsub_broadcast, fn _, _, _, _ -> :ok end)
       expect(Connect, :lookup_or_start_connection, fn _ -> {:ok, db_conn} end)
 
       Authorization
@@ -557,10 +640,10 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
       tenant = %{tenant | suspend: true}
       messages = %{messages: [%{topic: "topic1", payload: %{"data" => "test"}, event: "event1"}]}
 
-      reject(&TenantBroadcaster.pubsub_broadcast/5)
+      reject(&TenantBroadcaster.pubsub_broadcast/4)
 
       assert {:error, :forbidden, "Tenant is suspended"} = broadcast(nil, tenant, messages, false)
-      assert calls(&TenantBroadcaster.pubsub_broadcast/5) == []
+      assert calls(&TenantBroadcaster.pubsub_broadcast/4) == []
     end
 
     test "gracefully handles database connection errors for private messages", %{tenant: tenant} do
@@ -584,7 +667,7 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
 
       expect(Connect, :lookup_or_start_connection, fn _ -> {:error, :connection_failed} end)
 
-      reject(&TenantBroadcaster.pubsub_broadcast/5)
+      reject(&TenantBroadcaster.pubsub_broadcast/4)
 
       messages = %{
         messages: [%{topic: topic, payload: %{"data" => "test"}, event: "event1", private: true}]
@@ -592,14 +675,14 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
 
       assert :ok = broadcast(auth_params, tenant, messages, false)
 
-      assert calls(&TenantBroadcaster.pubsub_broadcast/5) == []
+      assert calls(&TenantBroadcaster.pubsub_broadcast/4) == []
     end
   end
 
   describe "outcomes" do
     test "has one outcome for each message", %{tenant: tenant} do
       expect(GenCounter, :add, 2, fn _ -> :ok end)
-      expect(TenantBroadcaster, :pubsub_broadcast, 2, fn _, _, _, _, _ -> :ok end)
+      expect(TenantBroadcaster, :pubsub_broadcast, 2, fn _, _, _, _ -> :ok end)
 
       messages = %{
         messages: [

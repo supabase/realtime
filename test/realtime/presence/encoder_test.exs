@@ -32,6 +32,12 @@ defmodule Realtime.Presence.EncoderTest do
              }
     end
 
+    test "groups numeric and string keys with the same string representation" do
+      state = Encoder.state([{"r1", 123, %{}}, {"r2", "123", %{}}])
+
+      assert sorted_state(state) == %{"123" => %{metas: [%{phx_ref: "r1"}, %{phx_ref: "r2"}]}}
+    end
+
     test "keeps the entries of different keys apart" do
       state = Encoder.state([{"r1", "alice", %{}}, {"r2", "bob", %{}}])
 
@@ -107,6 +113,15 @@ defmodule Realtime.Presence.EncoderTest do
       assert sorted_diff(diff) == %{
                joins: %{"alice" => %{metas: [%{phx_ref: "r1"}, %{phx_ref: "r2"}]}},
                leaves: %{"alice" => %{metas: [%{phx_ref: "r3"}, %{phx_ref: "r4"}]}}
+             }
+    end
+
+    test "groups joins and leaves by the string representation of each key" do
+      diff = Encoder.diff({[{"r1", true, %{}}, {"r2", "true", %{}}], [{"r3", false, %{}}, {"r4", "false", %{}}]})
+
+      assert sorted_diff(diff) == %{
+               joins: %{"true" => %{metas: [%{phx_ref: "r1"}, %{phx_ref: "r2"}]}},
+               leaves: %{"false" => %{metas: [%{phx_ref: "r3"}, %{phx_ref: "r4"}]}}
              }
     end
 

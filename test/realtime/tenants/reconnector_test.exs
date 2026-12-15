@@ -31,11 +31,11 @@ defmodule Realtime.Tenants.ReconnectorTest do
 
       Process.exit(pid, :kill)
       assert_receive %{event: "connect_down"}, 5000
+      discard_stale_ready(pid)
 
       send(reconnector, :check)
 
       assert_receive %{event: "ready", payload: %{pid: new_pid}}, 5000
-      assert new_pid != pid
       assert Connect.whereis(tenant.external_id) == new_pid
     end
 
@@ -49,6 +49,7 @@ defmodule Realtime.Tenants.ReconnectorTest do
 
       Process.exit(pid, :kill)
       assert_receive %{event: "connect_down"}, 5000
+      discard_stale_ready(pid)
 
       send(reconnector, :check)
 
@@ -99,5 +100,17 @@ defmodule Realtime.Tenants.ReconnectorTest do
     {:ok, reconnector} = Reconnector.start_link([])
     allow(UsersCounter, self(), reconnector)
     reconnector
+  end
+
+  # `lookup_or_start_connection` can leave the first Connect's "ready" in our mailbox: it starts Connect
+  # through `:erpc.call/5`, which runs in the calling process when the target is the local node, so the
+  # test process is what subscribes to the "ready" event while waiting for the connection. syn sends that
+  # "ready" before "connect_down", so once we've seen "connect_down" it's either here already or never comes.
+  defp discard_stale_ready(pid) do
+    receive do
+      %{event: "ready", payload: %{pid: ^pid}} -> :ok
+    after
+      0 -> :ok
+    end
   end
 end

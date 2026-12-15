@@ -10,8 +10,15 @@ defmodule PolicyEval.PolicySet do
 
   These are the things this library doesn't model, checked first, in this order:
 
+    * a setting or a text value of the row isn't valid UTF-8 or contains a NUL byte
+      (`{:unsupported, :invalid_utf8}` for either). Postgres rejects such a value as input, with
+      SQLSTATE 22021 and before it looks at the role or the table. That is an error, and a caller
+      handles an error differently from a denial, so the database gives the answer
     * the role (`env.settings["role"]`) is not one of the profile's `roles`: `{:role, role}`,
       with `:other` for a role that isn't a platform role
+    * the snapshot's `unmodelled_setup` isn't empty: `{:unmodelled_setup, kind}`, with the first
+      entry in sorted order, or `:invalid` if it isn't a list. Before everything else about the
+      table, also before the allow for a role that bypasses RLS
     * RLS is off (`:rls_disabled`) or forced (`:rls_forced`), or the role isn't in the snapshot
       (`{:role_not_in_snapshot, role}`)
     * the role lacks a privilege the operation needs (`{:missing_grant, role, :select | :insert}`):
@@ -91,7 +98,8 @@ defmodule PolicyEval.PolicySet do
   defp run(%Snapshot{profile: %Profile{} = profile} = snapshot, %Env{} = env, operation) do
     role = Map.get(env.settings, "role")
 
-    with :ok <- check_role(role, profile),
+    with :ok <- check_text(env),
+         :ok <- check_role(role, profile),
          :ok <- check_snapshot(snapshot, role, operation),
          policies = Enum.filter(snapshot.policies, &(&1.cmd in commands(operation))),
          :ok <- check_policy_roles(policies, profile),
@@ -111,6 +119,24 @@ defmodule PolicyEval.PolicySet do
     if role in profile.roles, do: :ok, else: {:fallback, {:role, Profile.reported_role(profile, role)}}
   end
 
+  # First of all: Postgres rejects the value before it looks at the role or the table, so also for
+  # a role that bypasses RLS.
+  defp check_text(%Env{settings: settings, row: row}) do
+    if Enum.all?(settings, fn {_name, value} -> postgres_text?(value) end) and
+         Enum.all?(row, fn {_column, value} -> postgres_text?(value) end),
+       do: :ok,
+       else: {:fallback, {:unsupported, :invalid_utf8}}
+  end
+
+  defp postgres_text?({:text, text}), do: postgres_text?(text)
+
+  # :fast_ascii because settings, claims included, are mostly ASCII so on average it's faster.
+  # It never gives a wrong answer, it's just slightly slower in mostly non ascii case.
+  defp postgres_text?(text) when is_binary(text),
+    do: String.valid?(text, :fast_ascii) and :binary.match(text, <<0>>) == :nomatch
+
+  defp postgres_text?(_other), do: true
+
   # The privileges an operation needs. A write is a plain INSERT, see the moduledoc.
   defp grants(:read), do: [:select]
   defp grants(:write), do: [:insert]
@@ -119,6 +145,7 @@ defmodule PolicyEval.PolicySet do
   # bypasses RLS ends the `with` in run/3: no policy applies to it, see "Roles that bypass RLS".
   defp check_snapshot(snapshot, role, operation) do
     cond do
+      snapshot.unmodelled_setup != [] -> {:fallback, {:unmodelled_setup, unmodelled_kind(snapshot.unmodelled_setup)}}
       snapshot.rls_enabled != true -> {:fallback, :rls_disabled}
       snapshot.rls_forced != false -> {:fallback, :rls_forced}
       not is_map_key(snapshot.roles, role) -> {:fallback, {:role_not_in_snapshot, role}}
@@ -127,6 +154,9 @@ defmodule PolicyEval.PolicySet do
       true -> {:fallback, {:bypass_rls, role}}
     end
   end
+
+  defp unmodelled_kind([_ | _] = kinds), do: kinds |> Enum.sort() |> hd()
+  defp unmodelled_kind(_invalid), do: :invalid
 
   # Bypassing RLS skips the policies, not the privileges: Postgres checks those first, for every
   # role, and a missing one raises (42501) instead of denying.

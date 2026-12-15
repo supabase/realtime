@@ -8,6 +8,7 @@ defmodule RealtimeWeb.UserSocket do
 
   alias Realtime.Api.Tenant
   alias Realtime.Database
+  alias Realtime.FeatureFlags
   alias Realtime.GenRpc
   alias Realtime.Tenants
   alias Realtime.TokenBucket
@@ -17,12 +18,12 @@ defmodule RealtimeWeb.UserSocket do
   alias RealtimeWeb.ChannelsAuthorization
   alias RealtimeWeb.RealtimeChannel
   alias RealtimeWeb.RealtimeChannel.Logging
-  alias RealtimeWeb.RealtimeChannel.MessageDispatcher
 
   ## Channels
   channel "realtime:*", RealtimeChannel
 
   @default_log_level :error
+  @heap_shared_binaries_flag "websocket_heap_shared_binaries"
 
   ## Transport callbacks
   #
@@ -32,11 +33,25 @@ defmodule RealtimeWeb.UserSocket do
 
   @impl Phoenix.Socket.Transport
   def init(state) do
-    Process.flag(:max_heap_size, :persistent_term.get({__MODULE__, :websocket_max_heap_size}))
     Process.send_after(self(), {:measure_traffic, 0, 0}, measure_traffic_interval_in_ms())
 
     {:ok, {state, socket}} = super(state)
+    size = :persistent_term.get({__MODULE__, :websocket_max_heap_size})
+    set_max_heap_size(socket.assigns.tenant, size)
+
+    # Phoenix decodes large messages in a separate process capped by max_parse_heap_size
+    state = %{state | max_parse_heap_size: size}
     {:ok, {state, start_no_channels_timer(socket, no_channel_timeout_in_ms())}}
+  end
+
+  # With the flag on, off-heap binaries count toward the limit. A queued message then counts its whole
+  # payload, so a client that reads too slowly is killed once its backlog reaches the limit in bytes
+  defp set_max_heap_size(tenant_id, size) do
+    if FeatureFlags.enabled?(@heap_shared_binaries_flag, tenant_id) do
+      Process.flag(:max_heap_size, %{size: size, kill: true, error_logger: true, include_shared_binaries: true})
+    else
+      Process.flag(:max_heap_size, size)
+    end
   end
 
   @impl Phoenix.Socket.Transport
@@ -71,7 +86,7 @@ defmodule RealtimeWeb.UserSocket do
     %{latest_recv: latest_recv, latest_send: latest_send} =
       collect_traffic_telemetry(
         socket.transport_pid,
-        Map.get(socket.assigns, :tenant),
+        Realtime.Telemetry.tenant_metadata(Map.get(socket.assigns, :tenant), Map.get(socket.assigns, :tenant_region)),
         previous_recv,
         previous_send
       )
@@ -88,6 +103,12 @@ defmodule RealtimeWeb.UserSocket do
     else
       {:ok, {state, clear_no_channels_timer(socket)}}
     end
+  end
+
+  # Phoenix 1.8.16 and later close with 1000 here. 1001 ("Going Away") keeps clients that do not
+  # reconnect after a 1000 close
+  def handle_info(%Phoenix.Socket.Broadcast{event: "disconnect"}, state) do
+    {:stop, {:shutdown, :disconnected}, 1001, state}
   end
 
   # The only messages that remove channels: a channel exiting or a channel closing
@@ -112,9 +133,13 @@ defmodule RealtimeWeb.UserSocket do
     Logger.metadata(external_id: external_id, project: external_id)
     Logger.put_process_level(self(), log_level)
 
+    # The tenant is read before the `with`, so the errors below already have the region for their metric.
+    tenant_result = Tenants.Cache.fetch_tenant_by_external_id(external_id)
+
     socket =
       socket
       |> assign(:tenant, external_id)
+      |> assign(:tenant_region, tenant_region(tenant_result))
       |> assign(:log_level, log_level)
       |> assign(:access_token, token)
 
@@ -123,7 +148,7 @@ defmodule RealtimeWeb.UserSocket do
             jwt_secret: jwt_secret,
             jwt_jwks: jwt_jwks,
             suspend: false
-          } = tenant} <- Tenants.Cache.fetch_tenant_by_external_id(external_id),
+          } = tenant} <- tenant_result,
          {:ok, token} <- validate_token(token),
          jwt_secret_dec <- Tenant.decrypt_jwt_secret(jwt_secret),
          {:ok, claims} <- ChannelsAuthorization.authorize_conn(token, jwt_secret_dec, jwt_jwks, external_id),
@@ -133,6 +158,7 @@ defmodule RealtimeWeb.UserSocket do
         jwt_secret: jwt_secret,
         jwt_jwks: jwt_jwks,
         tenant: external_id,
+        tenant_region: socket.assigns.tenant_region,
         log_level: log_level,
         tenant_token: token,
         headers: opts.x_headers
@@ -140,7 +166,7 @@ defmodule RealtimeWeb.UserSocket do
 
       assigns = Map.from_struct(assigns)
 
-      {:ok, socket |> assign(assigns) |> put_join_bucket(tenant) |> put_broadcast_bucket()}
+      {:ok, socket |> assign(assigns) |> put_join_bucket(tenant) |> put_broadcast_bucket() |> put_persist_bucket()}
     else
       {:error, :tenant_not_found} ->
         log_error("TenantNotFound", "Tenant not found: #{external_id}")
@@ -241,6 +267,10 @@ defmodule RealtimeWeb.UserSocket do
     end
   end
 
+  # The value of the `tenant_region` metric label, kept in the assigns for the events of the socket and its channels.
+  defp tenant_region({:ok, %Tenant{} = tenant}), do: Realtime.Telemetry.tenant_region(tenant)
+  defp tenant_region(_), do: nil
+
   defp validate_token(token) when is_binary(token), do: {:ok, token}
   defp validate_token(_), do: {:error, :missing_api_key}
 
@@ -261,6 +291,13 @@ defmodule RealtimeWeb.UserSocket do
     bucket = TokenBucket.per_second(config[:burst], config[:per_second])
 
     %{socket | private: Map.put(socket.private, :broadcast_bucket, bucket)}
+  end
+
+  defp put_persist_bucket(socket) do
+    config = Application.fetch_env!(:realtime, :client_persist_rate_limit)
+    bucket = TokenBucket.per_second(config[:burst], config[:per_second])
+
+    %{socket | private: Map.put(socket.private, :persist_bucket, bucket)}
   end
 
   defp connect_error(reason) do
@@ -307,10 +344,10 @@ defmodule RealtimeWeb.UserSocket do
   defp put_channels_count(%{assigns: %{channels_count: count}} = socket, count), do: socket
   defp put_channels_count(socket, count), do: assign(socket, :channels_count, count)
 
-  defp collect_traffic_telemetry(nil, _tenant_external_id, previous_recv, previous_send),
+  defp collect_traffic_telemetry(nil, _tenant_metadata, previous_recv, previous_send),
     do: %{latest_recv: previous_recv, latest_send: previous_send}
 
-  defp collect_traffic_telemetry(transport_pid, tenant_external_id, previous_recv, previous_send) do
+  defp collect_traffic_telemetry(transport_pid, tenant_metadata, previous_recv, previous_send) do
     %{send_oct: latest_send, recv_oct: latest_recv} =
       transport_pid
       |> Process.info(:links)
@@ -331,8 +368,8 @@ defmodule RealtimeWeb.UserSocket do
     send_delta = max(0, latest_send - previous_send)
     recv_delta = max(0, latest_recv - previous_recv)
 
-    :telemetry.execute([:realtime, :channel, :output_bytes], %{size: send_delta}, %{tenant: tenant_external_id})
-    :telemetry.execute([:realtime, :channel, :input_bytes], %{size: recv_delta}, %{tenant: tenant_external_id})
+    :telemetry.execute([:realtime, :channel, :output_bytes], %{size: send_delta}, tenant_metadata)
+    :telemetry.execute([:realtime, :channel, :input_bytes], %{size: recv_delta}, tenant_metadata)
 
     %{latest_recv: latest_recv, latest_send: latest_send}
   end
@@ -355,8 +392,7 @@ defmodule RealtimeWeb.UserSocket do
     Phoenix.PubSub.broadcast!(
       Realtime.PubSub,
       "realtime:operations:" <> tenant_external_id,
-      @disconnect_msg,
-      MessageDispatcher
+      @disconnect_msg
     )
 
     Phoenix.PubSub.broadcast(Realtime.PubSub, subscribers_id(tenant_external_id), :socket_drain)
@@ -384,8 +420,7 @@ defmodule RealtimeWeb.UserSocket do
     Phoenix.PubSub.local_broadcast(
       Realtime.PubSub,
       "realtime:operations:" <> tenant_external_id,
-      @disconnect_msg,
-      MessageDispatcher
+      @disconnect_msg
     )
 
     Phoenix.PubSub.local_broadcast(Realtime.PubSub, subscribers_id(tenant_external_id), :socket_drain)

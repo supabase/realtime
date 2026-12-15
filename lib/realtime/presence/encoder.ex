@@ -48,7 +48,7 @@ defmodule Realtime.Presence.Encoder do
       fn {reference, key, meta}, acc ->
         meta = map_meta(meta, reference)
 
-        Map.update(acc, key, %{metas: [meta]}, fn entry ->
+        Map.update(acc, to_string(key), %{metas: [meta]}, fn entry ->
           %{entry | metas: [meta | entry.metas]}
         end)
       end

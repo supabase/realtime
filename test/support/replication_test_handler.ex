@@ -12,7 +12,6 @@ defmodule Replication.TestHandler do
     reply =
       case parse(message) do
         %KeepAlive{reply: :now, wal_end: wal_end} ->
-          wal_end = wal_end + 1
           standby(wal_end, wal_end, wal_end, :now)
 
         _ ->

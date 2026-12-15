@@ -29,7 +29,13 @@ defmodule Rollcall.Tracker.View do
   """
   @spec new() :: t()
   def new do
-    :ets.new(:view, [:ordered_set, :protected, read_concurrency: true, write_concurrency: :auto])
+    :ets.new(:view, [
+      :ordered_set,
+      :protected,
+      read_concurrency: true,
+      write_concurrency: :auto,
+      decentralized_counters: false
+    ])
   end
 
   @doc """
@@ -152,7 +158,10 @@ defmodule Rollcall.Tracker.View do
   Raises when a leave has no entry.
   """
   @spec write(t(), Changes.t()) :: CommittedChanges.t()
-  def write(table, %Changes{joins: joins, leaves: leaves}) do
+  def write(table, changes) do
+    leaves = Changes.leaves(changes)
+    joins = Changes.joins(changes)
+
     left =
       for id <- leaves do
         {partition, ref} = id

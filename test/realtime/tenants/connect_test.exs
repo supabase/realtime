@@ -27,22 +27,6 @@ defmodule Realtime.Tenants.ConnectTest do
     %{tenant: tenant}
   end
 
-  # True once no further replication connection can start on the server: every WAL
-  # sender is in use or every replication slot exists.
-  defp wal_budget_spent?(conn) do
-    %{rows: [[spent?]]} =
-      Postgrex.query!(
-        conn,
-        """
-        SELECT (SELECT count(*) FROM pg_stat_replication) >= current_setting('max_wal_senders')::int
-            OR (SELECT count(*) FROM pg_replication_slots) >= current_setting('max_replication_slots')::int
-        """,
-        []
-      )
-
-    spent?
-  end
-
   defp assert_process_down(pid, timeout \\ 100, reason \\ nil) do
     ref = Process.monitor(pid)
 
@@ -69,6 +53,18 @@ defmodule Realtime.Tenants.ConnectTest do
       # Temporary process must not be registered in syn at any point after it dies, so assert the
       # absence holds.
       assert_always is_nil(Connect.whereis(tenant.external_id)), timeout: 1_000, interval: 50
+    end
+  end
+
+  describe "process labels" do
+    test "labels Connect and the replication connection with the tenant", %{tenant: tenant} do
+      tenant_id = tenant.external_id
+      assert {:ok, _} = Connect.lookup_or_start_connection(tenant_id)
+
+      assert :proc_lib.get_label(Connect.whereis(tenant_id)) == {Connect, tenant_id}
+
+      assert_eventually ReplicationConnection.whereis(tenant_id), @replication_wait
+      assert :proc_lib.get_label(ReplicationConnection.whereis(tenant_id)) == {ReplicationConnection, tenant_id}
     end
   end
 

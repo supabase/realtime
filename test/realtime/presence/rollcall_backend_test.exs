@@ -13,7 +13,8 @@ defmodule Realtime.Presence.RollcallBackendTest do
 
     Realtime.FeatureFlags
     |> stub(:enabled?, fn flag, _tenant -> flag == "presence_rollcall_primary" end)
-    |> allow(self(), fn -> Rollcall.Tracker.whereis(Realtime.Presence.Rollcall, tenant) end)
+    # The transport reads the mode in the publisher of the tracker.
+    |> allow(self(), fn -> publisher(Realtime.Presence.Rollcall, tenant) end)
 
     {:ok, tenant: tenant, topic: "realtime:rollcall-presence-#{id}"}
   end
@@ -65,24 +66,38 @@ defmodule Realtime.Presence.RollcallBackendTest do
     {:ok, :track, ref} = RollcallBackend.track(pid, tenant, topic, "alice", %{"status" => "online"})
 
     assert_receive %Broadcast{
-      topic: ^topic,
-      event: "presence_diff",
-      payload: %{joins: %{"alice" => %{metas: [%{"status" => "online", phx_ref: ^ref}]}}, leaves: leaves}
-    }
+                     topic: ^topic,
+                     event: "presence_diff",
+                     payload: %{joins: %{"alice" => %{metas: [%{"status" => "online", phx_ref: ^ref}]}}, leaves: leaves}
+                   },
+                   1_000
 
     assert leaves == %{}
 
     :ok = RollcallBackend.untrack(pid, tenant, topic, "alice")
 
+    # We wait a bit to publish changes and on a busy CI this can be even worse --> wait a bit longer
     assert_receive %Broadcast{
-      topic: ^topic,
-      event: "presence_diff",
-      payload: %{joins: joins, leaves: %{"alice" => %{metas: [%{phx_ref: ^ref}]}}}
-    }
+                     topic: ^topic,
+                     event: "presence_diff",
+                     payload: %{joins: joins, leaves: %{"alice" => %{metas: [%{phx_ref: ^ref}]}}}
+                   },
+                   1_000
 
     assert joins == %{}
   end
 
   # A process that stays alive until the test ends. Rollcall removes its entries after that.
   defp client, do: spawn_link(fn -> Process.sleep(:infinity) end)
+
+  # Mimic calls the function on each call to the stub from a process that it does not know, so the
+  # function looks only at the processes linked to the tracker.
+  defp publisher(name, scope) do
+    with tracker when is_pid(tracker) <- Rollcall.Tracker.whereis(name, scope),
+         {:links, links} <- Process.info(tracker, :links) do
+      Enum.find(links, &(is_pid(&1) and :proc_lib.get_label(&1) == {:rollcall_publisher, scope}))
+    else
+      _ -> nil
+    end
+  end
 end

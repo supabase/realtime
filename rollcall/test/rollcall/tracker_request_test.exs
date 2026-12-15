@@ -3,6 +3,8 @@ defmodule Rollcall.TrackerRequestTest do
   use Rollcall.Case, async: false
   use Rollcall.TraceHelpers
 
+  import Mox, only: [expect: 4]
+  import Rollcall.MockTransportHelpers, only: [mock_transport: 1]
   import Rollcall.NetworkHelpers
   import Rollcall.Tracker.Messages, only: [diff: 5, kind: 1, request: 1, snapshot: 3, stamp: 2, wire_entry: 4]
 
@@ -20,6 +22,8 @@ defmodule Rollcall.TrackerRequestTest do
   @request_sent :rollcall_tracker_request_sent
   @reply_sent :rollcall_tracker_reply_sent
   @peer_message :rollcall_tracker_peer_message
+
+  setup :mock_transport
 
   setup %{scope: scope} do
     network = start_network()
@@ -62,6 +66,21 @@ defmodule Rollcall.TrackerRequestTest do
       assert :request in kinds(receive_messages(probe, 2))
     end
 
+    test "sends no request to a peer that the tick purges", %{scope: scope, network: network, probe: probe} do
+      tracker = start_node(scope, network, @node_a, silence_threshold: 2)
+      make_behind(tracker, probe)
+
+      # The first tick keeps the peer, so it sends the heartbeat and the request.
+      tick(tracker)
+      assert :request in kinds(receive_messages(probe, 2))
+
+      # The second tick purges the peer, so it sends the heartbeat only.
+      tick(tracker)
+
+      assert kind(receive_message(probe)) in [:snapshot, :diff]
+      refute_receive {:in_memory, _scope, _node, _message}, 50
+    end
+
     test "sends no request after a snapshot of the peer cleared behind", %{
       scope: scope,
       network: network,
@@ -81,7 +100,7 @@ defmodule Rollcall.TrackerRequestTest do
           receive_message(probe)
         end,
         fn heartbeat, trace ->
-          assert kind(heartbeat) == :snapshot
+          assert kind(heartbeat) in [:snapshot, :diff]
           refute_receive {:in_memory, _scope, _node, _message}, 50
 
           assert [%{behind: true}, %{behind: false}] = expect_events(trace, @peer_message, scope, 2)
@@ -119,7 +138,8 @@ defmodule Rollcall.TrackerRequestTest do
           assert stamp == {:stamp, tracker_state(tracker).incarnation, 1}
           assert entries == [wire_entry("partition", ref, "key", %{a: 1})]
 
-          assert [%{node: @probe, version: 1, refs: [^ref]}] = expect_events(trace, @reply_sent, scope, 1)
+          assert [%{node: @probe, version: 1, refs: [^ref], trigger: :request}] =
+                   expect_events(trace, @reply_sent, scope, 1)
         end
       )
     end
@@ -144,21 +164,21 @@ defmodule Rollcall.TrackerRequestTest do
     # The transport never delivers a message to its own node, but the tracker guards against it. A reply
     # to the local node would only come back as a message that the tracker drops.
     test "gets no reply", %{scope: scope, rollcall: rollcall} do
+      # The mock allows one `send_to/3`: the reply to the remote node. A second call raises in the
+      # tracker, so the test fails when the tracker replies to the local node.
+      expect(Rollcall.MockTransport, :send_to, 1, fn _state, @probe, {:snapshot, _origin, _stamp, []} -> :ok end)
+
       tracker =
         start_supervised!(
           {Rollcall.Tracker,
-           {scope,
-            name: rollcall, heartbeat_period_in_ms: :manual, transport: {Rollcall.Transport.Recording, to: self()}}}
+           {scope, name: rollcall, heartbeat_period_in_ms: :manual, transport: {Rollcall.MockTransport, []}}}
         )
 
-      # A request from a remote node gets a reply. This shows that the transport reports its messages.
       send(tracker, {:deliver, scope, request(Rollcall.TrackerHelpers.remote_pid(@probe, 1))})
-      assert_receive {:sent_to, @probe, {:snapshot, _origin, _stamp, []}}
+      sync(tracker)
 
       send(tracker, {:deliver, scope, request(self())})
       sync(tracker)
-
-      refute_receive {:sent_to, _node, _message}, 50
     end
   end
 
@@ -197,8 +217,33 @@ defmodule Rollcall.TrackerRequestTest do
       send_from_probe(probe, request(self()))
       sync(tracker)
 
-      assert_receive {:telemetry, ^reply_send, %{entries: 2, duration: duration}, %{scope: ^scope, node: @probe}}
+      assert_receive {:telemetry, ^reply_send, %{entries: 2, duration: duration},
+                      %{scope: ^scope, node: @probe, trigger: :request}}
+
       assert is_integer(duration) and duration >= 0
+    end
+
+    test "a targeted snapshot emits a reply event with the trigger tick", %{
+      scope: scope,
+      network: network,
+      probe: probe
+    } do
+      reply_send = Rollcall.Metrics.tracker_reply_send()
+      tracker = start_node(scope, network, @node_a)
+      client = start_client()
+      track(tracker, client, "partition", "key_1")
+      tick(tracker)
+
+      # The reply is after the last heartbeat and before a second change.
+      track(tracker, client, "partition", "key_2")
+      send_from_probe(probe, request(self()))
+      sync(tracker)
+      assert_receive {:telemetry, ^reply_send, _measurements, %{trigger: :request}}
+
+      track(tracker, client, "partition", "key_3")
+      tick(tracker)
+
+      assert_receive {:telemetry, ^reply_send, %{entries: 3}, %{scope: ^scope, node: @probe, trigger: :tick}}
     end
   end
 

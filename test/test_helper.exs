@@ -81,6 +81,11 @@ exclude =
   Enum.reject(
     [
       :failing,
+      # Phoenix.PubSubTest (shared adapter suite) asserts the PG2 worker names in :persistent_term.
+      # Realtime.GenRpcPubSub names its workers differently. Realtime.GenRpcPubSubTest has its own
+      # copies of these two tests with our names.
+      {:test, "test PubSub pool size can be configured separately from the Registry partitions"},
+      {:test, "test Registry partitions are configured with the same pool size as PubSub if not specified"},
       requires_pg_140006,
       requires_pg_150000,
       requires_pgdelta_shadow_cleanup,
@@ -204,10 +209,14 @@ for tenant <- Api.list_tenants(), do: Api.delete_tenant_by_external_id(tenant.ex
 # to Phoenix in the middle of the test. An entry with no expiry is never refilled, so the flags are
 # in the cache with no expiry. The insert does not use `Api.upsert_feature_flag/1`, because that
 # function updates the cache with a cast that lands later and gives the entry an expiry again.
-for name <- ["presence_rollcall_primary", "presence_rollcall_shadow"] do
+for {name, enabled} <- [
+      {"presence_rollcall_primary", false},
+      {"presence_rollcall_shadow", false},
+      {"broadcast_persistence", true}
+    ] do
   {:ok, flag} =
     %Realtime.Api.FeatureFlag{}
-    |> Realtime.Api.FeatureFlag.changeset(%{name: name, enabled: false})
+    |> Realtime.Api.FeatureFlag.changeset(%{name: name, enabled: enabled})
     |> Realtime.Repo.insert(
       on_conflict: {:replace, [:enabled, :rollout_percentage, :bucket_key, :updated_at]},
       conflict_target: :name,
@@ -227,12 +236,14 @@ Mimic.copy(Extensions.PostgresCdcRls)
 Mimic.copy(Extensions.PostgresCdcRls.Replications)
 Mimic.copy(Extensions.PostgresCdcRls.Subscriptions)
 Mimic.copy(Forum.Muster)
+Mimic.copy(LogflareApiClient)
 Mimic.copy(Realtime.Database)
 Mimic.copy(Realtime.Messages)
 Mimic.copy(Realtime.FeatureFlags)
 Mimic.copy(Realtime.GenCounter)
 Mimic.copy(Realtime.GenRpc)
 Mimic.copy(Realtime.Nodes)
+Mimic.copy(Realtime.Presence)
 Mimic.copy(Realtime.Presence.Comparison)
 Mimic.copy(Realtime.Presence.PhoenixBackend)
 Mimic.copy(Realtime.Presence.Rollcall)
@@ -252,9 +263,11 @@ Mimic.copy(Realtime.Tenants.PolicyEvalEnv)
 Mimic.copy(Realtime.Tenants.PolicyEvalLoader)
 Mimic.copy(Realtime.UsersCounter)
 Mimic.copy(RealtimeWeb.ChannelsAuthorization)
+Mimic.copy(RealtimeWeb.ErrorCatalog)
 Mimic.copy(RealtimeWeb.Presence)
 Mimic.copy(RealtimeWeb.Endpoint)
 Mimic.copy(RealtimeWeb.JwtVerification)
+Mimic.copy(RealtimeWeb.JwtVerification.Config)
 Mimic.copy(RealtimeWeb.TenantBroadcaster)
 Mimic.copy(RealtimeWeb.UserSocket)
 Mimic.copy(NimbleZTA.Cloudflare)

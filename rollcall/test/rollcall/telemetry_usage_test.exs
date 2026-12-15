@@ -1,6 +1,8 @@
 defmodule Rollcall.TelemetryUsageTest do
   use Rollcall.Case, async: true
 
+  import Mox, only: [stub: 3]
+  import Rollcall.MockTransportHelpers, only: [mock_transport: 1]
   import Rollcall.NetworkHelpers, only: [start_client: 0, track: 4, tick: 1]
   import Rollcall.TrackerHelpers
   import Rollcall.Tracker.Messages, only: [snapshot: 3, stamp: 2, wire_entry: 4]
@@ -15,6 +17,8 @@ defmodule Rollcall.TelemetryUsageTest do
 
   @node_a :a@host
   @threshold 3
+
+  setup :mock_transport
 
   setup %{scope: scope} do
     id = {__MODULE__, make_ref()}
@@ -95,6 +99,39 @@ defmodule Rollcall.TelemetryUsageTest do
       [{^tracker, view}] = Registry.lookup(rollcall, scope)
       expected = :ets.info(view, :memory) * :erlang.system_info(:wordsize)
       assert_receive {:telemetry, @usage, %{ets_bytes: ^expected}, %{scope: ^scope}}
+    end
+  end
+
+  describe "publisher_bytes" do
+    test "is the memory of the publisher, with the diffs that wait in its mailbox", %{
+      scope: scope,
+      rollcall: rollcall
+    } do
+      # The first `publish/3` sends `{:blocked, publisher}` to the test and never returns. The
+      # changes after it wait in the mailbox of the publisher.
+      test = self()
+
+      stub(Rollcall.MockTransport, :publish, fn _scope, _partition, _diff ->
+        send(test, {:blocked, self()})
+        Process.sleep(:infinity)
+      end)
+
+      tracker =
+        start_supervised!(
+          {Rollcall.Tracker,
+           {scope, name: rollcall, heartbeat_period_in_ms: :manual, transport: {Rollcall.MockTransport, []}}}
+        )
+
+      track(tracker, start_client(), "partition", "key_1")
+      assert_receive {:blocked, publisher}
+      deliver(tracker, scope, snapshot(remote_pid(@node_a, 1), stamp(1, 1), entries(1..200)))
+
+      tick(tracker)
+
+      # The publisher waits in `publish/3`, so its memory does not change after the tick.
+      {:memory, expected} = Process.info(publisher, :memory)
+      assert {:message_queue_len, 1} = Process.info(publisher, :message_queue_len)
+      assert_receive {:telemetry, @usage, %{publisher_bytes: ^expected}, %{scope: ^scope}}
     end
   end
 

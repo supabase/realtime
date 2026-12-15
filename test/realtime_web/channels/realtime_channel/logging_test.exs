@@ -163,17 +163,38 @@ defmodule RealtimeWeb.RealtimeChannel.LoggingTest do
 
   test "emits telemetry for  errors with tenant metadata" do
     tenant_id = random_string()
-    socket = %{assigns: %{log_level: :error, tenant: tenant_id, access_token: "test_token"}}
+    assigns = %{log_level: :error, tenant: tenant_id, tenant_region: "us-east-1", access_token: "test_token"}
+    socket = %{assigns: assigns}
     error = "TestError"
 
     assert Logging.maybe_log_error(socket, error, "test error") == {:error, %{reason: "#{error}: test error"}}
-    assert_receive {[:realtime, :channel, :error], %{count: 1}, %{code: ^error, tenant: ^tenant_id}}
+
+    assert_receive {[:realtime, :channel, :error], %{count: 1},
+                    %{code: ^error, tenant: ^tenant_id, tenant_region: "us-east-1"}}
 
     assert Logging.maybe_log_warning(socket, error, "test error") == {:error, %{reason: "#{error}: test error"}}
     refute_receive {[:realtime, :channel, :error], %{count: 1}, %{code: ^error, tenant: ^tenant_id}}
 
     assert Logging.maybe_log_info(socket, "test error") == :ok
     refute_receive {[:realtime, :channel, :error], %{count: 1}, %{code: ^error, tenant: ^tenant_id}}
+  end
+
+  test "emits telemetry with tenant metadata for a throttled error that is not logged" do
+    tenant_id = random_string()
+    assigns = %{log_level: :error, tenant: tenant_id, tenant_region: "us-east-1", access_token: "test_token"}
+    socket = %{assigns: assigns}
+    error = "ThrottledTestError"
+
+    capture_log(fn -> Logging.maybe_log_error(socket, error, "first", throttle: {1, 60_000}) end)
+
+    assert_receive {[:realtime, :channel, :error], %{count: 1},
+                    %{code: ^error, tenant: ^tenant_id, tenant_region: "us-east-1"}}
+
+    log = capture_log(fn -> Logging.maybe_log_error(socket, error, "second", throttle: {1, 60_000}) end)
+    refute log =~ "second"
+
+    assert_receive {[:realtime, :channel, :error], %{count: 1},
+                    %{code: ^error, tenant: ^tenant_id, tenant_region: "us-east-1"}}
   end
 
   test "logs include JWT claims in metadata", %{tenant: tenant} do

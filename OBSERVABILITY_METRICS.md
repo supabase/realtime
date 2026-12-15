@@ -59,7 +59,7 @@ scrape_configs:
 
 Metrics are classified by their scope to help you understand what they measure:
 
-- **Per-Tenant**: Metrics tagged with a `tenant` label measure activity scoped to individual tenants. Exposed on `/tenant-metrics`.
+- **Per-Tenant**: Metrics tagged with a `tenant` label measure activity scoped to individual tenants. Each of them also has a `tenant_region` label: the region of the tenant database. If the tenant has no region, the value is `unknown`. Exposed on `/tenant-metrics`.
 - **Global Aggregate**: Metrics prefixed with `realtime_channel_global_*` or `realtime_connections_global_*` aggregate tenant data without the `tenant` label, suitable for cluster-wide dashboards. Exposed on `/metrics`.
 - **Per-Node**: Metrics measure activity on the current Realtime node. Without explicit per-node indication, assume metrics apply to the local node.
 - **BEAM/Erlang VM**: Metrics prefixed with `beam_*` and `phoenix_*` expose Erlang runtime internals. Exposed on `/metrics`.
@@ -124,6 +124,8 @@ These metrics measure end-to-end latency and processing performance across diffe
 | `realtime_tenants_broadcast_from_database_latency_committed_at_bucket` | Histogram | Time from database commit to client broadcast per tenant.                                                        | **Per-Tenant**   | `/tenant-metrics` |
 | `realtime_tenants_broadcast_from_database_latency_inserted_at_bucket`  | Histogram | Alternative latency using insert timestamp per tenant.                                                           | **Per-Tenant**   | `/tenant-metrics` |
 | `realtime_tenants_replay_bucket`                                       | Histogram | Broadcast replay latency per tenant.                                                                             | **Per-Tenant**   | `/tenant-metrics` |
+| `realtime_broadcast_delivery_latency_bucket`                           | Histogram | Time in milliseconds from publishing a tenant broadcast to its dispatch to subscriber sockets, sampled by `BROADCAST_LATENCY_SAMPLE_RATE`; tagged by `origin` (`local`/`remote`). | Global Aggregate | `/metrics`        |
+| `realtime_broadcast_delivery_discarded`                                | Counter   | Broadcast delivery latency samples dropped as `negative` (clock difference), tagged by `origin` and `reason`.      | Global Aggregate | `/metrics`        |
 | `realtime_presence_notify_latency_bucket`                              | Histogram | Time from a presence `track` to each other subscriber being sent the `presence_diff`, sampled; tagged by `action`, `origin` (`local`/`remote`), `path` and `implementation`. | Global Aggregate | `/metrics`        |
 | `realtime_presence_track_duration_bucket`                              | Histogram | Time for a client's presence `track`, `untrack`, or `update` call on the presence shard, tagged by `action`, `result` (`ok`/`error`/`exit`) and `reason`. | Global Aggregate | `/metrics`        |
 | `realtime_presence_notify_discarded`                                   | Counter   | Presence latency observations dropped as `negative` (clock skew) or `stale` (replayed join), tagged by `reason`.                  | Global Aggregate | `/metrics`        |
@@ -160,7 +162,6 @@ These metrics cover the Postgres Changes subscription pooler per tenant: the wor
 | `realtime_replication_poller_query_exception_total`   | Counter | How many of the tenant's polls failed reading changes from the slot, tagged by `reason`.     | **Per-Tenant** | `/tenant-metrics` |
 | `realtime_replication_poller_prepare_exception_total` | Counter | How many of the tenant's attempts to prepare the replication slot for polling failed.        | **Per-Tenant** | `/tenant-metrics` |
 | `realtime_replication_poller_changes_dispatch`        | Counter | Number of Postgres Changes rows the poller broadcast to subscribers.                         | **Per-Tenant** | `/tenant-metrics` |
-| `realtime_replication_poller_changes_skip`            | Counter | Number of Postgres Changes rows skipped without broadcasting, tagged by `reason`.            | **Per-Tenant** | `/tenant-metrics` |
 | `realtime_subscriptions_manager_dead_pid`             | Counter | Not-alive subscriber pids the manager handled, tagged by `reason`: `phantom` or `not_found`. | **Per-Tenant** | `/tenant-metrics` |
 
 ## Rollcall Metrics
@@ -177,7 +178,7 @@ These metrics come from the telemetry events of Rollcall, the presence tracker. 
 | `realtime_rollcall_peer_observations_overdue`  | Counter   | Peer observations where the peer holds entries and missed a heartbeat. | Global Aggregate | `/metrics` |
 | `realtime_rollcall_heartbeat_send_duration_bucket` | Histogram | Time that a Rollcall tracker spends to send a heartbeat, in microseconds, tagged by the `kind` of the message (`snapshot` or `diff`). It builds the message and calls the transport. It does not wait for an answer from a peer. | Global Aggregate | `/metrics` |
 | `realtime_rollcall_heartbeat_apply_duration_bucket` | Histogram | Time that a Rollcall tracker spends to apply a message from a peer, in microseconds, tagged by the `kind` of the message (`snapshot`, `diff` or `request`). It changes the peer record, the replica and the view, and does not include the publish. | Global Aggregate | `/metrics` |
-| `realtime_rollcall_heartbeat_send_entries_bucket` | Histogram | The entries in each heartbeat that a Rollcall tracker sends, tagged by the `kind` of the message (`snapshot` or `diff`). A snapshot holds all the local entries of the tracker. The bucket bounds are half an entry above a value, so an empty heartbeat is in the `le="0.5"` bucket. | Global Aggregate | `/metrics` |
+| `realtime_rollcall_heartbeat_send_entries_bucket` | Histogram | The entries in each heartbeat that a Rollcall tracker sends, tagged by the `kind` of the message (`snapshot` or `diff`). A snapshot holds all the local entries of the tracker. A diff holds its joins and its leaves. The bucket bounds are half an entry above a value, so an empty heartbeat is in the `le="0.5"` bucket. | Global Aggregate | `/metrics` |
 | `realtime_rollcall_publish_entries`            | Counter   | The joins and the leaves that Rollcall trackers publish, tagged by `source`: `local` (clients), `peer` (a message from a peer) or `purge` (a peer that was purged). | Global Aggregate | `/metrics` |
 | `realtime_rollcall_publish_duration_bucket`    | Histogram | Time of one call that publishes the changes of a Rollcall partition, in microseconds, tagged by `source` (`local`, `peer` or `purge`). It depends on the subscribers of the partition. | Global Aggregate | `/metrics` |
 | `realtime_rollcall_tracker_entries_bucket` | Histogram | The entries in the view of a Rollcall tracker, counted at each tick: the local entries plus the entries of the peers. The bucket bounds are half an entry above a value, so an empty view is in the `le="0.5"` bucket. | Global Aggregate | `/metrics` |
