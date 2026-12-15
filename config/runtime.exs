@@ -680,7 +680,9 @@ end
 if config_env() != :test do
   case dashboard_auth do
     "zta" ->
-      config :realtime, dashboard_auth: :zta
+      config :realtime,
+        dashboard_auth: :zta,
+        dashboard_zta_audiences: System.fetch_env!("CF_ACCESS_AUD") |> String.split(",", trim: true)
 
     _ ->
       config :realtime,
