@@ -4,7 +4,7 @@ defmodule Realtime.MixProject do
   def project do
     [
       app: :realtime,
-      version: "2.190.17",
+      version: "2.190.20",
       elixir: "~> 1.19",
       elixirc_paths: elixirc_paths(Mix.env()),
       compilers: [:phoenix_live_view] ++ Mix.compilers(),
@@ -16,13 +16,7 @@ defmodule Realtime.MixProject do
       test_coverage: [tool: ExCoveralls],
       hex: [
         # Can be overridden via `HEX_COOLDOWN=0d` should you want to, see DEVELOPERS.md#dependency-cooldown
-        cooldown: "7d",
-        # CVE-2026-129344: Realtime dispatches broadcasts with its own MessageDispatcher, not Phoenix's.
-        # It does not send binary UserBroadcasts to V1 clients and contains encode errors per subscriber.
-        # See "dispatches binary UserBroadcast to V1 & V2 Serializers" in message_dispatcher_test.exs.
-        # CVE-2026-121807: mitigated, not fixed, until we upgrade Phoenix. /live caps its frame size,
-        # and UserSocket's max_heap_size kills a /socket process whose message decode gets too large.
-        ignore_advisories: ["CVE-2026-121807", "CVE-2026-128361", "CVE-2026-129344"]
+        cooldown: "7d"
       ],
       releases: [
         realtime: [

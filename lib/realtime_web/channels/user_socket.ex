@@ -36,15 +36,17 @@ defmodule RealtimeWeb.UserSocket do
     Process.send_after(self(), {:measure_traffic, 0, 0}, measure_traffic_interval_in_ms())
 
     {:ok, {state, socket}} = super(state)
-    set_max_heap_size(socket.assigns.tenant)
+    size = :persistent_term.get({__MODULE__, :websocket_max_heap_size})
+    set_max_heap_size(socket.assigns.tenant, size)
+
+    # Phoenix decodes large messages in a separate process capped by max_parse_heap_size
+    state = %{state | max_parse_heap_size: size}
     {:ok, {state, start_no_channels_timer(socket, no_channel_timeout_in_ms())}}
   end
 
   # With the flag on, off-heap binaries count toward the limit. A queued message then counts its whole
   # payload, so a client that reads too slowly is killed once its backlog reaches the limit in bytes
-  defp set_max_heap_size(tenant_id) do
-    size = :persistent_term.get({__MODULE__, :websocket_max_heap_size})
-
+  defp set_max_heap_size(tenant_id, size) do
     if FeatureFlags.enabled?(@heap_shared_binaries_flag, tenant_id) do
       Process.flag(:max_heap_size, %{size: size, kill: true, error_logger: true, include_shared_binaries: true})
     else
@@ -101,6 +103,12 @@ defmodule RealtimeWeb.UserSocket do
     else
       {:ok, {state, clear_no_channels_timer(socket)}}
     end
+  end
+
+  # Phoenix 1.8.16 and later close with 1000 here. 1001 ("Going Away") keeps clients that do not
+  # reconnect after a 1000 close
+  def handle_info(%Phoenix.Socket.Broadcast{event: "disconnect"}, state) do
+    {:stop, {:shutdown, :disconnected}, 1001, state}
   end
 
   # The only messages that remove channels: a channel exiting or a channel closing
