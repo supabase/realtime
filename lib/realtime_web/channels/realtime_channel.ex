@@ -34,6 +34,7 @@ defmodule RealtimeWeb.RealtimeChannel do
   alias RealtimeWeb.ChannelsAuthorization
   alias RealtimeWeb.ErrorCatalog
   alias RealtimeWeb.RealtimeChannel.AccessTokenErrors
+  alias RealtimeWeb.RealtimeChannel.BroadcastErrors
   alias RealtimeWeb.RealtimeChannel.BroadcastHandler
   alias RealtimeWeb.RealtimeChannel.FastlaneSender
   alias RealtimeWeb.RealtimeChannel.JoinErrors
@@ -373,14 +374,30 @@ defmodule RealtimeWeb.RealtimeChannel do
   def handle_info(_, socket), do: {:noreply, socket}
 
   @impl true
-  def handle_in("broadcast", payload, socket) do
-    case BroadcastHandler.limit_socket(socket) do
-      :ok ->
-        RequestMetrics.track(:broadcast, :ws, socket.assigns.tenant, fn -> BroadcastHandler.handle(payload, socket) end)
+  def handle_in("broadcast", payload, %{assigns: %{tenant: tenant_id}} = socket) do
+    with :ok <- BroadcastHandler.limit_socket(socket),
+         {:ok, socket} <- BroadcastHandler.handle(payload, socket) do
+      RequestMetrics.record(:broadcast, :ws, tenant_id, :success)
+      if socket.assigns.ack_broadcast, do: {:reply, :ok, socket}, else: {:noreply, socket}
+    else
+      {:deferred, socket} ->
+        {:noreply, socket}
 
-      {:error, :broadcast_backlog} ->
-        broadcast_backlog_response(socket)
+      {:error, error, socket} ->
+        client_error = ErrorCatalog.lookup(error)
+        log_client_error(socket, BroadcastErrors.log_as(client_error))
+        RequestMetrics.record(:broadcast, :ws, tenant_id, BroadcastErrors.outcome(client_error))
+
+        case BroadcastErrors.response(client_error) do
+          {:shutdown, message} -> shutdown_response(socket, message)
+          {:reply, reply} when socket.assigns.ack_broadcast -> {:reply, reply, socket}
+          _ -> {:noreply, socket}
+        end
     end
+  catch
+    class, reason ->
+      RequestMetrics.record(:broadcast, :ws, tenant_id, {:internal_failure, class})
+      :erlang.raise(class, reason, __STACKTRACE__)
   end
 
   def handle_in("presence", payload, socket) do
@@ -537,11 +554,6 @@ defmodule RealtimeWeb.RealtimeChannel do
 
   defp count_join(tenant) do
     :telemetry.execute([:realtime, :channel, :joins], %{count: 1}, Realtime.Telemetry.tenant_metadata(tenant))
-  end
-
-  defp broadcast_backlog_response(socket) do
-    log_error(socket, "MessagePerSecondRateLimitReached", "Too many broadcasts queued on this socket")
-    shutdown_response(socket, "Too many broadcasts queued on this socket")
   end
 
   # channels_count is the number of channels the transport already holds, set by UserSocket

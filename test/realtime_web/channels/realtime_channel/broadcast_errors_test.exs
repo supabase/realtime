@@ -37,12 +37,12 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastErrorsTest do
           {{:error, {:exception, %RuntimeError{message: "x"}}}, :unable_to_handle_broadcast},
           {{:error, :something_unexpected}, :unable_to_handle_broadcast}
         ] do
-      test "#{inspect(error)} acks #{ack}, and its kind and ack are the classification of that ack" do
+      test "#{inspect(error)} acks #{ack}, and its outcome is the classification of that ack" do
         client_error = ErrorCatalog.lookup(unquote(Macro.escape(error)))
 
         assert BroadcastErrors.ack(client_error) == unquote(ack)
 
-        assert {client_error.kind, unquote(ack)} == RequestMetrics.classify_broadcast_error(unquote(ack))
+        assert BroadcastErrors.outcome(client_error) == RequestMetrics.classify_broadcast_error(unquote(ack))
       end
     end
   end

@@ -400,7 +400,9 @@ defmodule RealtimeWeb.RealtimeChannel.RequestOutcomeTest do
         policies: policies,
         authorization_context: authorization_context,
         private?: private?,
-        tenant: tenant.external_id
+        tenant: tenant.external_id,
+        # `RealtimeWeb.UserSocket.connect/3` gives every socket this
+        log_level: :error
       },
       # `RealtimeWeb.UserSocket.connect/3` gives every socket these
       private: %{

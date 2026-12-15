@@ -59,6 +59,29 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastErrors do
   def ack(%ClientError{reason: reason}) when reason in @unhandled_reasons, do: :unable_to_handle_broadcast
   def ack(%ClientError{code: code}), do: code |> Macro.underscore() |> String.to_atom()
 
+  @doc """
+  Returns the response to a broadcast error. `{:shutdown, message}` stops the channel. `{:reply, reply}` is the ack
+  of a channel that acknowledges broadcasts.
+  """
+  @spec response(ClientError.t()) :: {:shutdown, String.t()} | {:reply, {:error, %{error: atom()}}}
+  def response(%ClientError{reason: :broadcast_backlog, message: message}), do: {:shutdown, message}
+  def response(%ClientError{} = client_error), do: {:reply, reply(client_error)}
+
+  @doc """
+  Returns the ack reply of a broadcast error: the `ack` in the error key. It is not defined for the channel stop,
+  which has no ack.
+  """
+  @spec reply(ClientError.t()) :: {:error, %{error: atom()}}
+  def reply(%ClientError{} = client_error), do: {:error, %{error: ack(client_error)}}
+
+  @doc """
+  Returns the outcome that the request metrics record for a broadcast error: its `kind` and the reason.
+  The reason is the ack. The channel stop has no ack, so its reason is the reason of the error.
+  """
+  @spec outcome(ClientError.t()) :: {ClientError.kind(), atom()}
+  def outcome(%ClientError{kind: kind, reason: :broadcast_backlog}), do: {kind, :broadcast_backlog}
+  def outcome(%ClientError{kind: kind} = client_error), do: {kind, ack(client_error)}
+
   # The last element of the error: the reason that the handler returned with it.
   defp detail(%ClientError{error: error}), do: elem(error, tuple_size(error) - 1)
 end
