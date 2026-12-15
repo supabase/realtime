@@ -142,7 +142,7 @@ defmodule RealtimeWeb.RealtimeChannel.RequestOutcomeTest do
         expect(Authorization, :get_write_authorizations, fn _, _, _, _ -> error end)
         socket = socket_fixture(tenant, topic, policies: nil)
 
-        RealtimeChannel.handle_in("broadcast", @payload, socket)
+        assert {:reply, {:error, %{error: ^reason}}, _} = RealtimeChannel.handle_in("broadcast", @payload, socket)
 
         assert_receive {@event, ^telemetry_ref, _, %{tenant: ^tenant_id, outcome: ^outcome, reason: ^reason}},
                        500,
@@ -167,7 +167,7 @@ defmodule RealtimeWeb.RealtimeChannel.RequestOutcomeTest do
         expect(Connect, :lookup_or_start_connection, fn _ -> error end)
         socket = socket_fixture(tenant, topic)
 
-        RealtimeChannel.handle_in("broadcast", @payload, socket)
+        assert {:reply, {:error, %{error: ^reason}}, _} = RealtimeChannel.handle_in("broadcast", @payload, socket)
 
         assert_receive {@event, ^telemetry_ref, _, %{tenant: ^tenant_id, outcome: ^outcome, reason: ^reason}},
                        500,
@@ -260,6 +260,61 @@ defmodule RealtimeWeb.RealtimeChannel.RequestOutcomeTest do
                       %{tenant: ^tenant_id, outcome: :upstream_failure, reason: :persistence_timeout}}
     end
 
+    for {code, outcome} <- [
+          persistence_failed: :upstream_failure,
+          persistence_unavailable: :upstream_failure,
+          persistence_buffer_full: :rejected
+        ] do
+      test "a late #{code} result replies #{code} and is recorded as #{outcome}", %{
+        telemetry_ref: telemetry_ref,
+        tenant: tenant,
+        tenant_id: tenant_id,
+        topic: topic
+      } do
+        # No real result arrives to race the one that this test sends
+        stub(Realtime.Messages, :persist, fn _conn, _tenant_id, _topic, _event, _payload, _opts -> :ok end)
+
+        socket =
+          socket_fixture(tenant, topic, policies: %Policies{broadcast: %BroadcastPolicies{write: true, persist: true}})
+
+        assert {:noreply, socket} = RealtimeChannel.handle_in("broadcast", @persist_payload, socket)
+        assert [{ref, _}] = Map.to_list(socket.assigns.pending_acks)
+
+        assert {:noreply, _socket} =
+                 RealtimeChannel.handle_info({{:persisted, ref}, {:error, unquote(code)}}, socket)
+
+        assert_receive {:ack_reply, %Phoenix.Socket.Reply{status: :error, payload: %{error: unquote(code)}}}
+
+        assert_receive {@event, ^telemetry_ref, _,
+                        %{tenant: ^tenant_id, outcome: unquote(outcome), reason: unquote(code)}}
+      end
+    end
+
+    @invalid_ttl_payload {"test", :json, ~s({"a":"b"}), %{"persist" => %{"ttl" => 0}}}
+
+    # {code, payload, persist policy, empty persist bucket}
+    for {code, payload, persist_policy, over_cap} <- [
+          {:persistence_rate_limit, @persist_payload, true, true},
+          {:persistence_unauthorized, @persist_payload, false, false},
+          {:persistence_invalid_ttl, @invalid_ttl_payload, true, false}
+        ] do
+      test "a refused persistence replies #{code} and is recorded as rejected", %{
+        telemetry_ref: telemetry_ref,
+        tenant: tenant,
+        tenant_id: tenant_id,
+        topic: topic
+      } do
+        policies = %Policies{broadcast: %BroadcastPolicies{write: true, persist: unquote(persist_policy)}}
+        bucket_opts = if unquote(over_cap), do: [persist_bucket: over_cap_bucket()], else: []
+        socket = socket_fixture(tenant, topic, [policies: policies] ++ bucket_opts)
+
+        assert {:reply, {:error, %{error: unquote(code)}}, _} =
+                 RealtimeChannel.handle_in("broadcast", unquote(Macro.escape(payload)), socket)
+
+        assert_receive {@event, ^telemetry_ref, _, %{tenant: ^tenant_id, outcome: :rejected, reason: unquote(code)}}
+      end
+    end
+
     test "ignores a result that comes after the ack timeout", %{
       telemetry_ref: telemetry_ref,
       tenant: tenant,
@@ -300,6 +355,12 @@ defmodule RealtimeWeb.RealtimeChannel.RequestOutcomeTest do
 
   defmodule AckSerializer do
     def encode!(reply), do: {:ack_reply, reply}
+  end
+
+  defp over_cap_bucket do
+    bucket = Realtime.TokenBucket.per_second(1, 1)
+    :ok = Realtime.TokenBucket.take(bucket)
+    bucket
   end
 
   defp oversized_payload(tenant) do
@@ -344,7 +405,7 @@ defmodule RealtimeWeb.RealtimeChannel.RequestOutcomeTest do
       # `RealtimeWeb.UserSocket.connect/3` gives every socket these
       private: %{
         broadcast_bucket: Realtime.TokenBucket.per_second(1_000, 100),
-        persist_bucket: Realtime.TokenBucket.per_second(500, 50)
+        persist_bucket: Keyword.get(opts, :persist_bucket, Realtime.TokenBucket.per_second(500, 50))
       }
     }
   end
