@@ -41,7 +41,7 @@ jobs:
       fail-fast: false
       matrix:
         # pg15 tests before supautils.policy_grants added all necessary grants
-        postgres: [pg14, pg15, pg15_latest, pg17, orioledb17, multigres]
+        postgres: [pg15, pg15_latest, pg17, orioledb17, multigres]
 
     steps:
       - uses: actions/checkout@v6.0.2

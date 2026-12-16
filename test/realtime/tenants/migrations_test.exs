@@ -135,7 +135,6 @@ defmodule Realtime.Tenants.MigrationsTest do
     end
 
     @tag :skip_orioledb
-    @tag :requires_pg_150000
     test "loads the bundled dump for a brand-new tenant" do
       tenant = TestTenantDb.checkout_tenant()
       total = Enum.count(Migrations.migrations())
@@ -156,7 +155,6 @@ defmodule Realtime.Tenants.MigrationsTest do
     end
 
     @tag :skip_orioledb
-    @tag :requires_pg_150000
     test "treats a missing schema_migrations table as empty and loads the dump for a new tenant" do
       tenant = TestTenantDb.checkout_tenant()
       total = Enum.count(Migrations.migrations())
@@ -183,7 +181,6 @@ defmodule Realtime.Tenants.MigrationsTest do
     end
 
     @tag :skip_orioledb
-    @tag :requires_pg_150000
     test "loading the bundled dump leaves schema_migrations writable only by supabase_admin" do
       tenant = TestTenantDb.checkout_tenant()
       total = Enum.count(Migrations.migrations())

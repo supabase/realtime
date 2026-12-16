@@ -924,7 +924,6 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
       refute logs =~ "Recreating"
     end
 
-    @tag :requires_pg_150000
     test "creates publication that filters out messages sent over WebSocket and still allows writes", %{
       tenant: tenant,
       db_conn: db_conn
@@ -961,7 +960,6 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
       end)
     end
 
-    @tag :requires_pg_150000
     test "recreates publication without a row filter", %{tenant: tenant, db_conn: db_conn} do
       publication_name = "supabase_realtime_messages_publication"
 

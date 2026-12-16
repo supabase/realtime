@@ -66,8 +66,7 @@ jobs:
         # dialyxir is a dev dependency, so this step does not use the job MIX_ENV (test).
         run: MIX_ENV=dev mix dialyzer
 
-  # The tests tagged :postgres, against the plain Postgres of policy_eval/compose.yml. The fixtures
-  # test is excluded on 14, which has no fixture.
+  # The tests tagged :postgres, against the plain Postgres of policy_eval/compose.yml.
   postgres:
     name: Policy Eval Tests against Postgres ${{ matrix.postgres }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
@@ -76,7 +75,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        postgres: ["14", "15", "17"]
+        postgres: ["15", "17"]
     env:
       # Service postgres<major> listens on port 54<major>, see compose.yml
       POLICY_EVAL_DATABASE_URL: postgres://postgres:postgres@localhost:54${{ matrix.postgres }}/policy_eval_test
