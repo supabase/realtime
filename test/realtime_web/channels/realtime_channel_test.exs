@@ -3275,7 +3275,7 @@ defmodule RealtimeWeb.RealtimeChannelTest do
           Process.sleep(300)
         end)
 
-      assert log =~ "ErrorConnectingToWebsocket"
+      assert log =~ "JwtSignerError"
     end
   end
 

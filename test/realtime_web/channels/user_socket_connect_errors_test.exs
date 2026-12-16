@@ -57,28 +57,28 @@ defmodule RealtimeWeb.UserSocketConnectErrorsTest do
     end
   end
 
-  describe "ErrorConnectingToWebsocket" do
+  describe "token that the verifier refuses" do
     test "signature error", %{tenant: tenant, telemetry_ref: ref} do
       token = Generators.generate_jwt_token("another-secret-long-enough-for-hs256-signing", claims())
 
-      assert connect_log(tenant, token) =~ "ErrorConnectingToWebsocket: {:error, :signature_error}"
-      assert_error_event(ref, tenant, "ErrorConnectingToWebsocket")
+      assert connect_log(tenant, token) =~ "JwtSignatureError: Failed to validate JWT signature"
+      assert_error_event(ref, tenant, "JwtSignatureError")
     end
 
     test "header that is not a JSON object", %{tenant: tenant, telemetry_ref: ref} do
       [_header, claims, signature] = tenant |> Generators.generate_jwt_token(claims()) |> String.split(".")
       token = Enum.join([Base.url_encode64("[]", padding: false), claims, signature], ".")
 
-      assert connect_log(tenant, token) =~ "ErrorConnectingToWebsocket: {:error, :expected_header_map}"
-      assert_error_event(ref, tenant, "ErrorConnectingToWebsocket")
+      assert connect_log(tenant, token) =~ "MalformedJWT: The token provided is not a valid JWT"
+      assert_error_event(ref, tenant, "MalformedJWT")
     end
 
     test "claims that are not a JSON object", %{tenant: tenant, telemetry_ref: ref} do
       [header, _claims, signature] = tenant |> Generators.generate_jwt_token(claims()) |> String.split(".")
       token = Enum.join([header, Base.url_encode64("[]", padding: false), signature], ".")
 
-      assert connect_log(tenant, token) =~ "ErrorConnectingToWebsocket: {:error, :expected_claims_map}"
-      assert_error_event(ref, tenant, "ErrorConnectingToWebsocket")
+      assert connect_log(tenant, token) =~ "MalformedJWT: The token provided is not a valid JWT"
+      assert_error_event(ref, tenant, "MalformedJWT")
     end
 
     test "error generating the signer", %{tenant: tenant, telemetry_ref: ref} do
@@ -89,11 +89,13 @@ defmodule RealtimeWeb.UserSocketConnectErrorsTest do
         {:ok, %{tenant | jwt_secret: nil, jwt_jwks: jwks}}
       end)
 
-      assert connect_log(tenant, token) =~ "ErrorConnectingToWebsocket: {:error, :error_generating_signer}"
-      assert_error_event(ref, tenant, "ErrorConnectingToWebsocket")
+      assert connect_log(tenant, token) =~
+               "JwtSignerError: Failed to generate JWT signer, check your JWT secret or JWKS configuration"
+
+      assert_error_event(ref, tenant, "JwtSignerError")
     end
 
-    test "an error the connect does not list", %{tenant: tenant, telemetry_ref: ref} do
+    test "an error the catalog does not list", %{tenant: tenant, telemetry_ref: ref} do
       stub(Realtime.Tenants.Cache, :fetch_tenant_by_external_id, fn _external_id -> {:error, :boom} end)
 
       assert connect_log(tenant, Generators.generate_jwt_token(tenant)) =~

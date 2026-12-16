@@ -10,19 +10,6 @@ defmodule RealtimeWeb.RealtimeChannel.ConnectErrors do
 
   alias RealtimeWeb.ErrorCatalog.ClientError
 
-  # These errors have their own log line. Any other error is logged as ErrorConnectingToWebsocket.
-  @own_line_reasons [
-    :tenant_suspended,
-    :expired_token,
-    :missing_claims,
-    :too_many_connections,
-    :too_many_node_joins,
-    :tenant_not_found,
-    :missing_api_key,
-    :token_malformed,
-    :invalid_claim
-  ]
-
   @unauthorized_reasons [
     :missing_claims,
     :token_malformed,
@@ -38,14 +25,15 @@ defmodule RealtimeWeb.RealtimeChannel.ConnectErrors do
 
   @doc """
   Returns the `ClientError` with the code and text of the connect log line.
+
+  An error that the catalog does not list is logged as `ErrorConnectingToWebsocket`.
+  The log line shows the whole error.
   """
   @spec for_log(ClientError.t()) :: ClientError.t()
-  def for_log(%ClientError{reason: reason} = client_error) when reason in @own_line_reasons,
-    do: client_error
+  def for_log(%ClientError{reason: :unknown, error: error} = client_error),
+    do: %{client_error | code: "ErrorConnectingToWebsocket", log_message: error}
 
-  # The log line shows the whole error
-  def for_log(%ClientError{error: error} = client_error),
-    do: %{client_error | code: "ErrorConnectingToWebsocket", log_message: error, level: :error}
+  def for_log(%ClientError{} = client_error), do: client_error
 
   @spec response(ClientError.t()) :: {status :: pos_integer(), message :: String.t()}
   def response(%ClientError{reason: :missing_api_key}), do: {401, "API key is missing"}
