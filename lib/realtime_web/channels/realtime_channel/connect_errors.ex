@@ -19,7 +19,8 @@ defmodule RealtimeWeb.RealtimeChannel.ConnectErrors do
     :too_many_node_joins,
     :tenant_not_found,
     :missing_api_key,
-    :token_malformed
+    :token_malformed,
+    :invalid_claim
   ]
 
   @unauthorized_reasons [

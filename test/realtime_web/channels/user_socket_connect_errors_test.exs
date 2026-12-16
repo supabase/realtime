@@ -45,16 +45,19 @@ defmodule RealtimeWeb.UserSocketConnectErrorsTest do
       assert log =~ "MalformedJWT: The token provided is not a valid JWT"
       assert_error_event(ref, tenant, "MalformedJWT")
     end
-  end
 
-  describe "ErrorConnectingToWebsocket" do
     test "a claim that fails validation", %{tenant: tenant, telemetry_ref: ref} do
       token = Generators.generate_jwt_token(tenant, Map.put(claims(), :iat, "yesterday"))
 
-      assert connect_log(tenant, token) =~ "ErrorConnectingToWebsocket: {:error, :invalid_claim, \"iat\"}"
-      assert_error_event(ref, tenant, "ErrorConnectingToWebsocket")
-    end
+      log = connect_log(tenant, token, %{"log_level" => "warning"})
 
+      assert log =~ "InvalidJWTToken: JWT claim `iat` is invalid"
+      # Only an error-level line emits the event
+      refute_error_event(ref, tenant)
+    end
+  end
+
+  describe "ErrorConnectingToWebsocket" do
     test "signature error", %{tenant: tenant, telemetry_ref: ref} do
       token = Generators.generate_jwt_token("another-secret-long-enough-for-hs256-signing", claims())
 
@@ -115,6 +118,11 @@ defmodule RealtimeWeb.UserSocketConnectErrorsTest do
   defp assert_error_event(ref, tenant, code) do
     external_id = tenant.external_id
     assert_received {@channel_error_event, ^ref, %{count: 1}, %{code: ^code, tenant: ^external_id}}
+  end
+
+  defp refute_error_event(ref, tenant) do
+    external_id = tenant.external_id
+    refute_received {@channel_error_event, ^ref, _, %{tenant: ^external_id}}
   end
 
   defp claims, do: %{role: "authenticated", exp: System.system_time(:second) + 1000}
