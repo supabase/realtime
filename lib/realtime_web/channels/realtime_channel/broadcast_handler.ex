@@ -10,7 +10,9 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandler do
   alias Realtime.Messages
   alias Realtime.RateCounter
   alias Realtime.Tenants
+  alias Realtime.Tenants.Connect
   alias Realtime.TokenBucket
+  alias RealtimeWeb.RealtimeChannel.Logging
   alias RealtimeWeb.RequestMetrics
   alias RealtimeWeb.TenantBroadcaster
   alias Phoenix.Socket
@@ -28,8 +30,71 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandler do
   @type persisted :: {:ok, String.t()} | {:error, atom()}
 
   @event_type "broadcast"
-  @spec handle(payload, Socket.t()) :: {ok_reply() | error_reply() | noreply(), RequestMetrics.outcome()}
+  @socket_broadcast_limit_flag "socket_broadcast_limit"
+
+  @doc """
+  Delays a broadcast that is over the socket's limit, until the socket's `:broadcast_bucket` has a token for it.
+
+  The transport keeps reading the client while the channel sleeps, so the client's messages queue up in the
+  channel's mailbox. Past twice the burst, the channel does not sleep and returns `{:error, :broadcast_backlog}`,
+  so the backlog stays bounded. The flag is read on every broadcast, so switching it off takes effect without
+  reconnects.
+  """
+  @spec limit_socket(Socket.t()) :: :ok | {:error, :broadcast_backlog}
+  def limit_socket(%{assigns: %{tenant: tenant_id}, private: %{broadcast_bucket: bucket}}) do
+    if FeatureFlags.enabled?(@socket_broadcast_limit_flag, tenant_id) and TokenBucket.take(bucket) == :error do
+      {:message_queue_len, queued} = Process.info(self(), :message_queue_len)
+
+      if queued > 2 * TokenBucket.burst(bucket) do
+        {:error, :broadcast_backlog}
+      else
+        wait_for_broadcast_token(bucket)
+      end
+    else
+      :ok
+    end
+  end
+
+  # Other channels of the socket share the bucket and can take the token first, so the take after the sleep can fail
+  defp wait_for_broadcast_token(bucket) do
+    bucket |> TokenBucket.wait_time() |> div(1_000) |> Kernel.+(1) |> Process.sleep()
+
+    if TokenBucket.take(bucket) == :error, do: wait_for_broadcast_token(bucket), else: :ok
+  end
+
+  @spec handle(payload, Socket.t()) ::
+          {ok_reply() | error_reply() | noreply(), RequestMetrics.outcome() | :deferred}
   def handle(payload, %{assigns: %{private?: false}} = socket), do: handle(payload, nil, socket)
+
+  def handle(payload, %{assigns: %{private?: true, tenant: tenant_id}} = socket) do
+    with {:ok, db_conn} <- Connect.lookup_or_start_connection(tenant_id) do
+      handle(payload, db_conn, socket)
+    else
+      {:error, :rpc_error, error} ->
+        Logging.log_error(socket, "UnableToHandleBroadcast", error)
+        maybe_reply_error(socket, :unable_to_handle_broadcast)
+
+      {:error, :tenant_database_unavailable} ->
+        Logging.log_error(socket, "UnableToConnectToProject", :tenant_database_unavailable)
+        maybe_reply_error(socket, :unable_to_connect_to_project)
+
+      {:error, :tenant_db_too_many_connections} ->
+        Logging.log_error(socket, "DatabaseLackOfConnections", :tenant_db_too_many_connections)
+        maybe_reply_error(socket, :database_lack_of_connections)
+
+      {:error, :connect_rate_limit_reached} ->
+        Logging.log_error(socket, "DatabaseConnectionRateLimitReached", :connect_rate_limit_reached)
+        maybe_reply_error(socket, :database_connection_rate_limit_reached)
+
+      {:error, reason} when reason in [:initializing, :tenant_database_connection_initializing] ->
+        Logging.log_error(socket, "InitializingProjectConnection", reason)
+        maybe_reply_error(socket, :initializing_project_connection)
+
+      {:error, error} ->
+        Logging.log_error(socket, "UnableToHandleBroadcast", error)
+        maybe_reply_error(socket, :unable_to_handle_broadcast)
+    end
+  end
 
   @doc """
   Handles an outgoing broadcast for a channel.

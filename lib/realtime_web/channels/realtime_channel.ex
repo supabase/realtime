@@ -54,7 +54,6 @@ defmodule RealtimeWeb.RealtimeChannel do
   @fullsweep_after Application.compile_env!(:realtime, :websocket_fullsweep_after)
   @node_join_budget_flag "node_join_budget"
   @socket_join_limit_flag "socket_join_limit"
-  @socket_broadcast_limit_flag "socket_broadcast_limit"
 
   @impl true
   def join("realtime:", _params, socket), do: fail_join(socket, {:error, :topic_name_required})
@@ -374,15 +373,8 @@ defmodule RealtimeWeb.RealtimeChannel do
   def handle_info(_, socket), do: {:noreply, socket}
 
   @impl true
-  def handle_in("broadcast", payload, %{assigns: %{private?: true}} = socket) do
-    case limit_socket_broadcasts(socket) do
-      :ok -> handle_private_broadcast(payload, socket)
-      {:error, :broadcast_backlog} -> broadcast_backlog_response(socket)
-    end
-  end
-
-  def handle_in("broadcast", payload, %{assigns: %{private?: false}} = socket) do
-    case limit_socket_broadcasts(socket) do
+  def handle_in("broadcast", payload, socket) do
+    case BroadcastHandler.limit_socket(socket) do
       :ok ->
         RequestMetrics.track(:broadcast, :ws, socket.assigns.tenant, fn -> BroadcastHandler.handle(payload, socket) end)
 
@@ -547,66 +539,9 @@ defmodule RealtimeWeb.RealtimeChannel do
     :telemetry.execute([:realtime, :channel, :joins], %{count: 1}, Realtime.Telemetry.tenant_metadata(tenant))
   end
 
-  defp handle_private_broadcast(payload, %{assigns: %{tenant: tenant_id}} = socket) do
-    RequestMetrics.track(:broadcast, :ws, tenant_id, fn ->
-      with {:ok, db_conn} <- Connect.lookup_or_start_connection(tenant_id) do
-        BroadcastHandler.handle(payload, db_conn, socket)
-      else
-        {:error, :rpc_error, error} ->
-          log_error(socket, "UnableToHandleBroadcast", error)
-          BroadcastHandler.maybe_reply_error(socket, :unable_to_handle_broadcast)
-
-        {:error, :tenant_database_unavailable} ->
-          log_error(socket, "UnableToConnectToProject", :tenant_database_unavailable)
-          BroadcastHandler.maybe_reply_error(socket, :unable_to_connect_to_project)
-
-        {:error, :tenant_db_too_many_connections} ->
-          log_error(socket, "DatabaseLackOfConnections", :tenant_db_too_many_connections)
-          BroadcastHandler.maybe_reply_error(socket, :database_lack_of_connections)
-
-        {:error, :connect_rate_limit_reached} ->
-          log_error(socket, "DatabaseConnectionRateLimitReached", :connect_rate_limit_reached)
-          BroadcastHandler.maybe_reply_error(socket, :database_connection_rate_limit_reached)
-
-        {:error, reason} when reason in [:initializing, :tenant_database_connection_initializing] ->
-          log_error(socket, "InitializingProjectConnection", reason)
-          BroadcastHandler.maybe_reply_error(socket, :initializing_project_connection)
-
-        {:error, error} ->
-          log_error(socket, "UnableToHandleBroadcast", error)
-          BroadcastHandler.maybe_reply_error(socket, :unable_to_handle_broadcast)
-      end
-    end)
-  end
-
-  # A broadcast over the socket's limit is delayed: the channel sleeps until the bucket has a token for it. The
-  # transport keeps reading the client while the channel sleeps, so the client's messages queue up in the channel's
-  # mailbox. Past twice the burst, the channel stops instead of sleeping, so the backlog stays bounded. The flag is
-  # read on every broadcast so switching it off takes effect without reconnects
-  defp limit_socket_broadcasts(%{assigns: %{tenant: tenant_id}, private: %{broadcast_bucket: bucket}}) do
-    if FeatureFlags.enabled?(@socket_broadcast_limit_flag, tenant_id) and TokenBucket.take(bucket) == :error do
-      {:message_queue_len, queued} = Process.info(self(), :message_queue_len)
-
-      if queued > 2 * TokenBucket.burst(bucket) do
-        {:error, :broadcast_backlog}
-      else
-        wait_for_broadcast_token(bucket)
-      end
-    else
-      :ok
-    end
-  end
-
   defp broadcast_backlog_response(socket) do
     log_error(socket, "MessagePerSecondRateLimitReached", "Too many broadcasts queued on this socket")
     shutdown_response(socket, "Too many broadcasts queued on this socket")
-  end
-
-  # Other channels of the socket share the bucket and can take the token first, so the take after the sleep can fail
-  defp wait_for_broadcast_token(bucket) do
-    bucket |> TokenBucket.wait_time() |> div(1_000) |> Kernel.+(1) |> Process.sleep()
-
-    if TokenBucket.take(bucket) == :error, do: wait_for_broadcast_token(bucket), else: :ok
   end
 
   # channels_count is the number of channels the transport already holds, set by UserSocket
