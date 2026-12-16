@@ -1,8 +1,6 @@
 defmodule RealtimeWeb.UserSocketConnectErrorsTest do
-  # Pins the log line of each connect error. A line is logged on one of two paths:
-  #
-  #   * the socket path (`RealtimeChannel.Logging`) also emits the `[:realtime, :channel, :error]` event
-  #   * the plain path (`Realtime.Logs`) emits no event
+  # Pins the log line of each connect error and the `[:realtime, :channel, :error]` event that an error-level
+  # line emits.
   #
   # The tests assert only that connect returns an error, so they do not depend on the error's shape.
   use RealtimeWeb.ChannelCase, async: true
@@ -24,37 +22,44 @@ defmodule RealtimeWeb.UserSocketConnectErrorsTest do
     %{tenant: tenant, telemetry_ref: telemetry_ref}
   end
 
-  describe "plain path" do
+  describe "own log line" do
     test "tenant not found logs the external id", %{tenant: tenant, telemetry_ref: ref} do
       stub(Realtime.Tenants.Cache, :fetch_tenant_by_external_id, fn _external_id -> {:error, :tenant_not_found} end)
 
       log = connect_log(tenant, Generators.generate_jwt_token(tenant))
 
       assert log =~ "TenantNotFound: Tenant not found: #{tenant.external_id}"
-      refute_received {@channel_error_event, ^ref, _, _}
+      assert_error_event(ref, tenant, "TenantNotFound")
     end
 
     test "missing API key", %{tenant: tenant, telemetry_ref: ref} do
       log = connect_log(tenant, nil)
 
       assert log =~ "MissingAPIKey: API key is missing or not a valid string"
-      refute_received {@channel_error_event, ^ref, _, _}
+      assert_error_event(ref, tenant, "MissingAPIKey")
     end
 
     test "malformed token", %{tenant: tenant, telemetry_ref: ref} do
       log = connect_log(tenant, "not-a-jwt")
 
       assert log =~ "MalformedJWT: The token provided is not a valid JWT"
-      refute_received {@channel_error_event, ^ref, _, _}
+      assert_error_event(ref, tenant, "MalformedJWT")
     end
   end
 
   describe "ErrorConnectingToWebsocket" do
+    test "a claim that fails validation", %{tenant: tenant, telemetry_ref: ref} do
+      token = Generators.generate_jwt_token(tenant, Map.put(claims(), :iat, "yesterday"))
+
+      assert connect_log(tenant, token) =~ "ErrorConnectingToWebsocket: {:error, :invalid_claim, \"iat\"}"
+      assert_error_event(ref, tenant, "ErrorConnectingToWebsocket")
+    end
+
     test "signature error", %{tenant: tenant, telemetry_ref: ref} do
       token = Generators.generate_jwt_token("another-secret-long-enough-for-hs256-signing", claims())
 
       assert connect_log(tenant, token) =~ "ErrorConnectingToWebsocket: {:error, :signature_error}"
-      refute_received {@channel_error_event, ^ref, _, _}
+      assert_error_event(ref, tenant, "ErrorConnectingToWebsocket")
     end
 
     test "header that is not a JSON object", %{tenant: tenant, telemetry_ref: ref} do
@@ -62,7 +67,7 @@ defmodule RealtimeWeb.UserSocketConnectErrorsTest do
       token = Enum.join([Base.url_encode64("[]", padding: false), claims, signature], ".")
 
       assert connect_log(tenant, token) =~ "ErrorConnectingToWebsocket: {:error, :expected_header_map}"
-      refute_received {@channel_error_event, ^ref, _, _}
+      assert_error_event(ref, tenant, "ErrorConnectingToWebsocket")
     end
 
     test "claims that are not a JSON object", %{tenant: tenant, telemetry_ref: ref} do
@@ -70,7 +75,7 @@ defmodule RealtimeWeb.UserSocketConnectErrorsTest do
       token = Enum.join([header, Base.url_encode64("[]", padding: false), signature], ".")
 
       assert connect_log(tenant, token) =~ "ErrorConnectingToWebsocket: {:error, :expected_claims_map}"
-      refute_received {@channel_error_event, ^ref, _, _}
+      assert_error_event(ref, tenant, "ErrorConnectingToWebsocket")
     end
 
     test "error generating the signer", %{tenant: tenant, telemetry_ref: ref} do
@@ -82,7 +87,7 @@ defmodule RealtimeWeb.UserSocketConnectErrorsTest do
       end)
 
       assert connect_log(tenant, token) =~ "ErrorConnectingToWebsocket: {:error, :error_generating_signer}"
-      refute_received {@channel_error_event, ^ref, _, _}
+      assert_error_event(ref, tenant, "ErrorConnectingToWebsocket")
     end
 
     test "an error the connect does not list", %{tenant: tenant, telemetry_ref: ref} do
@@ -91,33 +96,31 @@ defmodule RealtimeWeb.UserSocketConnectErrorsTest do
       assert connect_log(tenant, Generators.generate_jwt_token(tenant)) =~
                "ErrorConnectingToWebsocket: {:error, :boom}"
 
-      refute_received {@channel_error_event, ^ref, _, _}
-    end
-
-    # The only line of this group that the connect refactor moves, to `InvalidJWTToken` as a warning
-    test "a claim that fails validation", %{tenant: tenant, telemetry_ref: ref} do
-      token = Generators.generate_jwt_token(tenant, Map.put(claims(), :iat, "yesterday"))
-
-      assert connect_log(tenant, token) =~ "ErrorConnectingToWebsocket: {:error,"
-      refute_received {@channel_error_event, ^ref, _, _}
+      assert_error_event(ref, tenant, "ErrorConnectingToWebsocket")
     end
   end
 
-  describe "socket path" do
-    test "tenant suspended", %{tenant: tenant, telemetry_ref: ref} do
+  describe "tenant suspended" do
+    test "logs and emits the event", %{tenant: tenant, telemetry_ref: ref} do
       stub(Realtime.Tenants.Cache, :fetch_tenant_by_external_id, fn _id -> {:ok, %{tenant | suspend: true}} end)
 
       log = connect_log(tenant, Generators.generate_jwt_token(tenant))
 
       assert log =~ "RealtimeDisabledForTenant: Realtime disabled for this tenant"
-      assert_received {@channel_error_event, ^ref, %{count: 1}, %{code: "RealtimeDisabledForTenant"}}
+      assert_error_event(ref, tenant, "RealtimeDisabledForTenant")
     end
+  end
+
+  # The event handlers are global, so the mailbox also gets the events of other tests
+  defp assert_error_event(ref, tenant, code) do
+    external_id = tenant.external_id
+    assert_received {@channel_error_event, ^ref, %{count: 1}, %{code: ^code, tenant: ^external_id}}
   end
 
   defp claims, do: %{role: "authenticated", exp: System.system_time(:second) + 1000}
 
-  defp connect_log(tenant, token) do
-    capture_log(fn -> assert {:error, _} = connect(UserSocket, %{}, conn_opts(tenant, token)) end)
+  defp connect_log(tenant, token, params \\ %{}) do
+    capture_log(fn -> assert {:error, _} = connect(UserSocket, params, conn_opts(tenant, token)) end)
   end
 
   defp conn_opts(tenant, token) do

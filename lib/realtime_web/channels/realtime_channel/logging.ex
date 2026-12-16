@@ -132,7 +132,7 @@ defmodule RealtimeWeb.RealtimeChannel.Logging do
 
   defp update_metadata_with_token_claims(token) do
     case Joken.peek_claims(token) do
-      {:ok, claims} -> Logger.metadata(sub: claims["sub"], exp: claims["exp"], iss: claims["iss"])
+      {:ok, %{} = claims} -> Logger.metadata(sub: claims["sub"], exp: claims["exp"], iss: claims["iss"])
       _ -> :ok
     end
   end
