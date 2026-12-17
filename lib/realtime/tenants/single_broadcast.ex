@@ -11,7 +11,6 @@ defmodule Realtime.Tenants.SingleBroadcast do
   - application/octet-stream
   """
   use Ecto.Schema
-  use Realtime.Logs
   import Ecto.Changeset
 
   alias Realtime.Api.JsonPayload
@@ -26,9 +25,19 @@ defmodule Realtime.Tenants.SingleBroadcast do
   alias Realtime.Tenants.Authorization.Policies.BroadcastPolicies
   alias Realtime.Tenants.Connect
 
-  alias RealtimeWeb.RequestMetrics
   alias RealtimeWeb.Socket.UserBroadcast
   alias RealtimeWeb.TenantBroadcaster
+
+  # The errors of the tenant database connection that the authorization returns as they are
+  @connection_errors [
+    :missing_partition,
+    :increase_connection_pool,
+    :tenant_database_unavailable,
+    :initializing,
+    :tenant_database_connection_initializing,
+    :tenant_db_too_many_connections,
+    :connect_rate_limit_reached
+  ]
 
   @primary_key false
   embedded_schema do
@@ -42,10 +51,11 @@ defmodule Realtime.Tenants.SingleBroadcast do
   end
 
   @type content_type :: :json | :binary
-  @type result :: :ok | {:error, term()} | {:error, atom(), String.t()}
 
   @doc """
   Broadcasts a single message to the specified topic.
+
+  Returns `:ok`, or the error as `RealtimeWeb.ErrorCatalog.lookup/1` takes it. It does not log the error.
 
   ## Parameters
   - `auth_params` - `%Realtime.Tenants.Authorization{}` struct
@@ -67,11 +77,11 @@ defmodule Realtime.Tenants.SingleBroadcast do
           JsonPayload.t() | binary(),
           content_type(),
           keyword()
-        ) :: {result(), RequestMetrics.outcome()}
+        ) :: :ok | {:error, term()} | {:error, atom(), term()}
   def broadcast(auth_params, tenant, topic, event, payload, content_type, opts \\ [])
 
   def broadcast(_auth_params, %Tenant{suspend: true}, _topic, _event, _payload, _content_type, _opts) do
-    with_outcome({:error, :forbidden, "Tenant is suspended"}, :realtime_disabled_for_tenant)
+    {:error, :tenant_suspended}
   end
 
   def broadcast(auth_params, %Tenant{} = tenant, topic, event, payload, content_type, opts) do
@@ -96,22 +106,15 @@ defmodule Realtime.Tenants.SingleBroadcast do
         )
       else
         send_message_and_count(tenant, events_per_second_rate, topic, event, payload, content_type, _public? = true)
-        {:ok, :success}
+        :ok
       end
     else
-      %Ecto.Changeset{valid?: false} = changeset ->
-        with_outcome({:error, changeset}, changeset_error_code(changeset))
-
-      {:error, :forbidden, _} = error ->
-        with_outcome(error, :private_only)
-
-      {:error, :too_many_requests, _} = error ->
-        with_outcome(error, :message_per_second_rate_limit_reached)
+      %Ecto.Changeset{valid?: false} = changeset -> {:error, changeset}
+      {:error, _} = error -> error
     end
   end
 
-  defp check_private_only(%Tenant{private_only: true}, false),
-    do: {:error, :forbidden, "This project only allows private channels"}
+  defp check_private_only(%Tenant{private_only: true}, false), do: {:error, :private_only}
 
   defp check_private_only(_tenant, _private), do: :ok
 
@@ -210,54 +213,12 @@ defmodule Realtime.Tenants.SingleBroadcast do
         persist: persist
       )
 
-      {:ok, :success}
+      :ok
     else
-      {:ok, %Policies{}} ->
-        with_outcome({:error, :forbidden, "Unauthorized"}, :unauthorized)
-
-      {:error, :rls_policy_error, error} ->
-        log_error("RlsPolicyError", error)
-        with_outcome({:error, :unprocessable_entity, "RLS policy error"}, :rls_policy_error)
-
-      {:error, :query_canceled, error} ->
-        log_error("QueryCanceled", error)
-        with_outcome({:error, :unprocessable_entity, "Query canceled"}, :query_canceled)
-
-      {:error, :rpc_error, error} ->
-        log_error("RpcError", error)
-        with_outcome({:error, :internal_server_error, "RPC error"}, rpc_error_code(error))
-
-      {:error, :missing_partition} ->
-        log_error("MissingPartition", "Realtime was unable to find the expected messages partition")
-        with_outcome({:error, :unprocessable_entity, "Missing messages partition"}, :missing_partition)
-
-      {:error, :increase_connection_pool} ->
-        with_outcome({:error, :too_many_requests, "Connection pool exhausted"}, :increase_connection_pool)
-
-      {:error, :tenant_database_unavailable} ->
-        log_error("UnableToConnectToProject", "Realtime was unable to connect to the project database")
-        with_outcome({:error, :unprocessable_entity, "Tenant database unavailable"}, :unable_to_connect_to_project)
-
-      {:error, reason} when reason in [:initializing, :tenant_database_connection_initializing] ->
-        with_outcome({:error, :unprocessable_entity, "Tenant database initializing"}, :initializing_project_connection)
-
-      {:error, :tenant_db_too_many_connections} ->
-        log_error("DatabaseLackOfConnections", "Database can't accept more connections, Realtime won't connect")
-
-        with_outcome(
-          {:error, :unprocessable_entity, "Tenant database has too many connections"},
-          :database_lack_of_connections
-        )
-
-      {:error, :connect_rate_limit_reached} ->
-        with_outcome(
-          {:error, :unprocessable_entity, "Connect rate limit reached"},
-          :database_connection_rate_limit_reached
-        )
-
-      {:error, error} ->
-        log_error("UnableToSetPolicies", error)
-        with_outcome({:error, :internal_server_error, "Unable to authorize broadcast"}, :unable_to_set_policies)
+      {:ok, %Policies{}} -> {:error, :unauthorized, "You do not have permissions to write to this Channel topic"}
+      {:error, reason, _} = error when reason in [:rls_policy_error, :query_canceled, :rpc_error] -> error
+      {:error, reason} = error when reason in @connection_errors -> error
+      {:error, error} -> {:error, :unable_to_set_policies, error}
     end
   end
 
@@ -308,7 +269,7 @@ defmodule Realtime.Tenants.SingleBroadcast do
     {:ok, %{avg: events_per_second}} = RateCounter.get(events_per_second_rate)
 
     if events_per_second >= max_events_per_second do
-      {:error, :too_many_requests, "You have exceeded your rate limit"}
+      {:error, :rate_limit_exceeded}
     else
       :ok
     end
@@ -358,16 +319,4 @@ defmodule Realtime.Tenants.SingleBroadcast do
       metadata: nil
     }
   end
-
-  defp with_outcome(result, error_code), do: {result, RequestMetrics.classify_broadcast_error(error_code)}
-
-  defp rpc_error_code(:timeout), do: :timeout_on_rpc_call
-  defp rpc_error_code(_reason), do: :error_on_rpc_call
-
-  # A payload size error names the cause, even when the changeset has other errors.
-  defp changeset_error_code(changeset) do
-    if Enum.any?(changeset.errors, &payload_size_error?/1), do: :payload_size_exceeded, else: :unprocessable_entity
-  end
-
-  defp payload_size_error?({field, {_message, opts}}), do: field == :payload and opts[:validation] == :payload_size
 end

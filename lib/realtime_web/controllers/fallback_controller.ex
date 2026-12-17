@@ -10,6 +10,9 @@ defmodule RealtimeWeb.FallbackController do
 
   import RealtimeWeb.ErrorHelpers
 
+  alias RealtimeWeb.BroadcastHttpErrors
+  alias RealtimeWeb.ErrorCatalog.ClientError
+
   def call(conn, {:error, :not_found}) do
     log_error("TenantNotFound", "Tenant not found")
 
@@ -29,6 +32,13 @@ defmodule RealtimeWeb.FallbackController do
     |> put_status(:unprocessable_entity)
     |> put_view(RealtimeWeb.ChangesetView)
     |> render("error.json", changeset: changeset)
+  end
+
+  def call(conn, {:error, %ClientError{} = client_error}) do
+    case BroadcastHttpErrors.response(client_error) do
+      {:changeset, changeset} -> call(conn, {:error, changeset})
+      {status, message} -> call(conn, {:error, status, message})
+    end
   end
 
   def call(conn, {:error, status, message}) when is_atom(status) and is_binary(message) do

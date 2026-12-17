@@ -16,6 +16,8 @@ defmodule RealtimeWeb.RequestMetrics do
   has no reason of its own, so the reason `:none` appears only on a success.
   """
 
+  alias RealtimeWeb.ErrorCatalog.ClientError
+
   @type request :: :join | :broadcast | :presence | :access_token | :postgres_changes
   @type transport :: :ws | :http
   @type kind :: :rejected | :internal_failure | :upstream_failure
@@ -64,11 +66,17 @@ defmodule RealtimeWeb.RequestMetrics do
   Emits one event for a request with the given outcome.
 
   A `:success` is recorded with the reason `:none`. A failure is recorded with the kind and
-  reason it carries. `{:success, :none}` is not an outcome and raises `FunctionClauseError`.
+  reason it carries. A `ClientError` is recorded with its `kind`, and its `code` underscored as the
+  reason, for example `UnableToConnectToProject` gives `:unable_to_connect_to_project`.
+  `{:success, :none}` is not an outcome and raises `FunctionClauseError`.
   """
-  @spec record(request(), transport(), tenant(), outcome()) :: :ok
+  @spec record(request(), transport(), tenant(), outcome() | ClientError.t()) :: :ok
   def record(request, transport, tenant, :success) do
     emit(request, transport, tenant, :success, :none)
+  end
+
+  def record(request, transport, tenant, %ClientError{kind: kind, code: code}) do
+    emit(request, transport, tenant, kind, code |> Macro.underscore() |> String.to_atom())
   end
 
   def record(request, transport, tenant, {kind, reason}) when kind != :success do

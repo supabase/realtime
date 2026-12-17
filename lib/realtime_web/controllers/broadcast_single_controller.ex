@@ -8,10 +8,14 @@ defmodule RealtimeWeb.BroadcastSingleController do
   """
   use RealtimeWeb, :controller
   use OpenApiSpex.ControllerSpecs
+  use Realtime.Logs
 
   alias Realtime.Messages
   alias Realtime.Tenants.Authorization
   alias Realtime.Tenants.SingleBroadcast
+  alias RealtimeWeb.BroadcastHttpErrors
+  alias RealtimeWeb.ErrorCatalog
+  alias RealtimeWeb.ErrorCatalog.ClientError
   alias RealtimeWeb.OpenApiSchemas.EmptyResponse
   alias RealtimeWeb.OpenApiSchemas.BroadcastSingleJsonParams
   alias RealtimeWeb.OpenApiSchemas.BroadcastSingleBinaryParams
@@ -106,22 +110,37 @@ defmodule RealtimeWeb.BroadcastSingleController do
     private = parse_boolean(conn.query_params["private"])
     auth_params = build_auth_params(conn, tenant)
 
-    result =
-      RequestMetrics.track(:broadcast, :http, tenant.external_id, fn ->
-        with {:ok, persist} <- parse_persist(conn.query_params),
-             {:ok, payload, content_type} <- payload(conn) do
-          SingleBroadcast.broadcast(auth_params, tenant, topic, event, payload, content_type,
-            private: private,
-            persist: persist
-          )
-        else
-          {:error, :unprocessable_entity, _} = error ->
-            {error, RequestMetrics.classify_broadcast_error(:persistence_invalid_ttl)}
-        end
-      end)
-
-    with :ok <- result, do: send_resp(conn, :accepted, "")
+    with :ok <- handle_broadcast(conn, auth_params, tenant, topic, event, private),
+         do: send_resp(conn, :accepted, "")
   end
+
+  # Records the outcome of the request. An error is logged here and replied to by RealtimeWeb.FallbackController.
+  defp handle_broadcast(conn, auth_params, tenant, topic, event, private) do
+    with {:ok, persist} <- parse_persist(conn.query_params),
+         {:ok, payload, content_type} <- payload(conn),
+         :ok <-
+           SingleBroadcast.broadcast(auth_params, tenant, topic, event, payload, content_type,
+             private: private,
+             persist: persist
+           ) do
+      RequestMetrics.record(:broadcast, :http, tenant.external_id, :success)
+    else
+      error ->
+        client_error = ErrorCatalog.lookup(error)
+        log_client_error(BroadcastHttpErrors.log_as(client_error))
+        RequestMetrics.record(:broadcast, :http, tenant.external_id, client_error)
+        {:error, client_error}
+    end
+  catch
+    class, reason ->
+      RequestMetrics.record(:broadcast, :http, tenant.external_id, {:internal_failure, class})
+      :erlang.raise(class, reason, __STACKTRACE__)
+  end
+
+  defp log_client_error(nil), do: :ok
+
+  defp log_client_error(%ClientError{code: code} = client_error),
+    do: log_error(code, ClientError.log_text(client_error))
 
   # The payload can be any JSON value, the same as realtime.send(). The JSON parser keeps the decoded body
   # in conn.private, because body_params can't tell the array `[1]` from the object `{"_json": [1]}`.
@@ -136,8 +155,7 @@ defmodule RealtimeWeb.BroadcastSingleController do
   defp parse_persist(params) do
     case Messages.parse_persist(params["persist"]) do
       {:error, :invalid_ttl} ->
-        {:error, :unprocessable_entity,
-         "persist ttl must be a positive integer of seconds from 1 to #{Messages.max_ttl_seconds()}"}
+        {:error, :persistence_invalid_ttl}
 
       persist ->
         persist
