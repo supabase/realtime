@@ -19,6 +19,8 @@ defmodule RealtimeWeb.RealtimeChannelTest do
   alias RealtimeWeb.RequestMetrics
   alias RealtimeWeb.UserSocket
 
+  @request_event RequestMetrics.event()
+
   setup do
     tenant = TestTenantDb.checkout_tenant(run_migrations: true)
     {:ok, db_conn} = Realtime.Database.connect(tenant, "realtime_test", :stop)
@@ -88,6 +90,8 @@ defmodule RealtimeWeb.RealtimeChannelTest do
 
   describe "postgres changes" do
     test "subscribes to inserts", %{tenant: tenant} do
+      tenant_id = tenant.external_id
+      request_ref = :telemetry_test.attach_event_handlers(self(), [@request_event])
       jwt = Generators.generate_jwt_token(tenant)
       {:ok, %Socket{} = socket} = connect(UserSocket, %{}, conn_opts(tenant, jwt))
 
@@ -95,7 +99,7 @@ defmodule RealtimeWeb.RealtimeChannelTest do
         "postgres_changes" => [%{"event" => "INSERT", "schema" => "public", "table" => "test"}]
       }
 
-      assert {:ok, reply, _socket} = subscribe_and_join(socket, "realtime:test", %{"config" => config})
+      assert {:ok, reply, channel_socket} = subscribe_and_join(socket, "realtime:test", %{"config" => config})
 
       assert %{postgres_changes: [%{:id => sub_id, "event" => "INSERT", "schema" => "public", "table" => "test"}]} =
                reply
@@ -103,6 +107,19 @@ defmodule RealtimeWeb.RealtimeChannelTest do
       assert_push "system",
                   %{message: "Subscribed to PostgreSQL", status: "ok", extension: "postgres_changes", channel: "test"},
                   5000
+
+      assert_receive {@request_event, ^request_ref, _,
+                      %{
+                        tenant: ^tenant_id,
+                        request: :postgres_changes,
+                        transport: :ws,
+                        outcome: :success,
+                        reason: :none
+                      }}
+
+      # The outcome is recorded, so the backstop is gone
+      assert Server.socket(channel_socket.channel_pid).assigns.pg_changes_backstop_ref == nil
+      refute_received {@request_event, ^request_ref, _, %{tenant: ^tenant_id, request: :postgres_changes}}
 
       {:ok, conn} = Connect.lookup_or_start_connection(tenant.external_id)
       %{rows: [[id]]} = Postgrex.query!(conn, "insert into test (details) values ('test') returning id", [])
@@ -329,6 +346,9 @@ defmodule RealtimeWeb.RealtimeChannelTest do
     end
 
     test "a retryable subscribe error logs the code and the error, pushes the error and retries", %{tenant: tenant} do
+      tenant_id = tenant.external_id
+      request_ref = :telemetry_test.attach_event_handlers(self(), [@request_event])
+
       stub(Extensions.PostgresCdcRls, :handle_after_connect, fn _, _, _, _ -> {:error, "Too many database timeouts"} end)
 
       log =
@@ -345,6 +365,25 @@ defmodule RealtimeWeb.RealtimeChannelTest do
                       5000
 
           assert Server.socket(socket.channel_pid).assigns.pg_sub_ref != nil
+
+          # The first push decides the outcome
+          assert_receive {@request_event, ^request_ref, _,
+                          %{
+                            tenant: ^tenant_id,
+                            request: :postgres_changes,
+                            outcome: :upstream_failure,
+                            reason: :realtime_disabled_for_configuration
+                          }}
+
+          # The retry, here sent at once, succeeds and records nothing more
+          stub(Extensions.PostgresCdcRls, :handle_after_connect, fn _, _, _, _ -> {:ok, []} end)
+          send(socket.channel_pid, :postgres_subscribe)
+
+          assert_push "system",
+                      %{message: "Subscribed to PostgreSQL", status: "ok", extension: "postgres_changes"},
+                      5000
+
+          refute_receive {@request_event, ^request_ref, _, %{tenant: ^tenant_id, request: :postgres_changes}}
         end)
 
       # The code is wrong for a retryable error. ERROR_CODES.md describes RealtimeDisabledForConfiguration as a
@@ -405,6 +444,9 @@ defmodule RealtimeWeb.RealtimeChannelTest do
         nil
       end)
 
+      tenant_id = tenant.external_id
+      request_ref = :telemetry_test.attach_event_handlers(self(), [@request_event])
+
       log =
         capture_log(fn ->
           assert {:ok, _reply, socket} = join_postgres_changes(tenant, %{"log_level" => "warning"})
@@ -415,12 +457,38 @@ defmodule RealtimeWeb.RealtimeChannelTest do
 
           refute_push "system", _
           assert Server.socket(socket.channel_pid).assigns.pg_sub_ref != nil
+
+          # The client sees no push, so only the backstop records the outcome
+          refute_received {@request_event, ^request_ref, _, %{tenant: ^tenant_id, request: :postgres_changes}}
+
+          backstop_ref = Server.socket(socket.channel_pid).assigns.pg_changes_backstop_ref
+
+          assert Process.read_timer(backstop_ref) <=
+                   Application.fetch_env!(:realtime, :postgres_changes_wait_max_timeout)
+
+          # The test fires the backstop at once instead of waiting for the deadline
+          send(socket.channel_pid, :pg_changes_backstop)
+
+          assert_receive {@request_event, ^request_ref, _,
+                          %{
+                            tenant: ^tenant_id,
+                            request: :postgres_changes,
+                            transport: :ws,
+                            outcome: :upstream_failure,
+                            reason: :postgres_changes_subscribe_timeout
+                          }}
+
+          # The backstop does not change what the client sees
+          refute_push "system", _
+          assert Server.socket(socket.channel_pid).assigns.pg_changes_backstop_ref == nil
         end)
 
       assert log =~ "ReconnectSubscribeToPostgres: Re-connecting to PostgreSQL with params: "
     end
 
     test "wait rejects the join when the subscription is not established in time", %{tenant: tenant} do
+      tenant_id = tenant.external_id
+      request_ref = :telemetry_test.attach_event_handlers(self(), [@request_event])
       expect(Extensions.PostgresCdcRls, :handle_connect, 2, fn _ -> nil end)
 
       assert {:error,
@@ -428,6 +496,20 @@ defmodule RealtimeWeb.RealtimeChannelTest do
                 reason:
                   "PostgresChangesSubscribeTimeout: Timed out after 100ms waiting for the postgres_changes subscription"
               }} = join_waiting_for_postgres_changes(tenant, %{"wait" => true, "timeout" => 100})
+
+      # The join and the subscribe both failed for the client, so each records the error
+      for request <- [:join, :postgres_changes] do
+        assert_received {@request_event, ^request_ref, _,
+                         %{
+                           tenant: ^tenant_id,
+                           request: ^request,
+                           transport: :ws,
+                           outcome: :upstream_failure,
+                           reason: :postgres_changes_subscribe_timeout
+                         }}
+
+        refute_received {@request_event, ^request_ref, _, %{tenant: ^tenant_id, request: ^request}}
+      end
     end
 
     test "does not count a channel whose postgres_changes join is rejected", %{tenant: tenant} do
@@ -478,6 +560,9 @@ defmodule RealtimeWeb.RealtimeChannelTest do
     end
 
     test "wait retries a transient subscribe failure until it succeeds", %{tenant: tenant} do
+      tenant_id = tenant.external_id
+      request_ref = :telemetry_test.attach_event_handlers(self(), [@request_event])
+
       expect(Extensions.PostgresCdcRls, :handle_after_connect, fn _, _, _, _ ->
         {:error, "Too many database timeouts"}
       end)
@@ -485,13 +570,33 @@ defmodule RealtimeWeb.RealtimeChannelTest do
       expect(Extensions.PostgresCdcRls, :handle_after_connect, fn _, _, _, _ -> {:ok, []} end)
 
       assert {:ok, _reply, _socket} = join_waiting_for_postgres_changes(tenant, %{"wait" => true, "timeout" => 5_000})
+
+      assert_push "system", %{message: "Subscribed to PostgreSQL", status: "ok", extension: "postgres_changes"}, 5000
+
+      # The failed attempt is not pushed, so the success is the only outcome
+      assert_receive {@request_event, ^request_ref, _,
+                      %{
+                        tenant: ^tenant_id,
+                        request: :postgres_changes,
+                        transport: :ws,
+                        outcome: :success,
+                        reason: :none
+                      }}
+
+      refute_receive {@request_event, ^request_ref, _, %{tenant: ^tenant_id, request: :postgres_changes}}
     end
 
     test "wait does not gate a join without postgres_changes bindings", %{tenant: tenant} do
+      tenant_id = tenant.external_id
+      request_ref = :telemetry_test.attach_event_handlers(self(), [@request_event])
       reject(&Extensions.PostgresCdcRls.handle_connect/1)
 
-      assert {:ok, %{postgres_changes: []}, _socket} =
+      assert {:ok, %{postgres_changes: []}, socket} =
                join_waiting_for_postgres_changes(tenant, %{"wait" => true, "timeout" => 100}, [])
+
+      # A join without bindings has no subscribe, so it has no outcome to record and no backstop
+      assert Map.get(Server.socket(socket.channel_pid).assigns, :pg_changes_backstop_ref) == nil
+      refute_received {@request_event, ^request_ref, _, %{tenant: ^tenant_id, request: :postgres_changes}}
     end
 
     test "join is not gated when wait is not requested", %{tenant: tenant} do
@@ -530,6 +635,8 @@ defmodule RealtimeWeb.RealtimeChannelTest do
 
     @tag :client_contract
     test "a failed broadcast replies with the error when the channel acknowledges broadcasts", %{tenant: tenant} do
+      tenant_id = tenant.external_id
+      request_ref = :telemetry_test.attach_event_handlers(self(), [@request_event])
       jwt = Generators.generate_jwt_token(tenant)
       {:ok, %Socket{} = socket} = connect(UserSocket, %{}, conn_opts(tenant, jwt))
       config = %{"broadcast" => %{"ack" => true}}
@@ -538,11 +645,18 @@ defmodule RealtimeWeb.RealtimeChannelTest do
       ref = push(socket, "broadcast", oversized_broadcast(tenant))
 
       assert_receive %Socket.Reply{ref: ^ref, status: :error, payload: %{error: :payload_size_exceeded}}, 500
+
+      assert_received {@request_event, ^request_ref, _,
+                       %{tenant: ^tenant_id, request: :broadcast, outcome: :rejected, reason: :payload_size_exceeded}}
+
+      refute_received {@request_event, ^request_ref, _, %{tenant: ^tenant_id, request: :broadcast}}
     end
 
     # The same payload fails in the test above
     @tag :client_contract
     test "a failed broadcast sends no reply when the channel does not acknowledge broadcasts", %{tenant: tenant} do
+      tenant_id = tenant.external_id
+      request_ref = :telemetry_test.attach_event_handlers(self(), [@request_event])
       jwt = Generators.generate_jwt_token(tenant)
       {:ok, %Socket{} = socket} = connect(UserSocket, %{}, conn_opts(tenant, jwt))
       config = %{"broadcast" => %{"ack" => false}}
@@ -553,6 +667,10 @@ defmodule RealtimeWeb.RealtimeChannelTest do
       # The channel replies before it handles the next message, so a reply is in the mailbox by now
       :sys.get_state(socket.channel_pid)
       refute_received %Socket.Reply{ref: ^ref}
+
+      # The channel records the outcome before it handles the next message
+      assert_received {@request_event, ^request_ref, _,
+                       %{tenant: ^tenant_id, request: :broadcast, outcome: :rejected, reason: :payload_size_exceeded}}
     end
 
     # The channel sends this reply with Phoenix.Channel.reply/2 when Realtime.Messages returns the result,
@@ -587,7 +705,47 @@ defmodule RealtimeWeb.RealtimeChannelTest do
       assert Jason.encode!(payload) |> Jason.decode!() == %{"error" => "persistence_failed"}
     end
 
+    test "a crash while handling a broadcast records an internal failure", %{tenant: tenant} do
+      # The channel is linked to the test process
+      Process.flag(:trap_exit, true)
+      tenant_id = tenant.external_id
+      jwt = Generators.generate_jwt_token(tenant)
+      {:ok, %Socket{} = socket} = connect(UserSocket, %{}, conn_opts(tenant, jwt))
+      config = %{"private" => true, "broadcast" => %{"ack" => true}}
+
+      assert {:ok, _, %Socket{channel_pid: channel_pid} = socket} =
+               subscribe_and_join(socket, "realtime:test", %{"config" => config})
+
+      request_ref = :telemetry_test.attach_event_handlers(self(), [@request_event])
+      expect(Authorization, :get_write_authorizations, fn _, _, _, _ -> raise "boom" end)
+
+      capture_log(fn ->
+        push(socket, "broadcast", %{"event" => "my_event", "payload" => %{}})
+        assert_process_down(channel_pid)
+      end)
+
+      assert_received {@request_event, ^request_ref, _,
+                       %{tenant: ^tenant_id, request: :broadcast, outcome: :internal_failure, reason: :error}}
+
+      refute_received {@request_event, ^request_ref, _, %{tenant: ^tenant_id, request: :broadcast}}
+    end
+
+    test "a message of an unknown type records nothing", %{tenant: tenant} do
+      tenant_id = tenant.external_id
+      jwt = Generators.generate_jwt_token(tenant)
+      {:ok, %Socket{} = socket} = connect(UserSocket, %{}, conn_opts(tenant, jwt))
+      assert {:ok, _, socket} = subscribe_and_join(socket, "realtime:test", %{"config" => %{}})
+
+      request_ref = :telemetry_test.attach_event_handlers(self(), [@request_event])
+      push(socket, "unknown_type", %{})
+      :sys.get_state(socket.channel_pid)
+
+      refute_received {@request_event, ^request_ref, _, %{tenant: ^tenant_id}}
+    end
+
     test "broadcast map payload", %{tenant: tenant} do
+      tenant_id = tenant.external_id
+      request_ref = :telemetry_test.attach_event_handlers(self(), [@request_event])
       jwt = Generators.generate_jwt_token(tenant)
       {:ok, %Socket{} = socket} = connect(UserSocket, %{}, conn_opts(tenant, jwt))
 
@@ -604,6 +762,12 @@ defmodule RealtimeWeb.RealtimeChannelTest do
         event: "broadcast",
         payload: %{"event" => "my_event", "payload" => %{"hello" => "world"}}
       }
+
+      # The channel does not acknowledge broadcasts, so the success has no reply
+      assert_receive {@request_event, ^request_ref, _,
+                      %{tenant: ^tenant_id, request: :broadcast, transport: :ws, outcome: :success, reason: :none}}
+
+      refute_receive {@request_event, ^request_ref, _, %{tenant: ^tenant_id, request: :broadcast}}
     end
 
     test "broadcast non-map payload", %{tenant: tenant} do
@@ -1186,6 +1350,9 @@ defmodule RealtimeWeb.RealtimeChannelTest do
 
       assert_receive %Phoenix.Socket.Message{topic: "realtime:test", event: "presence_state"}, 500
 
+      tenant_id = tenant.external_id
+      request_ref = :telemetry_test.attach_event_handlers(self(), [@request_event])
+
       {payload, log} =
         with_log(fn ->
           ref = push(socket, "presence", %{"type" => "presence", "event" => "TRACK", "payload" => "not a map"})
@@ -1196,8 +1363,46 @@ defmodule RealtimeWeb.RealtimeChannelTest do
       assert Jason.encode!(payload) |> Jason.decode!() == %{"reason" => "Presence track payload must be a map"}
       assert_presence_log(log, tenant, "InvalidPresencePayload: Presence track payload must be a map")
 
+      assert_received {@request_event, ^request_ref, _,
+                       %{
+                         tenant: ^tenant_id,
+                         request: :presence,
+                         transport: :ws,
+                         outcome: :rejected,
+                         reason: :invalid_presence_payload
+                       }}
+
       ref = push(socket, "presence", %{"type" => "presence", "event" => "TRACK", "payload" => %{"user" => "a"}})
       assert_receive %Socket.Reply{ref: ^ref, status: :ok}, 500
+
+      assert_received {@request_event, ^request_ref, _,
+                       %{tenant: ^tenant_id, request: :presence, transport: :ws, outcome: :success, reason: :none}}
+
+      refute_received {@request_event, ^request_ref, _, %{tenant: ^tenant_id, request: :presence}}
+    end
+
+    test "a crash while handling a presence message records an internal failure", %{tenant: tenant} do
+      # The channel is linked to the test process
+      Process.flag(:trap_exit, true)
+      tenant_id = tenant.external_id
+      jwt = Generators.generate_jwt_token(tenant)
+      {:ok, %Socket{} = socket} = connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, jwt))
+
+      assert {:ok, _, %Socket{channel_pid: channel_pid} = socket} =
+               subscribe_and_join(socket, "realtime:test", %{"config" => %{"presence" => %{"enabled" => true}}})
+
+      request_ref = :telemetry_test.attach_event_handlers(self(), [@request_event])
+      expect(Realtime.Presence, :track, fn _pid, _tenant, _topic, _key, _meta -> raise "boom" end)
+
+      capture_log(fn ->
+        push(socket, "presence", %{"type" => "presence", "event" => "TRACK", "payload" => %{"user" => "a"}})
+        assert_process_down(channel_pid)
+      end)
+
+      assert_received {@request_event, ^request_ref, _,
+                       %{tenant: ^tenant_id, request: :presence, outcome: :internal_failure, reason: :error}}
+
+      refute_received {@request_event, ^request_ref, _, %{tenant: ^tenant_id, request: :presence}}
     end
 
     test "presence track with same payload does nothing", %{tenant: tenant} do
@@ -2594,6 +2799,9 @@ defmodule RealtimeWeb.RealtimeChannelTest do
 
       assert %Socket{channel_pid: channel_pid} = socket = subscribe_and_join!(socket, "realtime:test", %{})
 
+      tenant_id = tenant.external_id
+      request_ref = :telemetry_test.attach_event_handlers(self(), [@request_event])
+
       new_token =
         Generators.generate_jwt_token(tenant, %{role: "authenticated", exp: System.system_time(:second) - 1000})
 
@@ -2617,6 +2825,17 @@ defmodule RealtimeWeb.RealtimeChannelTest do
 
       # Socket also closes...
       assert_receive {:socket_close, ^channel_pid, :normal}
+
+      assert_received {@request_event, ^request_ref, _,
+                       %{
+                         tenant: ^tenant_id,
+                         request: :access_token,
+                         transport: :ws,
+                         outcome: :rejected,
+                         reason: :invalid_jwt_token
+                       }}
+
+      refute_received {@request_event, ^request_ref, _, %{tenant: ^tenant_id, request: :access_token}}
     end
 
     # The JWT check passes, then the second ticks over before confirm_token/1 compares exp to the clock
@@ -2670,6 +2889,9 @@ defmodule RealtimeWeb.RealtimeChannelTest do
 
       assert %Socket{channel_pid: channel_pid} = subscribe_and_join!(socket, "realtime:test", %{})
 
+      tenant_id = tenant.external_id
+      request_ref = :telemetry_test.attach_event_handlers(self(), [@request_event])
+
       Process.sleep(2000)
       send(channel_pid, :confirm_token)
 
@@ -2687,6 +2909,9 @@ defmodule RealtimeWeb.RealtimeChannelTest do
                        }
                      },
                      1000
+
+      # The re-check runs on a timer. It is not a client request.
+      refute_received {@request_event, ^request_ref, _, %{tenant: ^tenant_id, request: :access_token}}
     end
 
     test "shuts down cleanly with JwtSignerError when the signer can no longer be generated", %{tenant: tenant} do
@@ -2809,12 +3034,17 @@ defmodule RealtimeWeb.RealtimeChannelTest do
     end
 
     test "holds refreshes arriving inside the window and applies the newest when it closes", %{tenant: tenant} do
+      tenant_id = tenant.external_id
       socket = join_public_channel(tenant)
+      request_ref = :telemetry_test.attach_event_handlers(self(), [@request_event])
 
       # Consumes the free first refresh and opens the window
       first = distinct_token(tenant, "first")
       push(socket, "access_token", %{"access_token" => first})
       assert Server.socket(socket.channel_pid).assigns.access_token == first
+
+      assert_received {@request_event, ^request_ref, _,
+                       %{tenant: ^tenant_id, request: :access_token, transport: :ws, outcome: :success, reason: :none}}
 
       second = distinct_token(tenant, "second")
       third = distinct_token(tenant, "third")
@@ -2829,6 +3059,9 @@ defmodule RealtimeWeb.RealtimeChannelTest do
           assert assigns.access_token == first
           assert assigns.pending_access_token == third
 
+          # A held refresh records nothing until it is applied
+          refute_received {@request_event, ^request_ref, _, %{tenant: ^tenant_id, request: :access_token}}
+
           assert eventually(fn ->
                    assigns = Server.socket(socket.channel_pid).assigns
                    assigns.access_token == third and assigns.pending_access_token == nil
@@ -2838,6 +3071,60 @@ defmodule RealtimeWeb.RealtimeChannelTest do
       # Warned once for the window, not once per message
       assert log =~ "AccessTokenRefreshThrottled"
       assert log |> String.split("Token refresh throttled") |> length() == 2
+
+      # The applied third refresh records one success. The replaced second refresh records nothing.
+      assert_received {@request_event, ^request_ref, _,
+                       %{tenant: ^tenant_id, request: :access_token, outcome: :success, reason: :none}}
+
+      refute_received {@request_event, ^request_ref, _, %{tenant: ^tenant_id, request: :access_token}}
+    end
+
+    test "a refresh that does no work records nothing", %{tenant: tenant} do
+      tenant_id = tenant.external_id
+      socket = join_public_channel(tenant)
+      request_ref = :telemetry_test.attach_event_handlers(self(), [@request_event])
+
+      # Consumes the free first refresh and opens the window, so the next refresh is held
+      first = distinct_token(tenant, "first")
+      push(socket, "access_token", %{"access_token" => first})
+      assert_receive {@request_event, ^request_ref, _, %{tenant: ^tenant_id, request: :access_token}}
+
+      held = distinct_token(tenant, "held")
+
+      capture_log(fn ->
+        push(socket, "access_token", %{"access_token" => held})
+
+        # An API key, the current token, no token and the held token
+        for token <- ["sb_publishable_key", first, nil, held] do
+          push(socket, "access_token", %{"access_token" => token})
+        end
+
+        assert Server.socket(socket.channel_pid).assigns.pending_access_token == held
+      end)
+
+      refute_received {@request_event, ^request_ref, _, %{tenant: ^tenant_id, request: :access_token}}
+    end
+
+    test "a crash while applying a refresh records an internal failure", %{tenant: tenant} do
+      # The channel is linked to the test process
+      Process.flag(:trap_exit, true)
+      tenant_id = tenant.external_id
+      %Socket{channel_pid: channel_pid} = socket = join_public_channel(tenant)
+      request_ref = :telemetry_test.attach_event_handlers(self(), [@request_event])
+
+      expect(RealtimeWeb.ChannelsAuthorization, :authorize_conn, fn _token, _secret, _jwks, _tenant_id ->
+        raise "boom"
+      end)
+
+      capture_log(fn ->
+        push(socket, "access_token", %{"access_token" => distinct_token(tenant, "crash")})
+        assert_process_down(channel_pid)
+      end)
+
+      assert_received {@request_event, ^request_ref, _,
+                       %{tenant: ^tenant_id, request: :access_token, outcome: :internal_failure, reason: :error}}
+
+      refute_received {@request_event, ^request_ref, _, %{tenant: ^tenant_id, request: :access_token}}
     end
 
     test "rotating between two valid tokens costs one verification per window", %{tenant: tenant} do
@@ -3364,18 +3651,29 @@ defmodule RealtimeWeb.RealtimeChannelTest do
 
   describe "checks tenant db connectivity" do
     test "successful connection proceeds with join", %{tenant: tenant} do
+      tenant_id = tenant.external_id
+      request_ref = :telemetry_test.attach_event_handlers(self(), [@request_event])
       jwt = Generators.generate_jwt_token(tenant)
 
       {:ok, %Socket{} = socket} = connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, jwt))
       assert {:ok, _, %Socket{}} = subscribe_and_join(socket, "realtime:test", %{})
+
+      for request <- [:connect, :join] do
+        assert_received {@request_event, ^request_ref, _,
+                         %{tenant: ^tenant_id, request: ^request, transport: :ws, outcome: :success, reason: :none}}
+
+        refute_received {@request_event, ^request_ref, _, %{tenant: ^tenant_id, request: ^request}}
+      end
     end
 
     @tag :client_contract
     test "suspended tenant halts join", %{tenant: tenant} do
+      tenant_id = tenant.external_id
       jwt = Generators.generate_jwt_token(tenant)
       {:ok, %Socket{} = socket} = connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, jwt))
 
       expect(Connect, :lookup_or_start_connection, fn _ -> {:error, :tenant_suspended} end)
+      request_ref = :telemetry_test.attach_event_handlers(self(), [@request_event])
 
       log =
         capture_log(fn ->
@@ -3384,6 +3682,18 @@ defmodule RealtimeWeb.RealtimeChannelTest do
         end)
 
       assert log =~ "RealtimeDisabledForTenant: Realtime disabled for this tenant"
+
+      # Every join error records through fail_join/2, so this error stands for all of them
+      assert_received {@request_event, ^request_ref, _,
+                       %{
+                         tenant: ^tenant_id,
+                         request: :join,
+                         transport: :ws,
+                         outcome: :rejected,
+                         reason: :realtime_disabled_for_tenant
+                       }}
+
+      refute_received {@request_event, ^request_ref, _, %{tenant: ^tenant_id}}
     end
 
     @tag :client_contract

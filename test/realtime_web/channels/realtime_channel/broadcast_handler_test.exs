@@ -25,6 +25,9 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
   alias Realtime.TokenBucket
   alias RealtimeWeb.Endpoint
   alias RealtimeWeb.RealtimeChannel.BroadcastHandler
+  alias RealtimeWeb.RequestMetrics
+
+  @request_event RequestMetrics.event()
 
   setup [:initiate_tenant]
 
@@ -557,6 +560,9 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
       tenant: tenant,
       db_conn: db_conn
     } do
+      tenant_id = tenant.external_id
+      request_ref = :telemetry_test.attach_event_handlers(self(), [@request_event])
+
       socket =
         socket_fixture(tenant, topic,
           ack_broadcast: true,
@@ -567,6 +573,12 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
 
       assert {:ok, %{id: id}, _socket} = handle_ack(@persist_payload, db_conn, socket)
       expected_payload = @payload["payload"]
+
+      # The deferred broadcast records its outcome when the result comes
+      assert_received {@request_event, ^request_ref, _,
+                       %{tenant: ^tenant_id, request: :broadcast, transport: :ws, outcome: :success, reason: :none}}
+
+      refute_received {@request_event, ^request_ref, _, %{tenant: ^tenant_id}}
 
       assert {:ok,
               [
@@ -764,6 +776,9 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
           }
         )
 
+      tenant_id = tenant.external_id
+      request_ref = :telemetry_test.attach_event_handlers(self(), [@request_event])
+
       # Valid JSON that jsonb refuses, so the insert fails.
       payload = {"test", :json, ~s({"a":"\\u0000"}), %{"persist" => %{}}}
 
@@ -771,6 +786,53 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
 
       assert_receive {:socket_push, _encoding, _data}
       assert {:ok, []} = Repo.all(db_conn, messages_for(topic), Message)
+
+      assert_received {@request_event, ^request_ref, _,
+                       %{
+                         tenant: ^tenant_id,
+                         request: :broadcast,
+                         outcome: :upstream_failure,
+                         reason: :persistence_failed
+                       }}
+
+      refute_received {@request_event, ^request_ref, _, %{tenant: ^tenant_id}}
+    end
+
+    test "a result after the ack timeout sends no reply and records nothing more", %{
+      topic: topic,
+      tenant: tenant,
+      db_conn: db_conn
+    } do
+      tenant_id = tenant.external_id
+      request_ref = :telemetry_test.attach_event_handlers(self(), [@request_event])
+
+      socket =
+        socket_fixture(tenant, topic,
+          ack_broadcast: true,
+          policies: %Policies{broadcast: %BroadcastPolicies{write: true, persist: true}}
+        )
+
+      assert {:deferred, socket} = handle(@persist_payload, db_conn, socket)
+      [ref] = Map.keys(socket.assigns.pending_acks)
+
+      # The timeout comes before the result, as when the write takes longer than the ack timeout
+      assert {:noreply, socket} = BroadcastHandler.handle_persisted(ref, {:error, :persistence_timeout}, socket)
+      assert_receive {:ack_reply, %Phoenix.Socket.Reply{status: :error, payload: %{error: :persistence_timeout}}}
+
+      assert_received {@request_event, ^request_ref, _,
+                       %{
+                         tenant: ^tenant_id,
+                         request: :broadcast,
+                         outcome: :upstream_failure,
+                         reason: :persistence_timeout
+                       }}
+
+      assert_receive {{:persisted, ^ref}, {:ok, _id} = result}, 1_000
+      assert {:noreply, socket} = BroadcastHandler.handle_persisted(ref, result, socket)
+
+      assert socket.assigns.pending_acks == %{}
+      refute_received {:ack_reply, _}
+      refute_received {@request_event, ^request_ref, _, %{tenant: ^tenant_id}}
     end
 
     test "broadcast without a persistence policy is sent, not stored, and acks the error", %{
