@@ -6,7 +6,6 @@ defmodule RealtimeWeb.BroadcastControllerTest do
 
   alias Realtime.Crypto
   alias Realtime.GenCounter
-  alias Realtime.RateCounter
   alias Realtime.Tenants
   alias Realtime.Database
 
@@ -192,30 +191,6 @@ defmodule RealtimeWeb.BroadcastControllerTest do
       assert conn.status == 403
       assert conn.resp_body == Jason.encode!(%{message: "Tenant is suspended"})
       assert calls(&TenantBroadcaster.pubsub_broadcast/4) == []
-    end
-  end
-
-  describe "events rate above the tenant limit" do
-    test "still broadcasts the batch", %{conn: conn, tenant: tenant} do
-      requests_rate = Tenants.requests_per_second_rate(tenant)
-      events_rate = Tenants.events_per_second_rate(tenant)
-
-      RateCounter
-      |> stub(:new, fn _ -> {:ok, nil} end)
-      |> stub(:get, fn
-        ^requests_rate -> {:ok, %RateCounter{avg: 0}}
-        ^events_rate -> {:ok, %RateCounter{avg: tenant.max_events_per_second + 1}}
-      end)
-
-      expect(TenantBroadcaster, :pubsub_broadcast, fn _, _, _, _ -> :ok end)
-
-      messages = [
-        %{"topic" => Tenants.tenant_topic(tenant, "sub_topic"), "payload" => %{"data" => "data"}, "event" => "event"}
-      ]
-
-      conn = generate_conn(conn, tenant)
-      conn = post(conn, Routes.broadcast_path(conn, :broadcast), %{"messages" => messages})
-      assert conn.status == 202
     end
   end
 

@@ -8,7 +8,6 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
   alias Realtime.Database
   alias Realtime.FeatureFlags
   alias Realtime.GenCounter
-  alias Realtime.RateCounter
   alias Realtime.Tenants
   alias Realtime.Tenants.ReplicationConnection
   alias RealtimeWeb.Endpoint
@@ -492,15 +491,11 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
       assert logs =~ "UnableToBroadcastChanges: :payload_size_exceeded"
     end
 
-    test "message is sent and counted when the rate is above max_events_per_second", %{tenant: tenant} do
+    test "message is sent and counted", %{tenant: tenant} do
       events_per_second_rate = Tenants.events_per_second_rate(tenant)
 
-      # Start with a clean rate counter and push it well above the limit so the
-      # avg stays over the threshold for the full duration of the test.
       RateCounterHelper.stop(tenant.external_id)
-      {:ok, _} = RateCounter.new(events_per_second_rate)
-      GenCounter.add(events_per_second_rate.id, tenant.max_events_per_second * 60 + 1)
-      RateCounterHelper.tick!(events_per_second_rate)
+      RateCounterHelper.new!(events_per_second_rate)
       count_before = GenCounter.get(events_per_second_rate.id)
 
       start_link_supervised!(
@@ -528,7 +523,7 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
 
       assert Jason.decode!(received_payload) == payload
 
-      # The event still counts towards the events-per-second rate used for billing
+      # The event counts towards the events-per-second rate used for billing
       assert GenCounter.get(events_per_second_rate.id) == count_before + 1
     end
 

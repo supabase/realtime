@@ -5,7 +5,6 @@ defmodule RealtimeWeb.RealtimeChannelTest do
   setup :set_mimic_from_context
 
   import ExUnit.CaptureLog
-  import WaitForIt
 
   alias Phoenix.Channel.Server
   alias Phoenix.Socket

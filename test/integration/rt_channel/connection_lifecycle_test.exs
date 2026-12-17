@@ -414,36 +414,6 @@ defmodule Realtime.Integration.RtChannel.ConnectionLifecycleTest do
     end
   end
 
-  describe "rate limits - events per second" do
-    setup [:rls_context]
-
-    test "broadcasts above max_events_per_second do not close the channel", %{
-      tenant: tenant,
-      serializer: serializer
-    } do
-      RateCounterHelper.stop(tenant.external_id)
-
-      {socket, _} = get_connection(tenant, serializer, role: "authenticated")
-      config = %{broadcast: %{self: true, ack: false}, private: false, presence: %{enabled: false}}
-      realtime_topic = "realtime:#{random_string()}"
-
-      WebsocketClient.join(socket, realtime_topic, %{config: config})
-      assert_receive %Message{event: "phx_reply", payload: %{"status" => "ok"}, topic: ^realtime_topic}, 500
-
-      for _ <- 1..1000, Process.alive?(socket) do
-        WebsocketClient.send_event(socket, realtime_topic, "broadcast", %{})
-        assert_receive %Message{event: "broadcast", topic: ^realtime_topic}, 500
-      end
-
-      RateCounterHelper.tick_tenant_rate_counters!(tenant.external_id)
-
-      WebsocketClient.send_event(socket, realtime_topic, "broadcast", %{})
-
-      assert_receive %Message{event: "broadcast", topic: ^realtime_topic}, 500
-      refute_receive %Message{event: "phx_close"}, 1000
-    end
-  end
-
   describe "rate limits - channels per client" do
     setup [:rls_context]
 

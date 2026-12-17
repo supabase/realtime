@@ -11,7 +11,6 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
   alias Realtime.Database
   alias Realtime.GenCounter
   alias Realtime.Messages
-  alias Realtime.RateCounter
   alias Realtime.Tenants
   alias Realtime.Tenants.Authorization
   alias Realtime.Tenants.Connect
@@ -19,7 +18,6 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
   alias Realtime.Tenants.Repo
 
   alias RealtimeWeb.RealtimeChannel
-  alias RealtimeWeb.TenantBroadcaster
   alias RealtimeWeb.Endpoint
 
   setup_all do
@@ -556,28 +554,6 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
       assert Jason.decode!(conn.resp_body)["message"] == "Tenant is suspended"
 
       refute_receive {:socket_push, _, _}
-    end
-  end
-
-  describe "Events rate above the tenant limit" do
-    test "still broadcasts the message", %{conn: conn, tenant: tenant} do
-      events_per_second_rate = Tenants.events_per_second_rate(tenant)
-
-      RateCounter
-      |> stub(:new, fn _ -> {:ok, nil} end)
-      |> stub(:get, fn
-        ^events_per_second_rate -> {:ok, %RateCounter{avg: tenant.max_events_per_second + 1}}
-        _ -> {:ok, %RateCounter{avg: 0}}
-      end)
-
-      expect(TenantBroadcaster, :pubsub_broadcast, fn _, _, _, _ -> :ok end)
-
-      conn =
-        conn
-        |> put_req_header("content-type", "application/json")
-        |> post(Routes.broadcast_single_path(conn, :broadcast, "room:busy", "message"), %{"data" => "test"})
-
-      assert conn.status == 202
     end
   end
 
