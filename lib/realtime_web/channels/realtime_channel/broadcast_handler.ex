@@ -334,15 +334,11 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandler do
     socket
   end
 
-  defp increment_rate_counter(%{assigns: %{tenant: tenant_id}} = socket) do
-    key = Tenants.events_per_second_key(tenant_id)
-
-    if RateCounter.find(key) == {:error, :not_found} do
-      tenant = Tenants.Cache.get_tenant_by_external_id(tenant_id)
-      RateCounter.get(Tenants.events_per_second_rate(tenant))
-    end
-
-    GenCounter.add(key)
+  defp increment_rate_counter(socket) do
+    # get/1 starts the RateCounter if it is not running
+    rate = socket.assigns |> Realtime.Telemetry.tenant_metadata() |> Tenants.events_per_second_rate()
+    RateCounter.get(rate)
+    GenCounter.add(rate.id)
     socket
   end
 

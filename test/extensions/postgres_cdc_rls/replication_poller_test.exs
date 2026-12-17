@@ -56,8 +56,6 @@ defmodule Extensions.PostgresCdcRls.ReplicationPollerTest do
       # counters per-test (checkout_tenant used to do this on every checkout).
       RateCounterHelper.stop(tenant.external_id)
 
-      {:ok, tenant} = Realtime.Api.update_tenant_by_external_id(tenant.external_id, %{"max_events_per_second" => 123})
-
       subscribers_pids_table = :ets.new(__MODULE__, [:public, :bag])
       subscribers_nodes_table = :ets.new(__MODULE__, [:public, :set])
 
@@ -334,15 +332,7 @@ defmodule Extensions.PostgresCdcRls.ReplicationPollerTest do
 
       rate = Realtime.Tenants.db_events_per_second_rate(tenant)
 
-      assert {:ok,
-              %RateCounter{
-                sum: sum,
-                limit: %{
-                  value: 123,
-                  measurement: :avg,
-                  triggered: false
-                }
-              }} = RateCounterHelper.tick!(rate)
+      assert {:ok, %RateCounter{sum: sum}} = RateCounterHelper.tick!(rate)
 
       assert sum == 0
     end
@@ -554,7 +544,7 @@ defmodule Extensions.PostgresCdcRls.ReplicationPollerTest do
       assert sum == 3
     end
 
-    test "restarts the rate counter with a raised max_events_per_second", %{args: args, tenant: tenant} do
+    test "a poll with changes starts a stopped rate counter", %{args: args, tenant: tenant} do
       tenant_id = args["id"]
       stub(TenantBroadcaster, :pubsub_broadcast, fn _, _, _, _ -> :ok end)
 
@@ -562,12 +552,7 @@ defmodule Extensions.PostgresCdcRls.ReplicationPollerTest do
       assert_receive {:telemetry, [:realtime, :replication, :poller, :query, :stop], _, %{tenant: ^tenant_id}}, 500
 
       rate = Realtime.Tenants.db_events_per_second_rate(tenant)
-      assert {:ok, %RateCounter{limit: %{value: 123}}} = RateCounterHelper.tick!(rate)
-
-      {:ok, tenant} = Realtime.Api.update_tenant_by_external_id(tenant_id, %{"max_events_per_second" => 1_000})
-
-      # The update stops the RateCounter; the next get/1 starts a new one once its cache entry expires
-      wait!(Cachex.get(RateCounter, rate.id) == {:ok, nil}, timeout: 3_000, interval: 50)
+      RateCounterHelper.stop(tenant_id)
 
       # A poll that returns changes is what gets the RateCounter again
       expect(Replications, :list_changes, fn _, _ -> build_result([Ecto.UUID.bingenerate()]) end)
@@ -577,8 +562,7 @@ defmodule Extensions.PostgresCdcRls.ReplicationPollerTest do
         interval: 20
       )
 
-      rate = Realtime.Tenants.db_events_per_second_rate(tenant)
-      assert {:ok, %RateCounter{limit: %{value: 1_000}}} = RateCounterHelper.tick!(rate)
+      assert {:ok, %RateCounter{}} = RateCounterHelper.tick!(rate)
     end
 
     test "does not poll WAL when publication has no tables", %{args: args} do

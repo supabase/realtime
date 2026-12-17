@@ -492,7 +492,7 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
       assert logs =~ "UnableToBroadcastChanges: :payload_size_exceeded"
     end
 
-    test "message is sent and counted when rate limit is exceeded", %{tenant: tenant} do
+    test "message is sent and counted when the rate is above max_events_per_second", %{tenant: tenant} do
       events_per_second_rate = Tenants.events_per_second_rate(tenant)
 
       # Start with a clean rate counter and push it well above the limit so the
@@ -500,7 +500,7 @@ defmodule Realtime.Tenants.ReplicationConnectionTest do
       RateCounterHelper.stop(tenant.external_id)
       {:ok, _} = RateCounter.new(events_per_second_rate)
       GenCounter.add(events_per_second_rate.id, tenant.max_events_per_second * 60 + 1)
-      {:ok, %{limit: %{triggered: true}}} = RateCounterHelper.tick!(events_per_second_rate)
+      RateCounterHelper.tick!(events_per_second_rate)
       count_before = GenCounter.get(events_per_second_rate.id)
 
       start_link_supervised!(

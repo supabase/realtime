@@ -1957,38 +1957,26 @@ defmodule RealtimeWeb.RealtimeChannelTest do
     end
   end
 
-  describe "maximum number of events per second" do
-    test "ensure_rate_counter starts a stopped rate counter with the current limit", %{tenant: tenant} do
-      {:ok, tenant} = Realtime.Api.update_tenant_by_external_id(tenant.external_id, %{max_events_per_second: 1})
-
+  describe "events rate counter" do
+    test "a broadcast starts a stopped rate counter and counts", %{tenant: tenant} do
       jwt = Generators.generate_jwt_token(tenant)
       {:ok, %Socket{} = socket} = connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, jwt))
       config = %{"broadcast" => %{"ack" => true, "self" => false}}
       assert {:ok, _, %Socket{} = socket} = subscribe_and_join(socket, "realtime:test", %{"config" => config})
-      rate_counter_id = Tenants.events_per_second_key(tenant)
 
-      {:ok, _} = Realtime.Api.update_tenant_by_external_id(tenant.external_id, %{max_events_per_second: 1_000})
-
-      # The update stops the RateCounter; the next get/1 starts a new one once its cache entry expires
-      wait!(Cachex.get(RateCounter, rate_counter_id) == {:ok, nil}, timeout: 3_000, interval: 50)
+      RateCounterHelper.stop(tenant.external_id)
 
       for _ <- 1..100 do
         ref = push(socket, "broadcast", %{"event" => "message", "payload" => %{}})
         assert_reply ref, :ok, %{}
       end
 
-      Server.socket(socket.channel_pid)
+      tenant_metadata = Realtime.Telemetry.tenant_metadata(tenant)
 
-      assert {:ok, %RateCounter{sum: 100, limit: %{value: 1_000, triggered: false}}} =
-               RateCounterHelper.tick!(
-                 Tenants.events_per_second_rate(Realtime.Telemetry.tenant_metadata(tenant), 1_000)
-               )
+      assert {:ok, %RateCounter{sum: 100, telemetry: %{metadata: %{tenant_region: region}}}} =
+               RateCounterHelper.tick!(Tenants.events_per_second_rate(tenant_metadata))
 
-      send(socket.channel_pid, :ensure_rate_counter)
-      :sys.get_state(socket.channel_pid)
-
-      refute_push "system", %{message: "Too many messages per second"}
-      assert Process.alive?(socket.channel_pid)
+      assert region == tenant_metadata.tenant_region
     end
 
     test "ensure_rate_counter starts the rate counter when it is not running", %{tenant: tenant} do
@@ -1997,30 +1985,15 @@ defmodule RealtimeWeb.RealtimeChannelTest do
       assert {:ok, _, %Socket{} = socket} = subscribe_and_join(socket, "realtime:test", %{})
       rate_counter_id = Tenants.events_per_second_key(tenant)
 
-      # A tenant update stops the RateCounter
-      {:ok, _} = Realtime.Api.update_tenant_by_external_id(tenant.external_id, %{max_events_per_second: 1_000})
-      wait!(Cachex.get(RateCounter, rate_counter_id) == {:ok, nil}, timeout: 3_000, interval: 50)
+      RateCounterHelper.stop(tenant.external_id)
+      assert RateCounter.find(rate_counter_id) == {:error, :not_found}
 
       send(socket.channel_pid, :ensure_rate_counter)
       :sys.get_state(socket.channel_pid)
 
-      assert {:ok, %RateCounter{limit: %{value: 1_000}}} = RateCounter.find(rate_counter_id)
-    end
-
-    test "a triggered limit does not shut the channel down", %{tenant: tenant} do
-      jwt = Generators.generate_jwt_token(tenant)
-      {:ok, %Socket{} = socket} = connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, jwt))
-      assert {:ok, _, %Socket{} = socket} = subscribe_and_join(socket, "realtime:test", %{})
-      rate_counter_id = Tenants.events_per_second_key(tenant)
-
-      {:ok, state} = RateCounter.find(rate_counter_id)
-      Cachex.put!(RateCounter, rate_counter_id, %{state | limit: %{state.limit | triggered: true}})
-
-      send(socket.channel_pid, :ensure_rate_counter)
-      :sys.get_state(socket.channel_pid)
-
-      refute_push "system", %{message: "Too many messages per second"}
-      assert Process.alive?(socket.channel_pid)
+      tenant_metadata = Realtime.Telemetry.tenant_metadata(tenant)
+      assert {:ok, %RateCounter{telemetry: %{metadata: metadata}}} = RateCounter.find(rate_counter_id)
+      assert Map.take(metadata, [:tenant, :tenant_region]) == tenant_metadata
     end
   end
 

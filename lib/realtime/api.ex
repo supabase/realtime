@@ -371,13 +371,6 @@ defmodule Realtime.Api do
   end
 
   @field_to_rate_counter_key %{
-    max_events_per_second: [
-      &Tenants.events_per_second_key/1,
-      &Tenants.db_events_per_second_key/1
-    ],
-    max_presence_events_per_second: [
-      &Tenants.presence_events_per_second_key/1
-    ],
     extensions: [
       &Tenants.connect_errors_per_second_key/1,
       &Tenants.subscription_errors_per_second_key/1,

@@ -935,7 +935,7 @@ defmodule RealtimeWeb.RealtimeChannel.FastlaneSenderTest do
 
       tenant_id = Ecto.UUID.generate()
       tenant_metadata = Realtime.Telemetry.tenant_metadata(tenant_id, "us-east-1")
-      rate_args = Realtime.Tenants.events_per_second_rate(tenant_metadata, 100)
+      rate_args = Realtime.Tenants.events_per_second_rate(tenant_metadata)
       # Wait for the immediate first tick so it does not reset the count mid-test
       RateCounterHelper.new!(rate_args)
 
@@ -975,23 +975,6 @@ defmodule RealtimeWeb.RealtimeChannel.FastlaneSenderTest do
 
       # The subscriber without the sender gets the tagged message
       assert_receive {:tb, ^tenant_id, %Broadcast{event: "broadcast"}}
-      assert Realtime.GenCounter.get(rate_args.id) == 2
-      refute_receive {:subscriber, _}
-    end
-
-    test "does not message channels when the limit is triggered", %{
-      rate_args: rate_args,
-      subscribers: subscribers
-    } do
-      {:ok, state} = Realtime.RateCounter.find(rate_args.id)
-      Cachex.put!(Realtime.RateCounter, rate_args.id, %{state | limit: %{state.limit | triggered: true}})
-
-      msg = %Broadcast{topic: "some:other:topic", event: "broadcast", payload: %{data: "test"}}
-
-      assert dispatch(subscribers, self(), msg) == :ok
-
-      assert_receive {:encoded, %Broadcast{event: "broadcast"}}
-      assert_receive {:encoded, %Broadcast{event: "broadcast"}}
       assert Realtime.GenCounter.get(rate_args.id) == 2
       refute_receive {:subscriber, _}
     end
