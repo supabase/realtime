@@ -231,12 +231,9 @@ defmodule RealtimeWeb.RealtimeChannel do
   end
 
   # FastlaneSender sends this when the events rate counter is not running on this node.
-  # The counter is for reporting only, so the limit is not enforced here.
-  def handle_info(:ensure_rate_counter, %{assigns: %{tenant: tenant_id}} = socket) do
-    with %Tenant{} = tenant <- Cache.get_tenant_by_external_id(tenant_id) do
-      RateCounter.get(Tenants.events_per_second_rate(tenant))
-    end
-
+  # The counter only counts, so the socket assigns hold all it needs.
+  def handle_info(:ensure_rate_counter, socket) do
+    socket.assigns |> Realtime.Telemetry.tenant_metadata() |> Tenants.events_per_second_rate() |> RateCounter.get()
     {:noreply, socket}
   end
 

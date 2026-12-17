@@ -35,7 +35,7 @@ defmodule Realtime.PromEx.Plugins.TenantTest do
                 end
 
                 def fake_db_event(external_id) do
-                  rate = Realtime.Tenants.db_events_per_second_rate(metadata(external_id), 100)
+                  rate = Realtime.Tenants.db_events_per_second_rate(metadata(external_id))
 
                   rate
                   |> tap(&RateCounter.new(&1))
@@ -44,7 +44,7 @@ defmodule Realtime.PromEx.Plugins.TenantTest do
                 end
 
                 def fake_event(external_id) do
-                  rate = Realtime.Tenants.events_per_second_rate(metadata(external_id), 123)
+                  rate = Realtime.Tenants.events_per_second_rate(metadata(external_id))
 
                   rate
                   |> tap(&RateCounter.new(&1))
@@ -53,7 +53,7 @@ defmodule Realtime.PromEx.Plugins.TenantTest do
                 end
 
                 def fake_presence_event(external_id) do
-                  rate = Realtime.Tenants.presence_events_per_second_rate(metadata(external_id), 123)
+                  rate = Realtime.Tenants.presence_events_per_second_rate(metadata(external_id))
 
                   rate
                   |> tap(&RateCounter.new(&1))
