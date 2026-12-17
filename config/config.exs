@@ -25,6 +25,13 @@ config :realtime, RealtimeWeb.Endpoint,
   pubsub_server: Realtime.PubSub,
   live_view: [signing_salt: "wUMBeR8j"]
 
+# Started only when ADMIN_PORT is set, see RealtimeWeb.Dashboard
+config :realtime, RealtimeWeb.AdminEndpoint,
+  url: [host: "127.0.0.1"],
+  render_errors: [view: RealtimeWeb.ErrorView, accepts: ~w(html json), layout: false],
+  pubsub_server: Realtime.PubSub,
+  live_view: [signing_salt: "Hq9vT2mZ"]
+
 config :realtime, :extensions,
   postgres_cdc_rls: %{
     type: :postgres_cdc,
