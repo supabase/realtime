@@ -36,8 +36,6 @@ defmodule RealtimeWeb.ErrorCatalogTest do
           {{:error, :tenant_suspended}, :tenant_suspended, "RealtimeDisabledForTenant", :rejected},
           {{:error, :private_only}, :private_only, "PrivateOnly", :rejected},
           {{:error, :batch_rejected}, :batch_rejected, "UnprocessableEntity", :rejected},
-          {{:error, :rate_limit_exceeded}, :rate_limit_exceeded, "MessagePerSecondRateLimitReached", :rejected},
-          {{:error, :batch_too_large}, :batch_too_large, "MessagePerSecondRateLimitReached", :rejected},
           {{:error, :missing_partition}, :missing_partition, "MissingPartition", :internal_failure},
           {{:error, :unable_to_set_policies, :x}, :unable_to_set_policies, "UnableToSetPolicies", :internal_failure},
           {{:error, :rpc_error, :timeout}, :rpc_timeout, "TimeoutOnRpcCall", :internal_failure},

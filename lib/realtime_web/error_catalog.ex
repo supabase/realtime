@@ -482,27 +482,6 @@ defmodule RealtimeWeb.ErrorCatalog do
     client_error(error, :batch_rejected, "UnprocessableEntity", "The batch has an invalid message", :rejected)
   end
 
-  def lookup({:error, :rate_limit_exceeded} = error) do
-    client_error(
-      error,
-      :rate_limit_exceeded,
-      "MessagePerSecondRateLimitReached",
-      "You have exceeded your rate limit",
-      :rejected
-    )
-  end
-
-  # The batch has more messages than the rate limit of the tenant lets through
-  def lookup({:error, :batch_too_large} = error) do
-    client_error(
-      error,
-      :batch_too_large,
-      "MessagePerSecondRateLimitReached",
-      "Too many messages to broadcast, please reduce the batch size",
-      :rejected
-    )
-  end
-
   # The client sends the event, so the message keeps only its first 64 characters
   def lookup({:error, :unknown_presence_event, event} = error) do
     client_error(error, :unknown_presence_event, "UnknownPresenceEvent", String.slice(event, 0, 64))
