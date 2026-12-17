@@ -466,9 +466,7 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
       reject(&GenCounter.add/1)
       reject(&TenantBroadcaster.pubsub_broadcast/4)
 
-      assert {{:error, :forbidden, "This project only allows private channels"},
-              [{:rejected, :private_only}, {:rejected, :private_only}]} =
-               BatchBroadcast.broadcast(nil, tenant, messages, false)
+      assert {:error, :private_only} = broadcast(nil, tenant, messages, false)
     end
 
     test "refuses public messages from a super user", %{tenant: tenant} do
@@ -477,8 +475,7 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
 
       reject(&TenantBroadcaster.pubsub_broadcast/4)
 
-      assert {:error, :forbidden, "This project only allows private channels"} =
-               broadcast(nil, tenant, messages, true)
+      assert {:error, :private_only} = broadcast(nil, tenant, messages, true)
     end
 
     test "broadcasts private messages", %{tenant: tenant} do
@@ -495,7 +492,7 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
         :ok
       end)
 
-      assert {:ok, [:success]} = BatchBroadcast.broadcast(nil, tenant, messages, true)
+      assert :ok = broadcast(nil, tenant, messages, true)
     end
   end
 
@@ -512,7 +509,7 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
       reject(&TenantBroadcaster.pubsub_broadcast/4)
 
       result = broadcast(nil, tenant, messages, false)
-      assert {:error, :too_many_requests, "You have exceeded your rate limit"} = result
+      assert {:error, :rate_limit_exceeded} = result
     end
 
     test "rejects broadcast when batch would exceed rate limit", %{tenant: tenant} do
@@ -535,7 +532,7 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
 
       result = broadcast(nil, tenant, messages, false)
 
-      assert {:error, :too_many_requests, "Too many messages to broadcast, please reduce the batch size"} = result
+      assert {:error, :batch_too_large} = result
     end
 
     test "allows broadcast at rate limit boundary", %{tenant: tenant} do
@@ -642,7 +639,7 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
 
       reject(&TenantBroadcaster.pubsub_broadcast/4)
 
-      assert {:error, :forbidden, "Tenant is suspended"} = broadcast(nil, tenant, messages, false)
+      assert {:error, :tenant_suspended} = broadcast(nil, tenant, messages, false)
       assert calls(&TenantBroadcaster.pubsub_broadcast/4) == []
     end
 
@@ -679,79 +676,13 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
     end
   end
 
-  describe "outcomes" do
-    test "has one outcome for each message", %{tenant: tenant} do
-      expect(GenCounter, :add, 2, fn _ -> :ok end)
-      expect(TenantBroadcaster, :pubsub_broadcast, 2, fn _, _, _, _ -> :ok end)
-
-      messages = %{
-        messages: [
-          %{topic: random_string(), payload: %{"data" => "test1"}, event: "event1"},
-          %{topic: random_string(), payload: %{"data" => "test2"}, event: "event2"}
-        ]
-      }
-
-      assert {:ok, [:success, :success]} = BatchBroadcast.broadcast(nil, tenant, messages, false)
-    end
-
-    test "every message of an invalid batch is unprocessable_entity, except an oversized one", %{tenant: tenant} do
-      messages = %{
-        messages: [
-          %{topic: random_string(), payload: %{"data" => "test"}, event: "event1"},
-          %{topic: random_string(), payload: %{"data" => "test"}},
-          %{
-            topic: random_string(),
-            payload: %{"data" => random_string(tenant.max_payload_size_in_kb * 1000 + 1)},
-            event: "e"
-          }
-        ]
-      }
-
-      assert {{:error, %Ecto.Changeset{}},
-              [
-                {:rejected, :unprocessable_entity},
-                {:rejected, :unprocessable_entity},
-                {:rejected, :payload_size_exceeded}
-              ]} =
-               BatchBroadcast.broadcast(nil, tenant, messages, false)
-    end
-
-    test "a list with entries that are not objects gives one unprocessable_entity per entry", %{tenant: tenant} do
-      messages = %{
-        messages: [
-          %{topic: random_string(), payload: %{"data" => "test"}, event: "event1"},
-          "oops",
-          %{topic: random_string(), payload: %{"data" => "test"}, event: "event2"}
-        ]
-      }
-
-      assert {{:error, %Ecto.Changeset{}}, outcomes} = BatchBroadcast.broadcast(nil, tenant, messages, false)
-      assert outcomes == List.duplicate({:rejected, :unprocessable_entity}, 3)
-    end
-
-    test "a suspended tenant rejects every message", %{tenant: tenant} do
-      messages = %{
-        messages: [
-          %{topic: "topic1", payload: %{"data" => "test"}, event: "event1"},
-          %{topic: "topic2", payload: %{"data" => "test"}, event: "event2"}
-        ]
-      }
-
-      assert {{:error, :forbidden, "Tenant is suspended"},
-              [{:rejected, :realtime_disabled_for_tenant}, {:rejected, :realtime_disabled_for_tenant}]} =
-               BatchBroadcast.broadcast(nil, %{tenant | suspend: true}, messages, false)
-    end
-
-    test "a missing tenant has no outcomes" do
-      assert {{:error, :tenant_not_found}, []} = BatchBroadcast.broadcast(nil, nil, %{messages: []}, false)
-    end
-  end
-
-  # BatchBroadcast.broadcast/4 returns {result, outcomes}. Most tests here are about the result, so they
-  # go through this. The "outcomes" tests call BatchBroadcast directly.
+  # The tests here are about whether the batch is accepted, so they read the error of the batch, not the
+  # result of each message. The controller tests cover the outcome of each message.
   defp broadcast(auth_params, tenant, messages, super_user) do
-    {result, _outcomes} = BatchBroadcast.broadcast(auth_params, tenant, messages, super_user)
-    result
+    case BatchBroadcast.broadcast(auth_params, tenant, messages, super_user) do
+      {:ok, _results} -> :ok
+      {:error, error, _results} -> error
+    end
   end
 
   defp messages_for(topic), do: from(m in Message, where: m.topic == ^topic)

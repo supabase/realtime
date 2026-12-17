@@ -14,8 +14,18 @@ defmodule Realtime.Tenants.BatchBroadcast do
   alias Realtime.Tenants.Authorization.Policies.BroadcastPolicies
   alias Realtime.Tenants.Connect
 
-  alias RealtimeWeb.RequestMetrics
   alias RealtimeWeb.TenantBroadcaster
+
+  # The errors of the tenant database connection that the authorization returns as they are
+  @connection_errors [
+    :missing_partition,
+    :increase_connection_pool,
+    :tenant_database_unavailable,
+    :initializing,
+    :tenant_database_connection_initializing,
+    :tenant_db_too_many_connections,
+    :connect_rate_limit_reached
+  ]
 
   embedded_schema do
     embeds_many :messages, Message do
@@ -26,14 +36,15 @@ defmodule Realtime.Tenants.BatchBroadcast do
     end
   end
 
-  @type result :: :ok | {:error, term()} | {:error, atom(), String.t()}
+  @type message_result :: :ok | {:error, term()} | {:error, atom(), term()}
 
   @doc """
   Broadcasts a batch of messages.
 
-  Returns `{result, outcomes}`. `result` is what the API answers with. `outcomes` has one outcome for
-  each message, because the API answers `:ok` even when it drops the messages of a private topic.
-  The messages of a topic whose authorization gives no answer are dropped without an outcome.
+  Returns `{:ok, results}` when the API accepts the batch, or `{:error, error, results}` when it rejects it.
+  `results` has one result for each message, because the API accepts the batch even when it drops the
+  messages of a private topic. The messages of a topic whose authorization gives no answer are dropped
+  without a result. Each error is as `RealtimeWeb.ErrorCatalog.lookup/1` takes it. Nothing is logged.
   """
   @spec broadcast(
           auth_params :: map() | nil,
@@ -42,7 +53,7 @@ defmodule Realtime.Tenants.BatchBroadcast do
             messages: list(%{id: String.t(), topic: String.t(), payload: map(), event: String.t(), private: boolean()})
           },
           super_user :: boolean()
-        ) :: {result(), [RequestMetrics.outcome()]}
+        ) :: {:ok, [message_result()]} | {:error, term(), [message_result()]}
   def broadcast(auth_params, tenant, messages, super_user \\ false)
 
   def broadcast(%Plug.Conn{} = conn, %Tenant{} = tenant, messages, super_user) do
@@ -58,7 +69,7 @@ defmodule Realtime.Tenants.BatchBroadcast do
   end
 
   def broadcast(_auth_params, %Tenant{suspend: true}, messages, _super_user) do
-    with_outcome({:error, :forbidden, "Tenant is suspended"}, :realtime_disabled_for_tenant, messages)
+    reject_all({:error, :tenant_suspended}, messages)
   end
 
   def broadcast(auth_params, %Tenant{} = tenant, messages, super_user) do
@@ -73,44 +84,44 @@ defmodule Realtime.Tenants.BatchBroadcast do
         |> Enum.group_by(fn event -> Map.get(event, :private, false) end)
 
       # Handle events for public channel
-      public_outcomes =
+      public_results =
         events
         |> Map.get(false, [])
         |> Enum.map(fn message ->
           send_message_and_count(tenant, events_per_second_rate, message, true)
-          :success
+          :ok
         end)
 
       # Handle events for private channel. Each topic is authorized once, and all of its messages
-      # get the outcome of that check.
-      private_outcomes =
+      # get the result of that check.
+      private_results =
         events
         |> Map.get(true, [])
         |> Enum.group_by(fn event -> Map.get(event, :topic) end)
         |> Enum.flat_map(fn {topic, events} ->
-          outcome = authorize_topic(tenant, auth_params, topic, super_user)
+          result = authorize_topic(tenant, auth_params, topic, super_user)
 
-          if outcome == :success do
+          if result == :ok do
             Enum.each(events, fn message -> send_message_and_count(tenant, events_per_second_rate, message, false) end)
           end
 
-          outcome_per_message(outcome, events)
+          result_per_message(result, events)
         end)
 
-      {:ok, public_outcomes ++ private_outcomes}
+      {:ok, public_results ++ private_results}
     else
       %Ecto.Changeset{valid?: false} = changeset ->
-        {{:error, changeset}, changeset_outcomes(changeset, messages)}
+        {:error, {:error, changeset}, changeset_results(changeset, messages)}
 
       {:error, :private_only, messages} ->
-        with_outcome({:error, :forbidden, "This project only allows private channels"}, :private_only, messages)
+        reject_all({:error, :private_only}, messages)
 
-      {:error, :too_many_requests, _} = error ->
-        with_outcome(error, :message_per_second_rate_limit_reached, messages)
+      {:error, _} = error ->
+        reject_all(error, messages)
     end
   end
 
-  def broadcast(_, nil, _, _), do: {{:error, :tenant_not_found}, []}
+  def broadcast(_, nil, _, _), do: {:error, {:error, :tenant_not_found}, []}
 
   defp changeset(payload, attrs, tenant) do
     payload
@@ -196,22 +207,14 @@ defmodule Realtime.Tenants.BatchBroadcast do
     {:ok, %{avg: events_per_second}} = RateCounter.get(events_per_second_rate)
 
     cond do
-      events_per_second > max_events_per_second ->
-        {:error, :too_many_requests, "You have exceeded your rate limit"}
-
-      total_messages_to_broadcast + events_per_second > max_events_per_second ->
-        {:error, :too_many_requests, "Too many messages to broadcast, please reduce the batch size"}
-
-      true ->
-        :ok
+      events_per_second > max_events_per_second -> {:error, :rate_limit_exceeded}
+      total_messages_to_broadcast + events_per_second > max_events_per_second -> {:error, :batch_too_large}
+      true -> :ok
     end
   end
 
-  # Every message gets the same outcome. `params` is what the client sent, so the count comes from it.
-  defp with_outcome(result, error_code, params) do
-    outcome = RequestMetrics.classify_broadcast_error(error_code)
-    {result, List.duplicate(outcome, message_count(params))}
-  end
+  # Every message gets the error of the batch. `params` is what the client sent, so the count comes from it.
+  defp reject_all(error, params), do: {:error, error, List.duplicate(error, message_count(params))}
 
   defp message_count(%{"messages" => messages}), do: message_count(messages)
   defp message_count(%{messages: messages}), do: message_count(messages)
@@ -219,61 +222,48 @@ defmodule Realtime.Tenants.BatchBroadcast do
   # No list of messages, so the whole request counts once
   defp message_count(_params), do: 1
 
-  # Super users are not authorized per topic. A nil outcome means there is no answer to count, so the
-  # messages of that topic are dropped without an outcome.
-  defp authorize_topic(_tenant, _auth_params, _topic, true), do: :success
+  # Super users are not authorized per topic. A nil result means there is no answer to count, so the
+  # messages of that topic are dropped without a result.
+  defp authorize_topic(_tenant, _auth_params, _topic, true), do: :ok
 
   defp authorize_topic(tenant, auth_params, topic, false) do
     case permissions_for_message(tenant, auth_params, topic) do
-      %Policies{broadcast: %BroadcastPolicies{write: true}} -> :success
-      %Policies{broadcast: %BroadcastPolicies{}} -> RequestMetrics.classify_broadcast_error(:unauthorized)
-      {:error, _} = error -> RequestMetrics.classify_broadcast_error(authorization_error_code(error))
-      {:error, _, _} = error -> RequestMetrics.classify_broadcast_error(authorization_error_code(error))
-      _ -> nil
+      %Policies{broadcast: %BroadcastPolicies{write: true}} ->
+        :ok
+
+      %Policies{broadcast: %BroadcastPolicies{}} ->
+        {:error, :unauthorized, "You do not have permissions to write to this Channel topic"}
+
+      {:error, reason, _} = error when reason in [:rls_policy_error, :query_canceled, :rpc_error] ->
+        error
+
+      {:error, reason} = error when reason in @connection_errors ->
+        error
+
+      {:error, error} ->
+        {:error, :unable_to_set_policies, error}
+
+      {:error, _, _} = error ->
+        {:error, :unable_to_set_policies, error}
+
+      _ ->
+        nil
     end
   end
 
-  defp outcome_per_message(nil, _events), do: []
-  defp outcome_per_message(outcome, events), do: List.duplicate(outcome, length(events))
+  defp result_per_message(nil, _events), do: []
+  defp result_per_message(result, events), do: List.duplicate(result, length(events))
 
-  defp authorization_error_code({:error, :tenant_database_unavailable}), do: :unable_to_connect_to_project
-
-  defp authorization_error_code({:error, reason})
-       when reason in [:initializing, :tenant_database_connection_initializing],
-       do: :initializing_project_connection
-
-  defp authorization_error_code({:error, :tenant_db_too_many_connections}), do: :database_lack_of_connections
-  defp authorization_error_code({:error, :connect_rate_limit_reached}), do: :database_connection_rate_limit_reached
-  defp authorization_error_code({:error, :increase_connection_pool}), do: :increase_connection_pool
-  defp authorization_error_code({:error, :missing_partition}), do: :missing_partition
-  defp authorization_error_code({:error, :rpc_error, :timeout}), do: :timeout_on_rpc_call
-  defp authorization_error_code({:error, :rpc_error, _}), do: :error_on_rpc_call
-  defp authorization_error_code({:error, :rls_policy_error, _}), do: :rls_policy_error
-  defp authorization_error_code({:error, :query_canceled, _}), do: :query_canceled
-  defp authorization_error_code(_error), do: :unable_to_set_policies
-
-  # An invalid message rejects the whole batch, but each message gets its own reason. When an entry is not
-  # an object, `cast_embed` keeps no message changesets, so every entry counts as invalid and the count comes
-  # from `params`, what the client sent.
-  defp changeset_outcomes(changeset, params) do
+  # An invalid message rejects the whole batch, but each message gets its own error. A valid message gets
+  # :batch_rejected. When an entry is not an object, `cast_embed` keeps no message changesets, so every entry
+  # gets the error of the batch and the count comes from `params`, what the client sent.
+  defp changeset_results(changeset, params) do
     case get_change(changeset, :messages) do
-      [_ | _] = message_changesets -> Enum.map(message_changesets, &message_outcome/1)
-      _ -> List.duplicate(RequestMetrics.classify_broadcast_error(:unprocessable_entity), message_count(params))
+      [_ | _] = message_changesets -> Enum.map(message_changesets, &message_result/1)
+      _ -> List.duplicate({:error, changeset}, message_count(params))
     end
   end
 
-  # A valid message is only dropped because of the others in its batch
-  defp message_outcome(%Ecto.Changeset{valid?: true}),
-    do: RequestMetrics.classify_broadcast_error(:unprocessable_entity)
-
-  defp message_outcome(%Ecto.Changeset{errors: errors}) do
-    # A payload size error names the cause, even when the message has other errors
-    if Enum.any?(errors, &payload_size_error?/1) do
-      RequestMetrics.classify_broadcast_error(:payload_size_exceeded)
-    else
-      RequestMetrics.classify_broadcast_error(:unprocessable_entity)
-    end
-  end
-
-  defp payload_size_error?({field, {_message, opts}}), do: field == :payload and opts[:validation] == :payload_size
+  defp message_result(%Ecto.Changeset{valid?: true}), do: {:error, :batch_rejected}
+  defp message_result(%Ecto.Changeset{} = message), do: {:error, message}
 end
