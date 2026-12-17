@@ -356,8 +356,10 @@ defmodule Realtime.Tenants.SingleBroadcastTest do
 
       assert :ok = broadcast(%Authorization{}, tenant, random_string(), "event", %{"data" => "test"}, :json)
 
-      assert {:ok, %RateCounter{}} = RateCounter.find(id)
-      assert GenCounter.get(id) == 1
+      # The RateCounter ticks once when it starts, so a message can be in the bucket or still in the
+      # GenCounter. A forced tick moves the rest into the bucket.
+      {:ok, %RateCounter{bucket: bucket}} = RateCounterHelper.tick!(Tenants.events_per_second_rate(tenant))
+      assert Enum.sum(bucket) == 1
     end
 
     test "rejects JSON payload when size exceeds tenant limit", %{tenant: tenant} do
