@@ -354,7 +354,7 @@ defmodule RealtimeWeb.BroadcastRequestOutcomeTest do
             mock: {:connect, {:error, :rpc_error, :timeout}},
             status: 500,
             message: "RPC error",
-            lines: ["[error] RpcError: :timeout"],
+            lines: ["[error] TimeoutOnRpcCall: Node request timeout"],
             outcome: :internal_failure,
             reason: :timeout_on_rpc_call
           },
@@ -363,7 +363,7 @@ defmodule RealtimeWeb.BroadcastRequestOutcomeTest do
             mock: {:connect, {:error, :rpc_error, :badrpc}},
             status: 500,
             message: "RPC error",
-            lines: ["[error] RpcError: :badrpc"],
+            lines: ["[error] ErrorOnRpcCall: RPC call error: :badrpc"],
             outcome: :internal_failure,
             reason: :error_on_rpc_call
           },

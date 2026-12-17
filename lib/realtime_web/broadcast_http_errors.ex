@@ -21,7 +21,9 @@ defmodule RealtimeWeb.BroadcastHttpErrors do
     :tenant_database_unavailable,
     :tenant_db_too_many_connections,
     :missing_partition,
-    :unable_to_set_policies
+    :unable_to_set_policies,
+    :rpc_timeout,
+    :rpc_error
   ]
 
   @doc """
@@ -69,12 +71,5 @@ defmodule RealtimeWeb.BroadcastHttpErrors do
   """
   @spec log_as(ClientError.t()) :: ClientError.t() | nil
   def log_as(%ClientError{reason: reason} = client_error) when reason in @logged_reasons, do: client_error
-
-  def log_as(%ClientError{reason: reason} = client_error) when reason in [:rpc_timeout, :rpc_error],
-    do: %{client_error | code: "RpcError", log_message: detail(client_error)}
-
   def log_as(%ClientError{}), do: nil
-
-  # The last element of an error tuple: the reason that the handler returned with it.
-  defp detail(%ClientError{error: error}) when is_tuple(error), do: elem(error, tuple_size(error) - 1)
 end
