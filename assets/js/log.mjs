@@ -22,17 +22,17 @@ function fromDomEvent(value) {
   return out;
 }
 
-function cleanPayload(value, depth = 0) {
-  if (value === null || value === undefined) return undefined;
+function cleanPayload(value, compact, depth = 0) {
+  if (value === undefined || (compact && value === null)) return undefined;
   if (depth > MAX_DEPTH) return "[nested]";
 
   if (typeof value === "string") {
-    const trimmed = redact(value.trim());
-    if (trimmed === "") return undefined;
-    return trimmed.length > MAX_STRING ? `${trimmed.slice(0, MAX_STRING)}… (${trimmed.length} chars)` : trimmed;
+    const text = redact(compact ? value.trim() : value);
+    if (compact && text === "") return undefined;
+    return text.length > MAX_STRING ? `${text.slice(0, MAX_STRING)}… (${text.length} chars)` : text;
   }
 
-  if (typeof value !== "object") return value;
+  if (value === null || typeof value !== "object") return value;
 
   if (value instanceof Error) return { name: value.name, message: value.message };
 
@@ -40,20 +40,21 @@ function cleanPayload(value, depth = 0) {
   if (domEvent) return domEvent;
 
   if (Array.isArray(value)) {
-    const items = value.map((item) => cleanPayload(item, depth + 1)).filter((item) => item !== undefined);
-    return items.length ? items : undefined;
+    const items = value.map((item) => cleanPayload(item, compact, depth + 1));
+    if (!compact) return items;
+    const filtered = items.filter((item) => item !== undefined);
+    return filtered.length ? filtered : undefined;
   }
 
   const out = {};
   for (const [key, item] of Object.entries(value)) {
-    const cleaned = cleanPayload(item, depth + 1);
+    const cleaned = cleanPayload(item, compact, depth + 1);
     if (cleaned !== undefined) out[key] = cleaned;
   }
-  return Object.keys(out).length ? out : undefined;
+  return !compact || Object.keys(out).length ? out : undefined;
 }
 
-function unwrap(payload) {
-  const cleaned = cleanPayload(payload);
+function unwrap(cleaned) {
   if (cleaned && typeof cleaned === "object" && !Array.isArray(cleaned)) {
     const keys = Object.keys(cleaned);
     if (keys.length === 1 && keys[0] === "data") return cleaned.data;
@@ -62,9 +63,10 @@ function unwrap(payload) {
 }
 
 export function formatLogEvent(category, event, payload) {
+  const compact = category !== "postgres";
   return {
     category,
     event: typeof event === "string" ? redact(event) : event,
-    payload: unwrap(payload) ?? {},
+    payload: unwrap(cleanPayload(payload, compact)) ?? {},
   };
 }
