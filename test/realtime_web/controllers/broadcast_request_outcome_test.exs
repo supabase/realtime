@@ -118,6 +118,7 @@ defmodule RealtimeWeb.BroadcastRequestOutcomeTest do
       with_log(
         [
           level: :warning,
+          colors: [enabled: false],
           format: "$metadata\u001F[$level] $message\u001E",
           metadata: [:request_id, :error_code, :project]
         ],
