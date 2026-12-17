@@ -64,8 +64,9 @@ defmodule Realtime.Tenants.BatchBroadcast do
   def broadcast(auth_params, %Tenant{} = tenant, messages, super_user) do
     with %Ecto.Changeset{valid?: true} = changeset <- changeset(%__MODULE__{}, messages, tenant),
          %Ecto.Changeset{changes: %{messages: messages}} = changeset,
-         :ok <- check_private_only(tenant, messages),
-         events_per_second_rate = start_events_counter(tenant) do
+         :ok <- check_private_only(tenant, messages) do
+      events_per_second_rate = start_events_counter(tenant)
+
       events =
         messages
         |> Enum.map(fn %{changes: event} -> event end)

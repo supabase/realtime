@@ -80,8 +80,9 @@ defmodule Realtime.Tenants.SingleBroadcast do
 
     with %Ecto.Changeset{valid?: true} <-
            validate_message(topic, event, private, payload, content_type, persist, tenant),
-         :ok <- check_private_only(tenant, private),
-         events_per_second_rate = start_events_counter(tenant) do
+         :ok <- check_private_only(tenant, private) do
+      events_per_second_rate = start_events_counter(tenant)
+
       if private do
         handle_private_message(
           tenant,
