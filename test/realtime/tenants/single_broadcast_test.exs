@@ -334,43 +334,30 @@ defmodule Realtime.Tenants.SingleBroadcastTest do
   end
 
   describe "rate limiting" do
-    test "rejects broadcast when rate limit is exceeded", %{tenant: tenant} do
+    test "broadcasts when the events rate is above the tenant limit", %{tenant: tenant} do
       events_per_second_rate = Tenants.events_per_second_rate(tenant)
-      topic = random_string()
+      broadcast_events_key = Tenants.events_per_second_key(tenant)
 
       RateCounter
       |> stub(:new, fn _ -> {:ok, nil} end)
       |> stub(:get, fn ^events_per_second_rate -> {:ok, %RateCounter{avg: tenant.max_events_per_second + 1}} end)
 
-      reject(&TenantBroadcaster.pubsub_broadcast/4)
-
-      result = broadcast(%Authorization{}, tenant, topic, "event", %{"data" => "test"}, :json)
-      assert {:error, :too_many_requests, "You have exceeded your rate limit"} = result
-    end
-
-    test "allows broadcast at rate limit boundary", %{tenant: tenant} do
-      events_per_second_rate = Tenants.events_per_second_rate(tenant)
-      broadcast_events_key = Tenants.events_per_second_key(tenant)
-      current_rate = tenant.max_events_per_second - 1
-
-      RateCounter
-      |> stub(:new, fn _ -> {:ok, nil} end)
-      |> stub(:get, fn ^events_per_second_rate ->
-        {:ok, %RateCounter{avg: current_rate}}
-      end)
-
       expect(GenCounter, :add, fn ^broadcast_events_key -> :ok end)
       expect(TenantBroadcaster, :pubsub_broadcast, fn _, _, _, _ -> :ok end)
 
-      assert :ok =
-               broadcast(
-                 %Authorization{},
-                 tenant,
-                 random_string(),
-                 "event",
-                 %{"data" => "test"},
-                 :json
-               )
+      assert :ok = broadcast(%Authorization{}, tenant, random_string(), "event", %{"data" => "test"}, :json)
+    end
+
+    test "starts the events RateCounter and counts the message", %{tenant: tenant} do
+      # A tenant id no other test uses, so no RateCounter runs for it yet
+      tenant = %{tenant | external_id: random_string()}
+      %RateCounter.Args{id: id} = Tenants.events_per_second_rate(tenant)
+      assert {:error, :not_found} = RateCounter.find(id)
+
+      assert :ok = broadcast(%Authorization{}, tenant, random_string(), "event", %{"data" => "test"}, :json)
+
+      assert {:ok, %RateCounter{}} = RateCounter.find(id)
+      assert GenCounter.get(id) == 1
     end
 
     test "rejects JSON payload when size exceeds tenant limit", %{tenant: tenant} do

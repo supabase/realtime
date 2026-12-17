@@ -65,8 +65,7 @@ defmodule Realtime.Tenants.BatchBroadcast do
     with %Ecto.Changeset{valid?: true} = changeset <- changeset(%__MODULE__{}, messages, tenant),
          %Ecto.Changeset{changes: %{messages: messages}} = changeset,
          :ok <- check_private_only(tenant, messages),
-         events_per_second_rate = Tenants.events_per_second_rate(tenant),
-         :ok <- check_rate_limit(events_per_second_rate, tenant, length(messages)) do
+         events_per_second_rate = start_events_counter(tenant) do
       events =
         messages
         |> Enum.map(fn %{changes: event} -> event end)
@@ -104,13 +103,16 @@ defmodule Realtime.Tenants.BatchBroadcast do
 
       {:error, :private_only, messages} ->
         {{:error, :forbidden, "This project only allows private channels"}, private_only_outcomes(messages)}
-
-      {:error, :too_many_requests, _} = error ->
-        with_outcome(error, :rate_limit_exceeded, messages)
     end
   end
 
   def broadcast(_, nil, _, _), do: {{:error, :tenant_not_found}, []}
+
+  defp start_events_counter(tenant) do
+    events_per_second_rate = Tenants.events_per_second_rate(tenant)
+    RateCounter.get(events_per_second_rate)
+    events_per_second_rate
+  end
 
   defp changeset(payload, attrs, tenant) do
     payload
@@ -197,22 +199,6 @@ defmodule Realtime.Tenants.BatchBroadcast do
         do: RequestMetrics.classify_broadcast_error(:private_only),
         else: RequestMetrics.classify_broadcast_error(:batch_rejected)
     end)
-  end
-
-  defp check_rate_limit(events_per_second_rate, %Tenant{} = tenant, total_messages_to_broadcast) do
-    %{max_events_per_second: max_events_per_second} = tenant
-    {:ok, %{avg: events_per_second}} = RateCounter.get(events_per_second_rate)
-
-    cond do
-      events_per_second > max_events_per_second ->
-        {:error, :too_many_requests, "You have exceeded your rate limit"}
-
-      total_messages_to_broadcast + events_per_second > max_events_per_second ->
-        {:error, :too_many_requests, "Too many messages to broadcast, please reduce the batch size"}
-
-      true ->
-        :ok
-    end
   end
 
   # Every message gets the same outcome. `params` is what the client sent, so the count comes from it.

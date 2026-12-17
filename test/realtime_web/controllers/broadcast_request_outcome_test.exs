@@ -6,7 +6,6 @@ defmodule RealtimeWeb.BroadcastRequestOutcomeTest do
 
   setup :set_mimic_from_context
 
-  alias Realtime.RateCounter
   alias Realtime.Tenants
   alias Realtime.Tenants.Authorization
   alias Realtime.Tenants.Authorization.Policies
@@ -74,14 +73,13 @@ defmodule RealtimeWeb.BroadcastRequestOutcomeTest do
     end)
   end
 
-  # RateCounter.get runs twice per request: once in the request rate limiter plug, then once for the
-  # events rate. Only the events rate call runs `on_events_rate`; the plug's call reads zero.
-  defp expect_events_rate(tenant, on_events_rate) do
-    events_per_second_rate = Tenants.events_per_second_rate(tenant)
+  # The request counter plug also calls GenCounter.add/1, so only the events counter key raises.
+  defp crash_on_events_count(tenant) do
+    events_key = Tenants.events_per_second_key(tenant)
 
-    expect(RateCounter, :get, 2, fn
-      ^events_per_second_rate -> on_events_rate.()
-      _ -> {:ok, %RateCounter{avg: 0}}
+    stub(Realtime.GenCounter, :add, fn
+      ^events_key -> raise "boom"
+      key -> call_original(Realtime.GenCounter, :add, [key])
     end)
   end
 
@@ -178,14 +176,6 @@ defmodule RealtimeWeb.BroadcastRequestOutcomeTest do
       assert [%{transport: :http, outcome: :rejected, reason: :payload_size_exceeded}] = outcomes(ref, tenant)
     end
 
-    test "exceeding the rate limit is rejected", %{conn: conn, ref: ref, tenant: tenant} do
-      expect_events_rate(tenant, fn -> {:ok, %RateCounter{avg: tenant.max_events_per_second + 1}} end)
-
-      assert single(conn).status == 429
-
-      assert [%{transport: :http, outcome: :rejected, reason: :rate_limit_exceeded}] = outcomes(ref, tenant)
-    end
-
     test "a denied private broadcast is rejected", %{conn: conn, ref: ref, tenant: tenant} do
       permit_writes(false)
 
@@ -233,7 +223,7 @@ defmodule RealtimeWeb.BroadcastRequestOutcomeTest do
     end
 
     test "a crash is an internal failure", %{conn: conn, ref: ref, tenant: tenant} do
-      expect_events_rate(tenant, fn -> raise "boom" end)
+      crash_on_events_count(tenant)
 
       assert_raise_any(fn -> single(conn) end)
 
@@ -467,23 +457,12 @@ defmodule RealtimeWeb.BroadcastRequestOutcomeTest do
       assert [%{outcome: :success}, %{outcome: :success}] = outcomes(ref, tenant)
     end
 
-    test "exceeding the rate limit rejects every message", %{conn: conn, ref: ref, tenant: tenant} do
-      expect_events_rate(tenant, fn -> {:ok, %RateCounter{avg: tenant.max_events_per_second + 1}} end)
-
-      assert batch(conn, [message(), message()]).status == 429
-
-      assert [
-               %{outcome: :rejected, reason: :rate_limit_exceeded},
-               %{outcome: :rejected, reason: :rate_limit_exceeded}
-             ] = outcomes(ref, tenant)
-    end
-
     test "a crash is one internal failure", %{conn: conn, ref: ref, tenant: tenant} do
-      expect_events_rate(tenant, fn -> raise "boom" end)
+      crash_on_events_count(tenant)
 
       assert_raise_any(fn -> batch(conn, [message(), message()]) end)
 
-      # The crash happens before the messages are known to be valid, so it counts once.
+      # The crash ends the request, so it counts once and not once per message.
       assert [%{transport: :http, outcome: :internal_failure, reason: :error}] = outcomes(ref, tenant)
     end
   end
