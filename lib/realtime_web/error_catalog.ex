@@ -193,7 +193,7 @@ defmodule RealtimeWeb.ErrorCatalog do
   end
 
   def lookup({:error, :private_only} = error) do
-    client_error(error, :private_only, "PrivateOnly", "This project only allows private channels")
+    client_error(error, :private_only, "PrivateOnly", "This project only allows private channels", :rejected)
   end
 
   def lookup({:error, :tenant_not_found} = error) do

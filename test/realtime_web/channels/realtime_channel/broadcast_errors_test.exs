@@ -116,20 +116,15 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastErrorsTest do
       assert ClientError.log_text(logged) == "Realtime disabled for this tenant"
     end
 
-    # The catalog lists these for other paths. A broadcast treats them as it did before the catalog.
-    for {error, reason} <- [
-          {{:error, :tenant_not_found}, ":tenant_not_found"},
-          {{:error, :private_only}, ":private_only"}
-        ] do
-      test "#{inspect(error)} is unhandled, because the broadcast does not list it" do
-        client_error = ErrorCatalog.lookup(unquote(Macro.escape(error)))
+    # The catalog lists it for other paths. A broadcast treats it as it did before the catalog.
+    test "{:error, :tenant_not_found} is unhandled, because the broadcast does not list it" do
+      client_error = ErrorCatalog.lookup({:error, :tenant_not_found})
 
-        assert BroadcastErrors.ack(client_error) == :unable_to_handle_broadcast
-        assert BroadcastErrors.outcome(client_error) == {:internal_failure, :unable_to_handle_broadcast}
+      assert BroadcastErrors.ack(client_error) == :unable_to_handle_broadcast
+      assert BroadcastErrors.outcome(client_error) == {:internal_failure, :unable_to_handle_broadcast}
 
-        assert %ClientError{code: "UnableToHandleBroadcast"} = logged = BroadcastErrors.log_as(client_error)
-        assert ClientError.log_text(logged) == unquote(reason)
-      end
+      assert %ClientError{code: "UnableToHandleBroadcast"} = logged = BroadcastErrors.log_as(client_error)
+      assert ClientError.log_text(logged) == ":tenant_not_found"
     end
   end
 end
