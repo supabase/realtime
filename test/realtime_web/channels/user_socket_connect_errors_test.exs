@@ -13,6 +13,7 @@ defmodule RealtimeWeb.UserSocketConnectErrorsTest do
   @channel_error_event [:realtime, :channel, :error]
 
   setup :set_mimic_from_context
+  setup :verify_on_exit!
 
   setup do
     tenant = tenant_fixture()
@@ -24,7 +25,7 @@ defmodule RealtimeWeb.UserSocketConnectErrorsTest do
 
   describe "own log line" do
     test "tenant not found logs the external id", %{tenant: tenant, telemetry_ref: ref} do
-      stub(Realtime.Tenants.Cache, :fetch_tenant_by_external_id, fn _external_id -> {:error, :tenant_not_found} end)
+      expect(Realtime.Tenants.Cache, :fetch_tenant_by_external_id, fn _external_id -> {:error, :tenant_not_found} end)
 
       log = connect_log(tenant, Generators.generate_jwt_token(tenant))
 
@@ -85,7 +86,7 @@ defmodule RealtimeWeb.UserSocketConnectErrorsTest do
       token = Generators.generate_jwt_token(tenant, claims())
       jwks = %{"keys" => [%{"kty" => "RSA", "kid" => "some_other_kid"}]}
 
-      stub(Realtime.Tenants.Cache, :fetch_tenant_by_external_id, fn _id ->
+      expect(Realtime.Tenants.Cache, :fetch_tenant_by_external_id, fn _id ->
         {:ok, %{tenant | jwt_secret: nil, jwt_jwks: jwks}}
       end)
 
@@ -96,7 +97,7 @@ defmodule RealtimeWeb.UserSocketConnectErrorsTest do
     end
 
     test "an error the catalog does not list", %{tenant: tenant, telemetry_ref: ref} do
-      stub(Realtime.Tenants.Cache, :fetch_tenant_by_external_id, fn _external_id -> {:error, :boom} end)
+      expect(Realtime.Tenants.Cache, :fetch_tenant_by_external_id, fn _external_id -> {:error, :boom} end)
 
       assert connect_log(tenant, Generators.generate_jwt_token(tenant)) =~
                "ErrorConnectingToWebsocket: {:error, :boom}"
@@ -107,7 +108,7 @@ defmodule RealtimeWeb.UserSocketConnectErrorsTest do
 
   describe "tenant suspended" do
     test "logs and emits the event", %{tenant: tenant, telemetry_ref: ref} do
-      stub(Realtime.Tenants.Cache, :fetch_tenant_by_external_id, fn _id -> {:ok, %{tenant | suspend: true}} end)
+      expect(Realtime.Tenants.Cache, :fetch_tenant_by_external_id, fn _id -> {:ok, %{tenant | suspend: true}} end)
 
       log = connect_log(tenant, Generators.generate_jwt_token(tenant))
 
