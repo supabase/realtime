@@ -16,7 +16,10 @@ defmodule RealtimeWeb.UserSocket do
 
   alias RealtimeWeb.TenantRateLimiters
   alias RealtimeWeb.ChannelsAuthorization
+  alias RealtimeWeb.ErrorCatalog
+  alias RealtimeWeb.ErrorCatalog.ClientError
   alias RealtimeWeb.RealtimeChannel
+  alias RealtimeWeb.RealtimeChannel.ConnectErrors
   alias RealtimeWeb.RealtimeChannel.Logging
 
   ## Channels
@@ -168,88 +171,25 @@ defmodule RealtimeWeb.UserSocket do
 
       {:ok, socket |> assign(assigns) |> put_join_bucket(tenant) |> put_broadcast_bucket() |> put_persist_bucket()}
     else
-      {:error, :tenant_not_found} ->
-        log_error("TenantNotFound", "Tenant not found: #{external_id}")
-        connect_error(:tenant_not_found)
-
-      {:ok, %Tenant{suspend: true}} ->
-        Logging.log_error(socket, "RealtimeDisabledForTenant", "Realtime disabled for this tenant")
-        connect_error(:tenant_suspended)
-
-      {:error, :missing_api_key} ->
-        log_error("MissingAPIKey", "API key is missing or not a valid string")
-        connect_error(:missing_api_key)
-
-      {:error, :expired_token, msg} ->
-        Logging.maybe_log_warning(socket, "InvalidJWTToken", msg)
-        connect_error(:expired_token)
-
-      {:error, :missing_claims} ->
-        msg = "Fields `role` and `exp` are required in JWT"
-        Logging.maybe_log_warning(socket, "InvalidJWTToken", msg)
-        connect_error(:missing_claims)
-
-      {:error, :token_malformed} ->
-        log_error("MalformedJWT", "The token provided is not a valid JWT")
-        connect_error(:token_malformed)
-
-      {:error, :too_many_connections} ->
-        msg = "Too many connected users"
-        Logging.log_error(socket, "ConnectionRateLimitReached", msg)
-        connect_error(:too_many_connections)
-
-      # Same code and log throttle as the joins RealtimeChannel refuses for this budget
-      {:error, :too_many_node_joins} ->
-        msg = "Too many joins per second"
-        Logging.maybe_log_error(socket, "JoinsRateLimitReached", msg, throttle: {1, 10_000})
-        connect_error(:too_many_node_joins)
-
-      error ->
-        log_error("ErrorConnectingToWebsocket", error)
-        connect_error(error)
+      {:ok, %Tenant{suspend: true}} -> connect_error(socket, {:error, :tenant_suspended})
+      {:error, :tenant_not_found} -> connect_error(socket, {:error, :tenant_not_found, external_id})
+      error -> connect_error(socket, error)
     end
   end
 
   @doc """
-  Maps `connect/3` error reasons to proper HTTP responses for the WebSocket handshake.
+  Maps the `ClientError` that `connect/3` returns to an HTTP response for the WebSocket handshake.
 
   Configured as the `:error_handler` for the socket in `RealtimeWeb.Endpoint`.
   """
-  @spec handle_error(Plug.Conn.t(), term()) :: Plug.Conn.t()
-  def handle_error(conn, reason) do
-    {status, message} = error_response(reason)
+  @spec handle_error(Plug.Conn.t(), ClientError.t()) :: Plug.Conn.t()
+  def handle_error(conn, %ClientError{} = client_error) do
+    {status, message} = ConnectErrors.response(client_error)
 
     conn
     |> Plug.Conn.put_resp_content_type("application/json")
     |> Plug.Conn.send_resp(status, Jason.encode!(%{error: message}))
   end
-
-  defp error_response({:error, reason}), do: error_response(reason)
-  defp error_response(:missing_api_key), do: {401, "API key is missing"}
-  defp error_response(:expired_token), do: {401, "Token has expired"}
-  defp error_response(:missing_claims), do: {401, "Fields `role` and `exp` are required in JWT"}
-  defp error_response(:token_malformed), do: {401, "The token provided is not a valid JWT"}
-  defp error_response(:invalid_token), do: {401, "The token provided is not a valid JWT"}
-  defp error_response(:expected_header_map), do: {401, "The token provided is not a valid JWT"}
-  defp error_response(:expected_claims_map), do: {401, "The token provided is not a valid JWT"}
-  defp error_response(:signature_error), do: {401, "Failed to validate JWT signature"}
-  defp error_response(message: _, claim: claim, claim_val: _), do: {401, "JWT claim `#{claim}` is invalid"}
-
-  defp error_response(:error_generating_signer),
-    do: {401, "Failed to generate JWT signer, check your JWT secret or JWKS configuration"}
-
-  defp error_response({:error_generating_signer, kid}) do
-    {401, "Failed to generate JWT signer for key ID (kid) #{inspect(kid)}, check your JWT secret or JWKS configuration"}
-  end
-
-  defp error_response(:tenant_suspended), do: {403, "Realtime was disabled for this tenant"}
-
-  defp error_response(:tenant_not_found), do: {404, "Tenant not found"}
-
-  defp error_response(:too_many_connections), do: {429, "Too many connected users"}
-  defp error_response(:too_many_node_joins), do: {429, "Too many joins per second"}
-
-  defp error_response(_reason), do: {500, "Error connecting to Realtime"}
 
   defp access_token(params, headers) do
     case :proplists.lookup("x-api-key", headers) do
@@ -300,9 +240,11 @@ defmodule RealtimeWeb.UserSocket do
     %{socket | private: Map.put(socket.private, :persist_bucket, bucket)}
   end
 
-  defp connect_error(reason) do
+  defp connect_error(socket, error) do
+    client_error = ErrorCatalog.lookup(error)
+    Logging.log_client_error(socket, ConnectErrors.for_log(client_error))
     Process.sleep(connect_error_backoff_ms())
-    {:error, reason}
+    {:error, client_error}
   end
 
   defp connect_error_backoff_ms, do: :persistent_term.get({__MODULE__, :connect_error_backoff_ms})

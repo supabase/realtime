@@ -90,9 +90,9 @@ defmodule Realtime.Tenants.SingleBroadcast do
 
     with %Ecto.Changeset{valid?: true} <-
            validate_message(topic, event, private, payload, content_type, persist, tenant),
-         :ok <- check_private_only(tenant, private),
-         events_per_second_rate = Tenants.events_per_second_rate(tenant),
-         :ok <- check_rate_limit(events_per_second_rate, tenant) do
+         :ok <- check_private_only(tenant, private) do
+      events_per_second_rate = start_events_counter(tenant)
+
       if private do
         handle_private_message(
           tenant,
@@ -112,6 +112,12 @@ defmodule Realtime.Tenants.SingleBroadcast do
       %Ecto.Changeset{valid?: false} = changeset -> {:error, changeset}
       {:error, _} = error -> error
     end
+  end
+
+  defp start_events_counter(tenant) do
+    events_per_second_rate = Tenants.events_per_second_rate(tenant)
+    RateCounter.get(events_per_second_rate)
+    events_per_second_rate
   end
 
   defp check_private_only(%Tenant{private_only: true}, false), do: {:error, :private_only}
@@ -262,17 +268,6 @@ defmodule Realtime.Tenants.SingleBroadcast do
     extensions = if is_nil(persist), do: [:broadcast], else: [:broadcast, :persistence]
 
     Authorization.get_write_authorizations(db_conn, auth_params, extensions)
-  end
-
-  defp check_rate_limit(events_per_second_rate, %Tenant{} = tenant) do
-    %{max_events_per_second: max_events_per_second} = tenant
-    {:ok, %{avg: events_per_second}} = RateCounter.get(events_per_second_rate)
-
-    if events_per_second >= max_events_per_second do
-      {:error, :rate_limit_exceeded}
-    else
-      :ok
-    end
   end
 
   defp send_message_and_count(tenant, events_per_second_rate, topic, event, payload, content_type, public?) do

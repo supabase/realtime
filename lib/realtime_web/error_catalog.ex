@@ -66,10 +66,12 @@ defmodule RealtimeWeb.ErrorCatalog do
     jwt_warning(error, :missing_claims, "Fields `role` and `exp` are required in JWT")
   end
 
-  # Joken's claim validation error. ChannelsAuthorization.authorize_conn/4 passes it through, except for `exp`,
-  # and builds the same shape when a Vercel token's `sub` is for another project.
-  def lookup({:error, [message: _, claim: claim, claim_val: _]} = error) do
+  def lookup({:error, :invalid_claim, claim} = error) do
     jwt_warning(error, :invalid_claim, "JWT claim `#{claim}` is invalid")
+  end
+
+  def lookup({:error, :missing_api_key} = error) do
+    client_error(error, :missing_api_key, "MissingAPIKey", "API key is missing or not a valid string")
   end
 
   def lookup({:error, :unauthorized, msg} = error),
@@ -188,6 +190,12 @@ defmodule RealtimeWeb.ErrorCatalog do
 
   def lookup({:error, :token_malformed, msg} = error), do: client_error(error, :token_malformed, "MalformedJWT", msg)
 
+  # The verifier returns these when the token is not a decodable JWT
+  def lookup({:error, reason} = error)
+      when reason in [:token_malformed, :invalid_token, :expected_header_map, :expected_claims_map] do
+    client_error(error, reason, "MalformedJWT", "The token provided is not a valid JWT")
+  end
+
   def lookup({:error, invalid_exp} = error) when is_integer(invalid_exp) and invalid_exp <= 0 do
     client_error(error, :invalid_exp, "InvalidJWTToken", "Token expiration time is invalid")
   end
@@ -198,6 +206,11 @@ defmodule RealtimeWeb.ErrorCatalog do
 
   def lookup({:error, :tenant_not_found} = error) do
     client_error(error, :tenant_not_found, "TenantNotFound", "Tenant with the given ID does not exist")
+  end
+
+  # The connect names the tenant in the log line
+  def lookup({:error, :tenant_not_found, external_id} = error) do
+    %{lookup({:error, :tenant_not_found}) | error: error, log_message: "Tenant not found: #{external_id}"}
   end
 
   def lookup({:error, :tenant_suspended} = error) do

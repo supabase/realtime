@@ -33,6 +33,9 @@ defmodule RealtimeWeb.ChannelsAuthorization do
         msg = "Token has expired #{validation_timer - claim_val} seconds ago"
         {:error, :expired_token, msg}
 
+      {:error, [message: _, claim: claim, claim_val: _]} ->
+        {:error, :invalid_claim, claim}
+
       {:error, reason} ->
         {:error, reason}
     end
@@ -45,8 +48,8 @@ defmodule RealtimeWeb.ChannelsAuthorization do
        when is_binary(tenant_external_id) and sub == tenant_external_id,
        do: {:ok, claims}
 
-  defp check_vercel_subject(%{"iss" => @vercel_oidc_issuer_prefix <> _} = claims, _tenant_external_id),
-    do: {:error, [message: "Invalid token", claim: "sub", claim_val: claims["sub"]]}
+  defp check_vercel_subject(%{"iss" => @vercel_oidc_issuer_prefix <> _}, _tenant_external_id),
+    do: {:error, :invalid_claim, "sub"}
 
   defp check_vercel_subject(claims, _tenant_external_id), do: {:ok, claims}
 

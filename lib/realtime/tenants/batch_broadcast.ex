@@ -75,9 +75,9 @@ defmodule Realtime.Tenants.BatchBroadcast do
   def broadcast(auth_params, %Tenant{} = tenant, messages, super_user) do
     with %Ecto.Changeset{valid?: true} = changeset <- changeset(%__MODULE__{}, messages, tenant),
          %Ecto.Changeset{changes: %{messages: messages}} = changeset,
-         :ok <- check_private_only(tenant, messages),
-         events_per_second_rate = Tenants.events_per_second_rate(tenant),
-         :ok <- check_rate_limit(events_per_second_rate, tenant, length(messages)) do
+         :ok <- check_private_only(tenant, messages) do
+      events_per_second_rate = start_events_counter(tenant)
+
       events =
         messages
         |> Enum.map(fn %{changes: event} -> event end)
@@ -115,10 +115,13 @@ defmodule Realtime.Tenants.BatchBroadcast do
 
       {:error, :private_only, messages} ->
         reject_all({:error, :private_only}, messages)
-
-      {:error, _} = error ->
-        reject_all(error, messages)
     end
+  end
+
+  defp start_events_counter(tenant) do
+    events_per_second_rate = Tenants.events_per_second_rate(tenant)
+    RateCounter.get(events_per_second_rate)
+    events_per_second_rate
   end
 
   defp changeset(payload, attrs, tenant) do
@@ -199,17 +202,6 @@ defmodule Realtime.Tenants.BatchBroadcast do
   defp check_private_only(_tenant, _messages), do: :ok
 
   defp public_message?(%Ecto.Changeset{} = message), do: get_field(message, :private) == false
-
-  defp check_rate_limit(events_per_second_rate, %Tenant{} = tenant, total_messages_to_broadcast) do
-    %{max_events_per_second: max_events_per_second} = tenant
-    {:ok, %{avg: events_per_second}} = RateCounter.get(events_per_second_rate)
-
-    cond do
-      events_per_second > max_events_per_second -> {:error, :rate_limit_exceeded}
-      total_messages_to_broadcast + events_per_second > max_events_per_second -> {:error, :batch_too_large}
-      true -> :ok
-    end
-  end
 
   # Every message gets the error of the batch. `params` is what the client sent, so the count comes from it.
   defp reject_all(error, params), do: {:error, error, List.duplicate(error, message_count(params))}

@@ -15,6 +15,7 @@ defmodule RealtimeWeb.RealtimeChannelTest do
   alias Realtime.RateCounter
   alias Realtime.Tenants
   alias Realtime.TokenBucket
+  alias RealtimeWeb.ErrorCatalog.ClientError
   alias RealtimeWeb.RequestMetrics
   alias RealtimeWeb.UserSocket
 
@@ -2065,7 +2066,8 @@ defmodule RealtimeWeb.RealtimeChannelTest do
 
       Realtime.UsersCounter.add(self(), tenant.external_id)
 
-      {:error, :too_many_connections} = connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, jwt))
+      {:error, %ClientError{reason: :too_many_connections}} =
+        connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, jwt))
     end
   end
 
@@ -2114,7 +2116,7 @@ defmodule RealtimeWeb.RealtimeChannelTest do
       jwt = Generators.generate_jwt_token(tenant)
       use_up_node_join_budget(tenant)
 
-      assert {:error, :too_many_node_joins} =
+      assert {:error, %ClientError{reason: :too_many_node_joins}} =
                connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, jwt))
 
       # connect/3 reads the region before it checks anything, so a refused connect also has it.
@@ -2268,7 +2270,7 @@ defmodule RealtimeWeb.RealtimeChannelTest do
       token = vercel_oidc_token(tenant, "otherref")
 
       capture_log(fn ->
-        assert {:error, {:error, [message: "Invalid token", claim: "sub", claim_val: "otherref"]}} =
+        assert {:error, %ClientError{reason: :invalid_claim}} =
                  connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, token))
       end)
     end
@@ -3166,7 +3168,7 @@ defmodule RealtimeWeb.RealtimeChannelTest do
                api_key =
                  Generators.generate_jwt_token(tenant, %{role: "authenticated", exp: System.system_time(:second)})
 
-               assert {:error, :expired_token} =
+               assert {:error, %ClientError{reason: :expired_token}} =
                         connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, api_key))
 
                Process.sleep(300)
@@ -3175,7 +3177,7 @@ defmodule RealtimeWeb.RealtimeChannelTest do
       api_key = Generators.generate_jwt_token(tenant, %{role: "authenticated", exp: System.system_time(:second) - 1})
 
       assert capture_log(fn ->
-               assert {:error, :expired_token} =
+               assert {:error, %ClientError{reason: :expired_token}} =
                         connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, api_key))
              end) =~ "InvalidJWTToken: Token has expired"
     end
@@ -3184,7 +3186,7 @@ defmodule RealtimeWeb.RealtimeChannelTest do
       api_key = Generators.generate_jwt_token(tenant, %{role: "authenticated", exp: System.system_time(:second) - 1})
 
       assert capture_log(fn ->
-               assert {:error, :expired_token} =
+               assert {:error, %ClientError{reason: :expired_token}} =
                         connect(UserSocket, %{"log_level" => "warn"}, conn_opts(tenant, api_key))
              end) =~ "InvalidJWTToken: Token has expired"
     end
@@ -3194,7 +3196,7 @@ defmodule RealtimeWeb.RealtimeChannelTest do
 
       log =
         capture_log(fn ->
-          assert {:error, :missing_claims} =
+          assert {:error, %ClientError{reason: :missing_claims}} =
                    connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, api_key))
         end)
 
@@ -3206,7 +3208,7 @@ defmodule RealtimeWeb.RealtimeChannelTest do
 
       log =
         capture_log(fn ->
-          assert {:error, :missing_claims} =
+          assert {:error, %ClientError{reason: :missing_claims}} =
                    connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, api_key))
         end)
 
@@ -3222,7 +3224,7 @@ defmodule RealtimeWeb.RealtimeChannelTest do
 
       log =
         capture_log(fn ->
-          assert {:error, :missing_claims} =
+          assert {:error, %ClientError{reason: :missing_claims}} =
                    connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, api_key))
 
           Process.sleep(300)
@@ -3242,7 +3244,8 @@ defmodule RealtimeWeb.RealtimeChannelTest do
 
       log =
         capture_log(fn ->
-          assert {:error, :expired_token} = connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, api_key))
+          assert {:error, %ClientError{reason: :expired_token}} =
+                   connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, api_key))
 
           Process.sleep(300)
         end)
@@ -3267,13 +3270,13 @@ defmodule RealtimeWeb.RealtimeChannelTest do
 
       log =
         capture_log(fn ->
-          assert {:error, {:error, :error_generating_signer}} =
+          assert {:error, %ClientError{reason: :error_generating_signer}} =
                    connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, api_key))
 
           Process.sleep(300)
         end)
 
-      assert log =~ "ErrorConnectingToWebsocket"
+      assert log =~ "JwtSignerError"
     end
   end
 
