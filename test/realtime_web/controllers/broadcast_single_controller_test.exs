@@ -19,6 +19,7 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
   alias Realtime.Tenants.Repo
 
   alias RealtimeWeb.RealtimeChannel
+  alias RealtimeWeb.TenantBroadcaster
   alias RealtimeWeb.Endpoint
 
   setup_all do
@@ -558,34 +559,25 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
     end
   end
 
-  describe "Rate limiting" do
-    test "returns 429 when rate limit is exceeded", %{conn: conn, tenant: tenant} do
-      request_events_key = Tenants.requests_per_second_key(tenant)
+  describe "Events rate above the tenant limit" do
+    test "still broadcasts the message", %{conn: conn, tenant: tenant} do
       events_per_second_rate = Tenants.events_per_second_rate(tenant)
-
-      expect(GenCounter, :add, fn ^request_events_key -> :ok end)
 
       RateCounter
       |> stub(:new, fn _ -> {:ok, nil} end)
-      |> stub(:get, fn rate ->
-        case rate do
-          ^events_per_second_rate ->
-            {:ok, %RateCounter{avg: tenant.max_events_per_second + 1}}
-
-          _ ->
-            {:ok, %RateCounter{avg: 0}}
-        end
+      |> stub(:get, fn
+        ^events_per_second_rate -> {:ok, %RateCounter{avg: tenant.max_events_per_second + 1}}
+        _ -> {:ok, %RateCounter{avg: 0}}
       end)
 
-      sub_topic = "room:rate-limited"
-      event = "message"
+      expect(TenantBroadcaster, :pubsub_broadcast, fn _, _, _, _ -> :ok end)
 
       conn =
         conn
         |> put_req_header("content-type", "application/json")
-        |> post(Routes.broadcast_single_path(conn, :broadcast, sub_topic, event), %{"data" => "test"})
+        |> post(Routes.broadcast_single_path(conn, :broadcast, "room:busy", "message"), %{"data" => "test"})
 
-      assert conn.status == 429
+      assert conn.status == 202
     end
   end
 

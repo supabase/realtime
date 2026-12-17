@@ -195,8 +195,8 @@ defmodule RealtimeWeb.BroadcastControllerTest do
     end
   end
 
-  describe "too many requests" do
-    test "batch will exceed rate limit", %{conn: conn, tenant: tenant} do
+  describe "events rate above the tenant limit" do
+    test "still broadcasts the batch", %{conn: conn, tenant: tenant} do
       requests_rate = Tenants.requests_per_second_rate(tenant)
       events_rate = Tenants.events_per_second_rate(tenant)
 
@@ -204,40 +204,10 @@ defmodule RealtimeWeb.BroadcastControllerTest do
       |> stub(:new, fn _ -> {:ok, nil} end)
       |> stub(:get, fn
         ^requests_rate -> {:ok, %RateCounter{avg: 0}}
-        ^events_rate -> {:ok, %RateCounter{avg: 10}}
+        ^events_rate -> {:ok, %RateCounter{avg: tenant.max_events_per_second + 1}}
       end)
 
-      conn =
-        post(conn, Routes.broadcast_path(conn, :broadcast), %{
-          "messages" =>
-            Stream.repeatedly(fn ->
-              %{
-                "topic" => Tenants.tenant_topic(tenant, "sub_topic"),
-                "payload" => %{"data" => "data"},
-                "event" => "event"
-              }
-            end)
-            |> Enum.take(1000)
-        })
-
-      assert conn.status == 429
-
-      assert conn.resp_body ==
-               Jason.encode!(%{
-                 message: "Too many messages to broadcast, please reduce the batch size"
-               })
-    end
-
-    test "user has hit the rate limit", %{conn: conn, tenant: tenant} do
-      requests_rate = Tenants.requests_per_second_rate(tenant)
-      events_rate = Tenants.events_per_second_rate(tenant)
-
-      RateCounter
-      |> stub(:new, fn _ -> {:ok, nil} end)
-      |> stub(:get, fn
-        ^requests_rate -> {:ok, %RateCounter{avg: 0}}
-        ^events_rate -> {:ok, %RateCounter{avg: 1000}}
-      end)
+      expect(TenantBroadcaster, :pubsub_broadcast, fn _, _, _, _ -> :ok end)
 
       messages = [
         %{"topic" => Tenants.tenant_topic(tenant, "sub_topic"), "payload" => %{"data" => "data"}, "event" => "event"}
@@ -245,8 +215,7 @@ defmodule RealtimeWeb.BroadcastControllerTest do
 
       conn = generate_conn(conn, tenant)
       conn = post(conn, Routes.broadcast_path(conn, :broadcast), %{"messages" => messages})
-      assert conn.status == 429
-      assert conn.resp_body == Jason.encode!(%{message: "You have exceeded your rate limit"})
+      assert conn.status == 202
     end
   end
 

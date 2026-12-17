@@ -6,7 +6,6 @@ defmodule RealtimeWeb.BroadcastController do
   alias Realtime.Tenants.BatchBroadcast
   alias RealtimeWeb.OpenApiSchemas.EmptyResponse
   alias RealtimeWeb.OpenApiSchemas.TenantBatchParams
-  alias RealtimeWeb.OpenApiSchemas.TooManyRequestsResponse
   alias RealtimeWeb.OpenApiSchemas.UnprocessableEntityResponse
   alias RealtimeWeb.RequestMetrics
 
@@ -28,8 +27,7 @@ defmodule RealtimeWeb.BroadcastController do
     responses: %{
       202 => EmptyResponse.response(),
       403 => EmptyResponse.response(),
-      422 => UnprocessableEntityResponse.response(),
-      429 => TooManyRequestsResponse.response()
+      422 => UnprocessableEntityResponse.response()
     }
   )
 

@@ -500,48 +500,9 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
   end
 
   describe "rate limiting" do
-    test "rejects broadcast when rate limit is exceeded", %{tenant: tenant} do
-      events_per_second_rate = Tenants.events_per_second_rate(tenant)
-      topic = random_string()
-      messages = %{messages: [%{topic: topic, payload: %{"data" => "test"}, event: "event1"}]}
-
-      RateCounter
-      |> stub(:new, fn _ -> {:ok, nil} end)
-      |> stub(:get, fn ^events_per_second_rate -> {:ok, %RateCounter{avg: tenant.max_events_per_second + 1}} end)
-
-      reject(&TenantBroadcaster.pubsub_broadcast/4)
-
-      result = broadcast(nil, tenant, messages, false)
-      assert {:error, :too_many_requests, "You have exceeded your rate limit"} = result
-    end
-
-    test "rejects broadcast when batch would exceed rate limit", %{tenant: tenant} do
-      events_per_second_rate = Tenants.events_per_second_rate(tenant)
-
-      messages = %{
-        messages:
-          Enum.map(1..10, fn _ ->
-            %{topic: random_string(), payload: %{"data" => "test"}, event: random_string()}
-          end)
-      }
-
-      RateCounter
-      |> stub(:new, fn _ -> {:ok, nil} end)
-      |> stub(:get, fn ^events_per_second_rate ->
-        {:ok, %RateCounter{avg: tenant.max_events_per_second - 5}}
-      end)
-
-      reject(&TenantBroadcaster.pubsub_broadcast/4)
-
-      result = broadcast(nil, tenant, messages, false)
-
-      assert {:error, :too_many_requests, "Too many messages to broadcast, please reduce the batch size"} = result
-    end
-
-    test "allows broadcast at rate limit boundary", %{tenant: tenant} do
+    test "broadcasts when the events rate is above the tenant limit", %{tenant: tenant} do
       events_per_second_rate = Tenants.events_per_second_rate(tenant)
       broadcast_events_key = Tenants.events_per_second_key(tenant)
-      current_rate = tenant.max_events_per_second - 2
 
       messages = %{
         messages: [
@@ -552,14 +513,33 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
 
       RateCounter
       |> stub(:new, fn _ -> {:ok, nil} end)
-      |> stub(:get, fn ^events_per_second_rate ->
-        {:ok, %RateCounter{avg: current_rate}}
-      end)
+      |> stub(:get, fn ^events_per_second_rate -> {:ok, %RateCounter{avg: tenant.max_events_per_second + 1}} end)
 
       expect(GenCounter, :add, 2, fn ^broadcast_events_key -> :ok end)
       expect(TenantBroadcaster, :pubsub_broadcast, 2, fn _, _, _, _ -> :ok end)
 
       assert :ok = broadcast(nil, tenant, messages, false)
+    end
+
+    test "starts the events RateCounter and counts the messages", %{tenant: tenant} do
+      # A tenant id no other test uses, so no RateCounter runs for it yet
+      tenant = %{tenant | external_id: random_string()}
+      %RateCounter.Args{id: id} = Tenants.events_per_second_rate(tenant)
+      assert {:error, :not_found} = RateCounter.find(id)
+
+      messages = %{
+        messages: [
+          %{topic: random_string(), payload: %{"data" => "test1"}, event: "event1"},
+          %{topic: random_string(), payload: %{"data" => "test2"}, event: "event2"}
+        ]
+      }
+
+      assert :ok = broadcast(nil, tenant, messages, false)
+
+      # The RateCounter ticks once when it starts, so a message can be in the bucket or still in the
+      # GenCounter. A forced tick moves the rest into the bucket.
+      {:ok, %RateCounter{bucket: bucket}} = RateCounterHelper.tick!(Tenants.events_per_second_rate(tenant))
+      assert Enum.sum(bucket) == 2
     end
 
     test "rejects broadcast when payload size exceeds tenant limit", %{tenant: tenant} do
