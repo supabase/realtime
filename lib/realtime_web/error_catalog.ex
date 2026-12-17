@@ -71,23 +71,23 @@ defmodule RealtimeWeb.ErrorCatalog do
   end
 
   def lookup({:error, :missing_api_key} = error) do
-    client_error(error, :missing_api_key, "MissingAPIKey", "API key is missing or not a valid string")
+    client_error(error, :missing_api_key, "MissingAPIKey", "API key is missing or not a valid string", :rejected)
   end
 
   def lookup({:error, :unauthorized, msg} = error),
     do: client_error(error, :unauthorized, "Unauthorized", msg, :rejected)
 
   def lookup({:error, :too_many_channels} = error) do
-    client_error(error, :too_many_channels, "ChannelRateLimitReached", "Too many channels")
+    client_error(error, :too_many_channels, "ChannelRateLimitReached", "Too many channels", :rejected)
   end
 
   def lookup({:error, :too_many_connections} = error) do
-    client_error(error, :too_many_connections, "ConnectionRateLimitReached", "Too many connected users")
+    client_error(error, :too_many_connections, "ConnectionRateLimitReached", "Too many connected users", :rejected)
   end
 
   def lookup({:error, :too_many_node_joins} = error) do
     %{
-      client_error(error, :too_many_node_joins, "JoinsRateLimitReached", "Too many joins per second")
+      client_error(error, :too_many_node_joins, "JoinsRateLimitReached", "Too many joins per second", :rejected)
       | throttle: {1, 10_000}
     }
   end
@@ -128,7 +128,8 @@ defmodule RealtimeWeb.ErrorCatalog do
         error,
         :unable_to_set_policies,
         "UnableToSetPolicies",
-        "Realtime was unable to connect to the project database"
+        "Realtime was unable to connect to the project database",
+        :upstream_failure
       )
       | log_message: reason
     }
@@ -188,16 +189,17 @@ defmodule RealtimeWeb.ErrorCatalog do
     )
   end
 
-  def lookup({:error, :token_malformed, msg} = error), do: client_error(error, :token_malformed, "MalformedJWT", msg)
+  def lookup({:error, :token_malformed, msg} = error),
+    do: client_error(error, :token_malformed, "MalformedJWT", msg, :rejected)
 
   # The verifier returns these when the token is not a decodable JWT
   def lookup({:error, reason} = error)
       when reason in [:token_malformed, :invalid_token, :expected_header_map, :expected_claims_map] do
-    client_error(error, reason, "MalformedJWT", "The token provided is not a valid JWT")
+    client_error(error, reason, "MalformedJWT", "The token provided is not a valid JWT", :rejected)
   end
 
   def lookup({:error, invalid_exp} = error) when is_integer(invalid_exp) and invalid_exp <= 0 do
-    client_error(error, :invalid_exp, "InvalidJWTToken", "Token expiration time is invalid")
+    client_error(error, :invalid_exp, "InvalidJWTToken", "Token expiration time is invalid", :rejected)
   end
 
   def lookup({:error, :private_only} = error) do
@@ -205,7 +207,7 @@ defmodule RealtimeWeb.ErrorCatalog do
   end
 
   def lookup({:error, :tenant_not_found} = error) do
-    client_error(error, :tenant_not_found, "TenantNotFound", "Tenant with the given ID does not exist")
+    client_error(error, :tenant_not_found, "TenantNotFound", "Tenant with the given ID does not exist", :rejected)
   end
 
   # The connect names the tenant in the log line
@@ -224,7 +226,7 @@ defmodule RealtimeWeb.ErrorCatalog do
   end
 
   def lookup({:error, :signature_error} = error) do
-    client_error(error, :signature_error, "JwtSignatureError", "Failed to validate JWT signature")
+    client_error(error, :signature_error, "JwtSignatureError", "Failed to validate JWT signature", :rejected)
   end
 
   def lookup({:error, :shutdown_in_progress} = error) do
@@ -236,12 +238,13 @@ defmodule RealtimeWeb.ErrorCatalog do
       error,
       :failed_to_replay_messages,
       "UnableToReplayMessages",
-      "Realtime was unable to replay messages"
+      "Realtime was unable to replay messages",
+      :upstream_failure
     )
   end
 
   def lookup({:error, :invalid_replay_params} = error) do
-    client_error(error, :invalid_replay_params, "UnableToReplayMessages", "Replay params are not valid")
+    client_error(error, :invalid_replay_params, "UnableToReplayMessages", "Replay params are not valid", :rejected)
   end
 
   def lookup({:error, :invalid_replay_channel} = error) do
@@ -249,16 +252,19 @@ defmodule RealtimeWeb.ErrorCatalog do
       error,
       :invalid_replay_channel,
       "UnableToReplayMessages",
-      "Replay is not allowed for public channels"
+      "Replay is not allowed for public channels",
+      :rejected
     )
   end
 
+  # The tenant's keys cannot verify the token: no key has its kid, or its algorithm is not accepted
   def lookup({:error, {:error_generating_signer, kid}} = error) do
     client_error(
       error,
       :error_generating_signer,
       "JwtSignerError",
-      "Failed to generate JWT signer for key ID (kid) #{inspect(kid)}, check your JWT secret or JWKS configuration"
+      "Failed to generate JWT signer for key ID (kid) #{inspect(kid)}, check your JWT secret or JWKS configuration",
+      :rejected
     )
   end
 
@@ -267,7 +273,8 @@ defmodule RealtimeWeb.ErrorCatalog do
       error,
       :error_generating_signer,
       "JwtSignerError",
-      "Failed to generate JWT signer, check your JWT secret or JWKS configuration"
+      "Failed to generate JWT signer, check your JWT secret or JWKS configuration",
+      :rejected
     )
   end
 
@@ -276,16 +283,23 @@ defmodule RealtimeWeb.ErrorCatalog do
       error,
       :presence_key_too_large,
       "PresenceKeyTooLarge",
-      "Presence key is #{size_bytes} bytes, the maximum is #{max_bytes} bytes"
+      "Presence key is #{size_bytes} bytes, the maximum is #{max_bytes} bytes",
+      :rejected
     )
   end
 
   def lookup({:error, :topic_name_required} = error) do
-    client_error(error, :topic_name_required, "TopicNameRequired", "You must provide a topic name")
+    client_error(error, :topic_name_required, "TopicNameRequired", "You must provide a topic name", :rejected)
   end
 
   def lookup({:error, :too_many_socket_joins} = error) do
-    client_error(error, :too_many_socket_joins, "SocketJoinRateLimitReached", "Too many joins on this socket")
+    client_error(
+      error,
+      :too_many_socket_joins,
+      "SocketJoinRateLimitReached",
+      "Too many joins on this socket",
+      :rejected
+    )
   end
 
   def lookup({:error, {:muster_join, reason}} = error) do
@@ -299,35 +313,43 @@ defmodule RealtimeWeb.ErrorCatalog do
   # The subscription params are invalid. A retry fails the same way.
   def lookup({:error, :postgres_subscribe_invalid_params, reason} = error) do
     %{
-      client_error(error, :postgres_subscribe_invalid_params, "RealtimeDisabledForConfiguration", reason)
+      client_error(error, :postgres_subscribe_invalid_params, "RealtimeDisabledForConfiguration", reason, :rejected)
       | level: :warning
     }
   end
 
-  # The subscribe failed for a reason that can pass later, so the channel retries.
+  # The subscribe failed for a reason that can pass later, so the channel retries. The reason is a tenant database
+  # error or timeout.
   def lookup({:error, :postgres_subscribe_failed, reason} = error) do
-    %{client_error(error, :postgres_subscribe_failed, "RealtimeDisabledForConfiguration", reason) | level: :warning}
+    %{
+      client_error(error, :postgres_subscribe_failed, "RealtimeDisabledForConfiguration", reason, :upstream_failure)
+      | level: :warning
+    }
   end
 
   # The CDC manager of the tenant is not ready, because it is starting or waiting. The channel subscribes again.
+  # The kind is upstream_failure because the CDC manager waits on the tenant database.
   def lookup({:error, :postgres_subscribe_cdc_not_ready, pg_change_params} = error) do
     %{
       client_error(
         error,
         :postgres_subscribe_cdc_not_ready,
         "ReconnectSubscribeToPostgres",
-        "Re-connecting to PostgreSQL with params: " <> inspect(pg_change_params)
+        "Re-connecting to PostgreSQL with params: " <> inspect(pg_change_params),
+        :upstream_failure
       )
       | level: :warning
     }
   end
 
+  # The CDC manager did not become ready in time. The kind is the kind of postgres_subscribe_cdc_not_ready.
   def lookup({:error, :postgres_subscribe_timeout, timeout_ms} = error) do
     client_error(
       error,
       :postgres_subscribe_timeout,
       "PostgresChangesSubscribeTimeout",
-      "Timed out after #{timeout_ms}ms waiting for the postgres_changes subscription"
+      "Timed out after #{timeout_ms}ms waiting for the postgres_changes subscription",
+      :upstream_failure
     )
   end
 
@@ -352,7 +374,8 @@ defmodule RealtimeWeb.ErrorCatalog do
       error,
       :presence_track_unauthorized,
       "Unauthorized",
-      "You do not have permissions to track presence on this Channel topic: #{channel_name}"
+      "You do not have permissions to track presence on this Channel topic: #{channel_name}",
+      :rejected
     )
   end
 
@@ -361,7 +384,8 @@ defmodule RealtimeWeb.ErrorCatalog do
       error,
       :presence_rate_limit_exceeded,
       "ClientPresenceRateLimitReached",
-      "Client presence rate limit exceeded"
+      "Client presence rate limit exceeded",
+      :rejected
     )
   end
 
@@ -370,7 +394,8 @@ defmodule RealtimeWeb.ErrorCatalog do
       error,
       :invalid_presence_payload,
       "InvalidPresencePayload",
-      "Presence track payload must be a map"
+      "Presence track payload must be a map",
+      :rejected
     )
   end
 
@@ -484,7 +509,7 @@ defmodule RealtimeWeb.ErrorCatalog do
 
   # The client sends the event, so the message keeps only its first 64 characters
   def lookup({:error, :unknown_presence_event, event} = error) do
-    client_error(error, :unknown_presence_event, "UnknownPresenceEvent", String.slice(event, 0, 64))
+    client_error(error, :unknown_presence_event, "UnknownPresenceEvent", String.slice(event, 0, 64), :rejected)
   end
 
   def lookup({:error, :unable_to_track_presence, reason} = error) do
@@ -497,7 +522,8 @@ defmodule RealtimeWeb.ErrorCatalog do
       error,
       :read_permissions_revoked,
       "ReadPermissionsRevoked",
-      "You no longer have permission to read from this Channel topic"
+      "You no longer have permission to read from this Channel topic",
+      :rejected
     )
   end
 
@@ -518,7 +544,7 @@ defmodule RealtimeWeb.ErrorCatalog do
   defp payload_size_error?({field, {_message, opts}}), do: field == :payload and opts[:validation] == :payload_size
 
   defp jwt_warning(error, reason, message) do
-    %{client_error(error, reason, "InvalidJWTToken", message) | level: :warning}
+    %{client_error(error, reason, "InvalidJWTToken", message, :rejected) | level: :warning}
   end
 
   # The same conversion RealtimeChannel.Logging applies to a log message

@@ -137,7 +137,7 @@ defmodule RealtimeWeb.RealtimeChannel.RequestOutcomeTest do
         {{:error, :missing_partition}, :internal_failure, :missing_partition},
         {{:error, :tenant_database_unavailable}, :upstream_failure, :unable_to_connect_to_project},
         {{:error, :increase_connection_pool}, :upstream_failure, :increase_connection_pool},
-        {{:error, :something_unexpected}, :internal_failure, :unable_to_set_policies}
+        {{:error, :something_unexpected}, :upstream_failure, :unable_to_set_policies}
       ]
 
       for {error, outcome, reason} <- cases do
@@ -170,7 +170,7 @@ defmodule RealtimeWeb.RealtimeChannel.RequestOutcomeTest do
         {{:error, :rpc_error, "badrpc"}, :internal_failure, :unable_to_handle_broadcast, :error_on_rpc_call},
         {{:error, :tenant_suspended}, :rejected, :realtime_disabled_for_tenant, :realtime_disabled_for_tenant},
         # The catalog lists it for other paths, and a broadcast does not
-        {{:error, :tenant_not_found}, :internal_failure, :unable_to_handle_broadcast, :tenant_not_found}
+        {{:error, :tenant_not_found}, :rejected, :unable_to_handle_broadcast, :tenant_not_found}
       ]
 
       for {error, outcome, ack, reason} <- cases do
