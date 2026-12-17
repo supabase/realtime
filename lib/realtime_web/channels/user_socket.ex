@@ -179,12 +179,7 @@ defmodule RealtimeWeb.UserSocket do
     end
   catch
     class, reason ->
-      external_id =
-        case Database.get_external_id(opts.uri.host) do
-          {:ok, host} -> host
-          _ -> nil
-        end
-
+      {:ok, external_id} = Database.get_external_id(opts.uri.host)
       RequestMetrics.record(:connect, :ws, external_id, {:internal_failure, class})
 
       :erlang.raise(class, reason, __STACKTRACE__)
