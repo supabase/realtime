@@ -264,7 +264,7 @@ defmodule RealtimeWeb.BroadcastRequestOutcomeTest do
             mock: {:authorization, {:error, :rls_policy_error, "x"}},
             status: 422,
             message: "RLS policy error",
-            lines: ["[error] RlsPolicyError: x", "[error] UnprocessableEntity: RLS policy error"],
+            lines: ["[error] RlsPolicyError: x"],
             outcome: :upstream_failure,
             reason: :rls_policy_error
           },
@@ -273,7 +273,7 @@ defmodule RealtimeWeb.BroadcastRequestOutcomeTest do
             mock: {:authorization, {:error, :query_canceled, "x"}},
             status: 422,
             message: "Query canceled",
-            lines: ["[error] QueryCanceled: x", "[error] UnprocessableEntity: Query canceled"],
+            lines: ["[error] QueryCanceled: x"],
             outcome: :upstream_failure,
             reason: :query_canceled
           },
@@ -291,10 +291,7 @@ defmodule RealtimeWeb.BroadcastRequestOutcomeTest do
             mock: {:connect, {:error, :tenant_database_unavailable}},
             status: 422,
             message: "Tenant database unavailable",
-            lines: [
-              "[error] UnableToConnectToProject: Realtime was unable to connect to the project database",
-              "[error] UnprocessableEntity: Tenant database unavailable"
-            ],
+            lines: ["[error] UnableToConnectToProject: Realtime was unable to connect to the project database"],
             outcome: :upstream_failure,
             reason: :unable_to_connect_to_project
           },
@@ -321,10 +318,7 @@ defmodule RealtimeWeb.BroadcastRequestOutcomeTest do
             mock: {:connect, {:error, :tenant_db_too_many_connections}},
             status: 422,
             message: "Tenant database has too many connections",
-            lines: [
-              "[error] DatabaseLackOfConnections: Database can't accept more connections, Realtime won't connect",
-              "[error] UnprocessableEntity: Tenant database has too many connections"
-            ],
+            lines: ["[error] DatabaseLackOfConnections: Database can't accept more connections, Realtime won't connect"],
             outcome: :upstream_failure,
             reason: :database_lack_of_connections
           },
@@ -342,10 +336,7 @@ defmodule RealtimeWeb.BroadcastRequestOutcomeTest do
             mock: {:authorization, {:error, :missing_partition}},
             status: 422,
             message: "Missing messages partition",
-            lines: [
-              "[error] MissingPartition: Realtime was unable to find the expected messages partition",
-              "[error] UnprocessableEntity: Missing messages partition"
-            ],
+            lines: ["[error] MissingPartition: Realtime was unable to find the expected messages partition"],
             outcome: :internal_failure,
             reason: :missing_partition
           },

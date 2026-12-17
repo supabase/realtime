@@ -34,20 +34,18 @@ defmodule RealtimeWeb.FallbackController do
     |> render("error.json", changeset: changeset)
   end
 
+  # The controller logged its own line for an error that `log_as/1` names, so a 422 logs no second line.
   def call(conn, {:error, %ClientError{} = client_error}) do
-    case BroadcastHttpErrors.response(client_error) do
-      {:changeset, changeset} -> call(conn, {:error, changeset})
-      {status, message} -> call(conn, {:error, status, message})
+    case {BroadcastHttpErrors.response(client_error), BroadcastHttpErrors.log_as(client_error)} do
+      {{:changeset, changeset}, _} -> call(conn, {:error, changeset})
+      {{status, message}, nil} -> call(conn, {:error, status, message})
+      {{status, message}, _logged} -> render_message(conn, status, message)
     end
   end
 
   def call(conn, {:error, status, message}) when is_atom(status) and is_binary(message) do
     if status == :unprocessable_entity, do: log_error("UnprocessableEntity", message)
-
-    conn
-    |> put_status(status)
-    |> put_view(RealtimeWeb.ErrorView)
-    |> render("error.json", message: message)
+    render_message(conn, status, message)
   end
 
   def call(conn, {:error, _}) do
@@ -76,5 +74,12 @@ defmodule RealtimeWeb.FallbackController do
     |> put_status(:unprocessable_entity)
     |> put_view(RealtimeWeb.ErrorView)
     |> render("error.json", message: "Unknown error")
+  end
+
+  defp render_message(conn, status, message) do
+    conn
+    |> put_status(status)
+    |> put_view(RealtimeWeb.ErrorView)
+    |> render("error.json", message: message)
   end
 end
