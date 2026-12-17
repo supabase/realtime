@@ -175,9 +175,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandler do
 
       {{socket_ref, timer}, pending} ->
         Process.cancel_timer(timer)
-        {reply, outcome} = persisted_reply(result)
-        Phoenix.Channel.reply(socket_ref, reply)
-        RequestMetrics.record(:broadcast, :ws, tenant_id, outcome)
+        reply_persisted(socket_ref, tenant_id, result)
         {:noreply, assign(socket, :pending_acks, pending)}
     end
   end
@@ -209,11 +207,15 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandler do
     assign(socket, :pending_acks, pending)
   end
 
-  defp persisted_reply({:ok, id}), do: {{:ok, %{id: id}}, :success}
+  defp reply_persisted(socket_ref, tenant_id, {:ok, id}) do
+    Phoenix.Channel.reply(socket_ref, {:ok, %{id: id}})
+    RequestMetrics.record(:broadcast, :ws, tenant_id, :success)
+  end
 
-  defp persisted_reply({:error, _} = error) do
+  defp reply_persisted(socket_ref, tenant_id, {:error, _} = error) do
     client_error = ErrorCatalog.lookup(error)
-    {BroadcastErrors.reply(client_error), BroadcastErrors.outcome(client_error)}
+    Phoenix.Channel.reply(socket_ref, BroadcastErrors.reply(client_error))
+    RequestMetrics.record(:broadcast, :ws, tenant_id, client_error)
   end
 
   defp send_message(tenant_metadata, self_broadcast, tenant_topic, payload) do

@@ -91,14 +91,6 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastErrors do
   @spec reply(ClientError.t()) :: {:error, %{error: atom()}}
   def reply(%ClientError{} = client_error), do: {:error, %{error: ack(client_error)}}
 
-  @doc """
-  Returns the outcome that the request metrics record for a broadcast error: its `kind` and the reason.
-  The reason is the ack. The channel stop has no ack, so its reason is the reason of the error.
-  """
-  @spec outcome(ClientError.t()) :: {ClientError.kind(), atom()}
-  def outcome(%ClientError{kind: kind, reason: :broadcast_backlog}), do: {kind, :broadcast_backlog}
-  def outcome(%ClientError{kind: kind} = client_error), do: {kind, ack(client_error)}
-
   # The last element of an error tuple: the reason that the handler returned with it.
   defp detail(%ClientError{error: error}) when is_tuple(error), do: elem(error, tuple_size(error) - 1)
   defp detail(%ClientError{error: error}), do: error
