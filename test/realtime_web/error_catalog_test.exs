@@ -34,6 +34,8 @@ defmodule RealtimeWeb.ErrorCatalogTest do
           {{:error, :persistence_timeout}, :persistence_timeout, "PersistenceTimeout", :upstream_failure},
           {{:error, :unsupported_payload}, :unsupported_payload, "UnableToPersistMessage", :upstream_failure},
           {{:error, :tenant_suspended}, :tenant_suspended, "RealtimeDisabledForTenant", :rejected},
+          {{:error, :private_only}, :private_only, "PrivateOnly", :rejected},
+          {{:error, :batch_rejected}, :batch_rejected, "UnprocessableEntity", :rejected},
           {{:error, :missing_partition}, :missing_partition, "MissingPartition", :internal_failure},
           {{:error, :unable_to_set_policies, :x}, :unable_to_set_policies, "UnableToSetPolicies", :internal_failure},
           {{:error, :rpc_error, :timeout}, :rpc_timeout, "TimeoutOnRpcCall", :internal_failure},
@@ -45,6 +47,27 @@ defmodule RealtimeWeb.ErrorCatalogTest do
         assert %ClientError{reason: unquote(reason), code: unquote(code), kind: unquote(kind)} =
                  ErrorCatalog.lookup(unquote(Macro.escape(error)))
       end
+    end
+
+    test "a changeset with a payload size error is payload_size_exceeded, even with other errors" do
+      changeset =
+        {%{}, %{payload: :map, persist: :boolean}}
+        |> Ecto.Changeset.change()
+        |> Ecto.Changeset.add_error(:persist, "can only be used on private channels")
+        |> Ecto.Changeset.add_error(:payload, "Payload size exceeds tenant limit", validation: :payload_size)
+
+      assert %ClientError{reason: :payload_size_exceeded, code: "PayloadSizeExceeded", kind: :rejected} =
+               ErrorCatalog.lookup({:error, changeset})
+    end
+
+    test "a changeset without a payload size error is invalid_request" do
+      changeset =
+        {%{}, %{payload: :map}}
+        |> Ecto.Changeset.change()
+        |> Ecto.Changeset.add_error(:payload, "can't be blank", validation: :required)
+
+      assert %ClientError{reason: :invalid_request, code: "UnprocessableEntity", kind: :rejected} =
+               ErrorCatalog.lookup({:error, changeset})
     end
 
     test "the message of a broadcast backlog is the message of the channel shutdown" do

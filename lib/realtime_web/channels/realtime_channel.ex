@@ -386,7 +386,7 @@ defmodule RealtimeWeb.RealtimeChannel do
       {:error, error, socket} ->
         client_error = ErrorCatalog.lookup(error)
         log_client_error(socket, BroadcastErrors.log_as(client_error))
-        RequestMetrics.record(:broadcast, :ws, tenant_id, BroadcastErrors.outcome(client_error))
+        RequestMetrics.record(:broadcast, :ws, tenant_id, client_error)
 
         case BroadcastErrors.response(client_error) do
           {:shutdown, message} -> shutdown_response(socket, message)

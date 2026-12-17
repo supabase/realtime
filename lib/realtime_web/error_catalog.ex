@@ -201,7 +201,7 @@ defmodule RealtimeWeb.ErrorCatalog do
   end
 
   def lookup({:error, :private_only} = error) do
-    client_error(error, :private_only, "PrivateOnly", "This project only allows private channels")
+    client_error(error, :private_only, "PrivateOnly", "This project only allows private channels", :rejected)
   end
 
   def lookup({:error, :tenant_not_found} = error) do
@@ -467,6 +467,21 @@ defmodule RealtimeWeb.ErrorCatalog do
     )
   end
 
+  # A broadcast that fails validation. A payload size error names the cause, even when the changeset has other
+  # errors. The HTTP reply sends the errors of the changeset, not this message.
+  def lookup({:error, %Ecto.Changeset{} = changeset} = error) do
+    if Enum.any?(changeset.errors, &payload_size_error?/1) do
+      client_error(error, :payload_size_exceeded, "PayloadSizeExceeded", "Payload size exceeded", :rejected)
+    else
+      client_error(error, :invalid_request, "UnprocessableEntity", "Invalid request", :rejected)
+    end
+  end
+
+  # A valid message of a batch that an invalid message rejects
+  def lookup({:error, :batch_rejected} = error) do
+    client_error(error, :batch_rejected, "UnprocessableEntity", "The batch has an invalid message", :rejected)
+  end
+
   # The client sends the event, so the message keeps only its first 64 characters
   def lookup({:error, :unknown_presence_event, event} = error) do
     client_error(error, :unknown_presence_event, "UnknownPresenceEvent", String.slice(event, 0, 64))
@@ -498,6 +513,9 @@ defmodule RealtimeWeb.ErrorCatalog do
   defp client_error(error, reason, code, message, kind \\ :internal_failure) do
     %ClientError{reason: reason, error: error, code: code, message: text(message), kind: kind}
   end
+
+  # The broadcast handlers tag a payload size error with `validation: :payload_size`
+  defp payload_size_error?({field, {_message, opts}}), do: field == :payload and opts[:validation] == :payload_size
 
   defp jwt_warning(error, reason, message) do
     %{client_error(error, reason, "InvalidJWTToken", message) | level: :warning}

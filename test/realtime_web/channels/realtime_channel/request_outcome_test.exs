@@ -6,6 +6,8 @@ defmodule RealtimeWeb.RealtimeChannel.RequestOutcomeTest do
 
   setup :set_mimic_from_context
 
+  import ExUnit.CaptureLog
+
   alias Ecto.UUID
   alias Realtime.RateCounter
   alias Realtime.Tenants
@@ -156,21 +158,26 @@ defmodule RealtimeWeb.RealtimeChannel.RequestOutcomeTest do
       tenant_id: tenant_id,
       topic: topic
     } do
+      # {error, outcome, the ack, the recorded reason}. The recorded reason is the error code, underscored.
       cases = [
-        {{:error, :tenant_db_too_many_connections}, :upstream_failure, :database_lack_of_connections},
-        {{:error, :connect_rate_limit_reached}, :upstream_failure, :database_connection_rate_limit_reached},
-        {{:error, :initializing}, :upstream_failure, :initializing_project_connection},
-        {{:error, :rpc_error, "badrpc"}, :internal_failure, :unable_to_handle_broadcast},
-        {{:error, :tenant_suspended}, :rejected, :realtime_disabled_for_tenant},
+        {{:error, :tenant_db_too_many_connections}, :upstream_failure, :database_lack_of_connections,
+         :database_lack_of_connections},
+        {{:error, :connect_rate_limit_reached}, :upstream_failure, :database_connection_rate_limit_reached,
+         :database_connection_rate_limit_reached},
+        {{:error, :initializing}, :upstream_failure, :initializing_project_connection,
+         :initializing_project_connection},
+        {{:error, :rpc_error, :timeout}, :internal_failure, :unable_to_handle_broadcast, :timeout_on_rpc_call},
+        {{:error, :rpc_error, "badrpc"}, :internal_failure, :unable_to_handle_broadcast, :error_on_rpc_call},
+        {{:error, :tenant_suspended}, :rejected, :realtime_disabled_for_tenant, :realtime_disabled_for_tenant},
         # The catalog lists it for other paths, and a broadcast does not
-        {{:error, :tenant_not_found}, :internal_failure, :unable_to_handle_broadcast}
+        {{:error, :tenant_not_found}, :internal_failure, :unable_to_handle_broadcast, :tenant_not_found}
       ]
 
-      for {error, outcome, reason} <- cases do
+      for {error, outcome, ack, reason} <- cases do
         expect(Connect, :lookup_or_start_connection, fn _ -> error end)
         socket = socket_fixture(tenant, topic)
 
-        assert {:reply, {:error, %{error: ^reason}}, _} = RealtimeChannel.handle_in("broadcast", @payload, socket)
+        assert {:reply, {:error, %{error: ^ack}}, _} = RealtimeChannel.handle_in("broadcast", @payload, socket)
 
         assert_receive {@event, ^telemetry_ref, _, %{tenant: ^tenant_id, outcome: ^outcome, reason: ^reason}},
                        500,
@@ -316,6 +323,22 @@ defmodule RealtimeWeb.RealtimeChannel.RequestOutcomeTest do
 
         assert_receive {@event, ^telemetry_ref, _, %{tenant: ^tenant_id, outcome: :rejected, reason: unquote(code)}}
       end
+    end
+
+    test "a payload that cannot be persisted replies persistence_failed and is recorded as unable_to_persist_message",
+         %{telemetry_ref: telemetry_ref, tenant: tenant, tenant_id: tenant_id, topic: topic} do
+      socket =
+        socket_fixture(tenant, topic, policies: %Policies{broadcast: %BroadcastPolicies{write: true, persist: true}})
+
+      payload = {"test", :text, "a text payload", %{"persist" => %{}}}
+
+      capture_log(fn ->
+        assert {:reply, {:error, %{error: :persistence_failed}}, _} =
+                 RealtimeChannel.handle_in("broadcast", payload, socket)
+      end)
+
+      assert_receive {@event, ^telemetry_ref, _,
+                      %{tenant: ^tenant_id, outcome: :upstream_failure, reason: :unable_to_persist_message}}
     end
 
     test "ignores a result that comes after the ack timeout", %{

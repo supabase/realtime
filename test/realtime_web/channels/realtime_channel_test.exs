@@ -1890,7 +1890,8 @@ defmodule RealtimeWeb.RealtimeChannelTest do
         assert_process_down(channel_pid)
       end)
 
-      assert_received {_event, ^request_ref, _, %{tenant: ^tenant_id, outcome: :rejected, reason: :broadcast_backlog}}
+      assert_received {_event, ^request_ref, _,
+                       %{tenant: ^tenant_id, outcome: :rejected, reason: :message_per_second_rate_limit_reached}}
     end
 
     test "waits for the bucket while at most twice the burst is queued", context do

@@ -4,7 +4,6 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastErrorsTest do
   alias RealtimeWeb.ErrorCatalog
   alias RealtimeWeb.ErrorCatalog.ClientError
   alias RealtimeWeb.RealtimeChannel.BroadcastErrors
-  alias RealtimeWeb.RequestMetrics
 
   describe "ack/1" do
     # {error, the ack atom the client receives today}
@@ -37,12 +36,10 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastErrorsTest do
           {{:error, {:exception, %RuntimeError{message: "x"}}}, :unable_to_handle_broadcast},
           {{:error, :something_unexpected}, :unable_to_handle_broadcast}
         ] do
-      test "#{inspect(error)} acks #{ack}, and its outcome is the classification of that ack" do
+      test "#{inspect(error)} acks #{ack}" do
         client_error = ErrorCatalog.lookup(unquote(Macro.escape(error)))
 
         assert BroadcastErrors.ack(client_error) == unquote(ack)
-
-        assert BroadcastErrors.outcome(client_error) == RequestMetrics.classify_broadcast_error(unquote(ack))
       end
     end
   end
@@ -106,30 +103,23 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastErrorsTest do
   end
 
   describe "an error from the connection lookup" do
-    test "of a suspended tenant acks realtime_disabled_for_tenant and is a rejected request" do
+    test "of a suspended tenant acks realtime_disabled_for_tenant" do
       client_error = ErrorCatalog.lookup({:error, :tenant_suspended})
 
       assert BroadcastErrors.ack(client_error) == :realtime_disabled_for_tenant
-      assert BroadcastErrors.outcome(client_error) == {:rejected, :realtime_disabled_for_tenant}
 
       assert %ClientError{code: "RealtimeDisabledForTenant"} = logged = BroadcastErrors.log_as(client_error)
       assert ClientError.log_text(logged) == "Realtime disabled for this tenant"
     end
 
-    # The catalog lists these for other paths. A broadcast treats them as it did before the catalog.
-    for {error, reason} <- [
-          {{:error, :tenant_not_found}, ":tenant_not_found"},
-          {{:error, :private_only}, ":private_only"}
-        ] do
-      test "#{inspect(error)} is unhandled, because the broadcast does not list it" do
-        client_error = ErrorCatalog.lookup(unquote(Macro.escape(error)))
+    # The catalog lists it for other paths. A broadcast treats it as it did before the catalog.
+    test "{:error, :tenant_not_found} is unhandled, because the broadcast does not list it" do
+      client_error = ErrorCatalog.lookup({:error, :tenant_not_found})
 
-        assert BroadcastErrors.ack(client_error) == :unable_to_handle_broadcast
-        assert BroadcastErrors.outcome(client_error) == {:internal_failure, :unable_to_handle_broadcast}
+      assert BroadcastErrors.ack(client_error) == :unable_to_handle_broadcast
 
-        assert %ClientError{code: "UnableToHandleBroadcast"} = logged = BroadcastErrors.log_as(client_error)
-        assert ClientError.log_text(logged) == unquote(reason)
-      end
+      assert %ClientError{code: "UnableToHandleBroadcast"} = logged = BroadcastErrors.log_as(client_error)
+      assert ClientError.log_text(logged) == ":tenant_not_found"
     end
   end
 end
