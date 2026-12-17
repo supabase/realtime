@@ -350,7 +350,7 @@ defmodule RealtimeWeb.BroadcastRequestOutcomeTest do
             status: 500,
             message: "Unable to authorize broadcast",
             lines: ["[error] UnableToSetPolicies: boom"],
-            outcome: :upstream_failure,
+            outcome: :internal_failure,
             reason: :unable_to_set_policies
           }
         ] do
@@ -466,7 +466,7 @@ defmodule RealtimeWeb.BroadcastRequestOutcomeTest do
            :increase_connection_pool},
           {"missing messages partition", {:authorization, {:error, :missing_partition}}, :internal_failure,
            :missing_partition},
-          {"unexpected authorization error", {:authorization, {:error, "boom"}}, :upstream_failure,
+          {"unexpected authorization error", {:authorization, {:error, "boom"}}, :internal_failure,
            :unable_to_set_policies}
         ] do
       test "#{name} drops the messages as #{outcome} (#{reason}), with a 202", %{conn: conn, ref: ref, tenant: tenant} do

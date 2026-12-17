@@ -371,7 +371,7 @@ defmodule RealtimeWeb.RealtimeChannelTest do
                           %{
                             tenant: ^tenant_id,
                             request: :postgres_changes,
-                            outcome: :upstream_failure,
+                            outcome: :internal_failure,
                             reason: :realtime_disabled_for_configuration
                           }}
 
@@ -1633,6 +1633,24 @@ defmodule RealtimeWeb.RealtimeChannelTest do
 
       assert_received :lookup
       refute_received :lookup
+    end
+
+    test "an exit during join records an internal failure", %{tenant: tenant} do
+      # The channel is linked to the test process
+      Process.flag(:trap_exit, true)
+      tenant_id = tenant.external_id
+      jwt = Generators.generate_jwt_token(tenant)
+      {:ok, %Socket{} = socket} = connect(UserSocket, %{}, conn_opts(tenant, jwt))
+
+      request_ref = :telemetry_test.attach_event_handlers(self(), [@request_event])
+      expect(Connect, :lookup_or_start_connection, fn _ -> exit(:timeout) end)
+
+      capture_log(fn -> assert {:error, _} = subscribe_and_join(socket, "realtime:test", %{}) end)
+
+      assert_receive {@request_event, ^request_ref, _,
+                      %{tenant: ^tenant_id, request: :join, transport: :ws, outcome: :internal_failure, reason: :exit}}
+
+      refute_receive {@request_event, ^request_ref, _, %{tenant: ^tenant_id, request: :join}}
     end
 
     @tag :client_contract

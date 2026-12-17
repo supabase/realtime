@@ -70,6 +70,11 @@ defmodule RealtimeWeb.RealtimeChannel do
         RequestMetrics.record(:join, :ws, socket.assigns.tenant, :success)
         joined
     end
+  catch
+    # attempt_join/3 rescues exceptions only. An exit or throw still crashes the join, as before.
+    class, reason ->
+      RequestMetrics.record(:join, :ws, socket.assigns.tenant, {:internal_failure, class})
+      :erlang.raise(class, reason, __STACKTRACE__)
   end
 
   # The socket's join bucket is checked before anything else. The rescue covers only the join itself, so an
@@ -184,8 +189,7 @@ defmodule RealtimeWeb.RealtimeChannel do
         fastlane_sender: sender,
         replayed_message_ids: replayed_message_ids,
         access_token_verified_at: nil,
-        pending_access_token: nil,
-        pg_changes_backstop_ref: start_pg_changes_backstop(pg_change_params)
+        pending_access_token: nil
       }
 
       assigns =
@@ -215,6 +219,8 @@ defmodule RealtimeWeb.RealtimeChannel do
       with :ok <- await_muster_join(muster_join_task),
            :ok <- start_postgres_subscribe(socket, join, tenant, pg_change_params) do
         UsersCounter.add(transport_pid, tenant_id)
+        # Started after the subscribe wait of the join, so the deadline never runs out while the join waits
+        assigns = Map.put(assigns, :pg_changes_backstop_ref, start_pg_changes_backstop(pg_change_params))
         {:ok, state, assign(socket, assigns)}
       else
         error -> {:join_failed, error, socket}

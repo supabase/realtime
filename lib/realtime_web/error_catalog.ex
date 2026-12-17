@@ -122,14 +122,15 @@ defmodule RealtimeWeb.ErrorCatalog do
     )
   end
 
+  # The handlers wrap any authorization error they do not expect, Realtime RPC errors too, so the kind stays
+  # internal_failure
   def lookup({:error, :unable_to_set_policies, reason} = error) do
     %{
       client_error(
         error,
         :unable_to_set_policies,
         "UnableToSetPolicies",
-        "Realtime was unable to connect to the project database",
-        :upstream_failure
+        "Realtime was unable to connect to the project database"
       )
       | log_message: reason
     }
@@ -319,12 +320,9 @@ defmodule RealtimeWeb.ErrorCatalog do
   end
 
   # The subscribe failed for a reason that can pass later, so the channel retries. The reason is a tenant database
-  # error or timeout.
+  # error or a Realtime RPC error, so the kind stays internal_failure.
   def lookup({:error, :postgres_subscribe_failed, reason} = error) do
-    %{
-      client_error(error, :postgres_subscribe_failed, "RealtimeDisabledForConfiguration", reason, :upstream_failure)
-      | level: :warning
-    }
+    %{client_error(error, :postgres_subscribe_failed, "RealtimeDisabledForConfiguration", reason) | level: :warning}
   end
 
   # The CDC manager of the tenant is not ready, because it is starting or waiting. The channel subscribes again.

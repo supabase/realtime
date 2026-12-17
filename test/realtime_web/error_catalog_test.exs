@@ -59,13 +59,11 @@ defmodule RealtimeWeb.ErrorCatalogTest do
           {{:error, :increase_connection_pool}, :increase_connection_pool, "IncreaseConnectionPool"},
           {{:error, :tenant_db_too_many_connections}, :tenant_db_too_many_connections, "DatabaseLackOfConnections"},
           {{:error, :connect_rate_limit_reached}, :connect_rate_limit_reached, "DatabaseConnectionRateLimitReached"},
-          {{:error, :unable_to_set_policies, :x}, :unable_to_set_policies, "UnableToSetPolicies"},
           {{:error, :tenant_database_unavailable}, :tenant_database_unavailable, "UnableToConnectToProject"},
           {{:error, :query_canceled, "x"}, :query_canceled, "QueryCanceled"},
           {{:error, :initializing}, :initializing, "InitializingProjectConnection"},
           {{:error, :tenant_database_connection_initializing}, :initializing, "InitializingProjectConnection"},
           {{:error, :failed_to_replay_messages}, :failed_to_replay_messages, "UnableToReplayMessages"},
-          {{:error, :postgres_subscribe_failed, "x"}, :postgres_subscribe_failed, "RealtimeDisabledForConfiguration"},
           {{:error, :postgres_subscribe_cdc_not_ready, []}, :postgres_subscribe_cdc_not_ready,
            "ReconnectSubscribeToPostgres"},
           {{:error, :postgres_subscribe_timeout, 100}, :postgres_subscribe_timeout, "PostgresChangesSubscribeTimeout"},
@@ -80,9 +78,12 @@ defmodule RealtimeWeb.ErrorCatalogTest do
       end
     end
 
-    # missing_partition is here because Realtime creates the messages partitions.
+    # missing_partition is here because Realtime creates the messages partitions. unable_to_set_policies and
+    # postgres_subscribe_failed are here because they also carry Realtime RPC errors.
     for {error, reason, code} <- [
           {{:error, :missing_partition}, :missing_partition, "MissingPartition"},
+          {{:error, :unable_to_set_policies, :x}, :unable_to_set_policies, "UnableToSetPolicies"},
+          {{:error, :postgres_subscribe_failed, "x"}, :postgres_subscribe_failed, "RealtimeDisabledForConfiguration"},
           {{:error, :rpc_error, :timeout}, :rpc_timeout, "TimeoutOnRpcCall"},
           {{:error, :rpc_error, :badrpc}, :rpc_error, "ErrorOnRpcCall"},
           {{:error, :shutdown_in_progress}, :shutdown_in_progress, "RealtimeRestarting"},
