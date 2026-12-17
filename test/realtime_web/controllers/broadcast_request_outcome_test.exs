@@ -311,8 +311,8 @@ defmodule RealtimeWeb.BroadcastRequestOutcomeTest do
             name: "tenant database connection initializing",
             mock: {:connect, {:error, :tenant_database_connection_initializing}},
             status: 422,
-            message: "Tenant database connection initializing",
-            lines: ["[error] UnprocessableEntity: Tenant database connection initializing"],
+            message: "Tenant database initializing",
+            lines: ["[error] UnprocessableEntity: Tenant database initializing"],
             outcome: :upstream_failure,
             reason: :initializing_project_connection
           },

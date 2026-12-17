@@ -735,7 +735,7 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
         |> post(Routes.broadcast_single_path(conn, :broadcast, "private:room", "evt") <> "?private=true", %{"a" => 1})
 
       assert conn.status == 422
-      assert Jason.decode!(conn.resp_body)["message"] == "Tenant database connection initializing"
+      assert Jason.decode!(conn.resp_body)["message"] == "Tenant database initializing"
     end
 
     test "returns 422 when tenant database has too many connections", %{conn: conn, tenant: tenant} do

@@ -238,14 +238,8 @@ defmodule Realtime.Tenants.SingleBroadcast do
         log_error("UnableToConnectToProject", "Realtime was unable to connect to the project database")
         with_outcome({:error, :unprocessable_entity, "Tenant database unavailable"}, :unable_to_connect_to_project)
 
-      {:error, :initializing} ->
+      {:error, reason} when reason in [:initializing, :tenant_database_connection_initializing] ->
         with_outcome({:error, :unprocessable_entity, "Tenant database initializing"}, :initializing_project_connection)
-
-      {:error, :tenant_database_connection_initializing} ->
-        with_outcome(
-          {:error, :unprocessable_entity, "Tenant database connection initializing"},
-          :initializing_project_connection
-        )
 
       {:error, :tenant_db_too_many_connections} ->
         log_error("DatabaseLackOfConnections", "Database can't accept more connections, Realtime won't connect")
