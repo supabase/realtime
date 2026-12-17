@@ -149,8 +149,13 @@ defmodule RealtimeWeb.RequestMetricsTest do
       end
     end
 
-    test "invalid requests, suspended tenants, private-only refusals, rate limits, and batches rejected as a whole are rejected" do
-      for code <- [:invalid_request, :tenant_suspended, :private_only, :rate_limit_exceeded, :batch_rejected] do
+    test "unprocessable entities, suspended tenants, private-only refusals and rate limits are rejected" do
+      for code <- [
+            :unprocessable_entity,
+            :realtime_disabled_for_tenant,
+            :private_only,
+            :message_per_second_rate_limit_reached
+          ] do
         assert {:rejected, ^code} = RequestMetrics.classify_broadcast_error(code)
       end
     end

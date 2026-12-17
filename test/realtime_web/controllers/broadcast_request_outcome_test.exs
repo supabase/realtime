@@ -160,7 +160,7 @@ defmodule RealtimeWeb.BroadcastRequestOutcomeTest do
 
       assert json_response(conn, 403) == %{"message" => "Tenant is suspended"}
       assert lines == []
-      assert [%{transport: :http, outcome: :rejected, reason: :tenant_suspended}] = outcomes(ref, tenant)
+      assert [%{transport: :http, outcome: :rejected, reason: :realtime_disabled_for_tenant}] = outcomes(ref, tenant)
     end
 
     test "a private-only tenant refuses a public broadcast", %{conn: conn, ref: ref, tenant: tenant} do
@@ -205,7 +205,7 @@ defmodule RealtimeWeb.BroadcastRequestOutcomeTest do
 
       assert json_response(conn, 422) == %{"message" => message}
       assert lines == ["[error] UnprocessableEntity: " <> message]
-      assert [%{transport: :http, outcome: :rejected, reason: :invalid_request}] = outcomes(ref, tenant)
+      assert [%{transport: :http, outcome: :rejected, reason: :persistence_invalid_ttl}] = outcomes(ref, tenant)
     end
 
     test "persist without private is rejected", %{conn: conn, ref: ref, tenant: tenant} do
@@ -213,7 +213,7 @@ defmodule RealtimeWeb.BroadcastRequestOutcomeTest do
 
       assert json_response(conn, 422) == %{"errors" => %{"persist" => ["can only be used on private channels"]}}
       assert lines == [changeset_line(%{persist: ["can only be used on private channels"]})]
-      assert [%{transport: :http, outcome: :rejected, reason: :invalid_request}] = outcomes(ref, tenant)
+      assert [%{transport: :http, outcome: :rejected, reason: :unprocessable_entity}] = outcomes(ref, tenant)
     end
 
     # Two errors here, a payload size error and a persist error. The size error names the cause.
@@ -240,7 +240,9 @@ defmodule RealtimeWeb.BroadcastRequestOutcomeTest do
 
       assert json_response(conn, 429) == %{"message" => "You have exceeded your rate limit"}
       assert lines == []
-      assert [%{transport: :http, outcome: :rejected, reason: :rate_limit_exceeded}] = outcomes(ref, tenant)
+
+      assert [%{transport: :http, outcome: :rejected, reason: :message_per_second_rate_limit_reached}] =
+               outcomes(ref, tenant)
     end
 
     test "a denied private broadcast is rejected", %{conn: conn, ref: ref, tenant: tenant} do
@@ -347,13 +349,22 @@ defmodule RealtimeWeb.BroadcastRequestOutcomeTest do
             reason: :missing_partition
           },
           %{
-            name: "rpc error",
+            name: "rpc timeout",
             mock: {:connect, {:error, :rpc_error, :timeout}},
             status: 500,
             message: "RPC error",
             lines: ["[error] RpcError: :timeout"],
             outcome: :internal_failure,
-            reason: :unable_to_handle_broadcast
+            reason: :timeout_on_rpc_call
+          },
+          %{
+            name: "rpc error",
+            mock: {:connect, {:error, :rpc_error, :badrpc}},
+            status: 500,
+            message: "RPC error",
+            lines: ["[error] RpcError: :badrpc"],
+            outcome: :internal_failure,
+            reason: :error_on_rpc_call
           },
           %{
             name: "unexpected authorization error",
@@ -468,7 +479,8 @@ defmodule RealtimeWeb.BroadcastRequestOutcomeTest do
            :upstream_failure, :database_lack_of_connections},
           {"connect rate limit reached", {:connect, {:error, :connect_rate_limit_reached}}, :upstream_failure,
            :database_connection_rate_limit_reached},
-          {"rpc error", {:connect, {:error, :rpc_error, :timeout}}, :internal_failure, :unable_to_handle_broadcast},
+          {"rpc timeout", {:connect, {:error, :rpc_error, :timeout}}, :internal_failure, :timeout_on_rpc_call},
+          {"rpc error", {:connect, {:error, :rpc_error, :badrpc}}, :internal_failure, :error_on_rpc_call},
           {"rls policy error", {:authorization, {:error, :rls_policy_error, "x"}}, :upstream_failure,
            :rls_policy_error},
           {"query canceled", {:authorization, {:error, :query_canceled, "x"}}, :upstream_failure, :query_canceled},
@@ -533,7 +545,7 @@ defmodule RealtimeWeb.BroadcastRequestOutcomeTest do
       assert [%{outcome: :success}, %{outcome: :success}] = outcomes(ref, tenant)
     end
 
-    # A valid message is only dropped with its batch, so it gets :batch_rejected.
+    # A valid message is only dropped with its batch, so it gets :unprocessable_entity.
     test "each message of a rejected batch gets its own reason", %{conn: conn, ref: ref, tenant: tenant} do
       messages = [
         message(),
@@ -567,9 +579,9 @@ defmodule RealtimeWeb.BroadcastRequestOutcomeTest do
              ]
 
       assert [
-               %{transport: :http, outcome: :rejected, reason: :batch_rejected},
-               %{outcome: :rejected, reason: :invalid_request},
-               %{outcome: :rejected, reason: :batch_rejected},
+               %{transport: :http, outcome: :rejected, reason: :unprocessable_entity},
+               %{outcome: :rejected, reason: :unprocessable_entity},
+               %{outcome: :rejected, reason: :unprocessable_entity},
                %{outcome: :rejected, reason: :payload_size_exceeded}
              ] = outcomes(ref, tenant)
     end
@@ -593,11 +605,11 @@ defmodule RealtimeWeb.BroadcastRequestOutcomeTest do
       assert json_response(conn, 422) == %{"errors" => %{"messages" => ["is invalid"]}}
       assert lines == [changeset_line(%{messages: ["is invalid"]})]
 
-      assert [%{transport: :http, outcome: :rejected, reason: :invalid_request}] = outcomes(ref, tenant)
+      assert [%{transport: :http, outcome: :rejected, reason: :unprocessable_entity}] = outcomes(ref, tenant)
     end
 
     # A message that is not an object makes Ecto reject the whole list, so there are no message
-    # changesets. Each entry still counts, as invalid_request.
+    # changesets. Each entry still counts, as unprocessable_entity.
     test "a list with entries that are not objects counts every entry as invalid", %{
       conn: conn,
       ref: ref,
@@ -610,9 +622,9 @@ defmodule RealtimeWeb.BroadcastRequestOutcomeTest do
       assert lines == [changeset_line(%{messages: ["is invalid"]})]
 
       assert [
-               %{transport: :http, outcome: :rejected, reason: :invalid_request},
-               %{outcome: :rejected, reason: :invalid_request},
-               %{outcome: :rejected, reason: :invalid_request}
+               %{transport: :http, outcome: :rejected, reason: :unprocessable_entity},
+               %{outcome: :rejected, reason: :unprocessable_entity},
+               %{outcome: :rejected, reason: :unprocessable_entity}
              ] = outcomes(ref, tenant)
     end
 
@@ -631,8 +643,8 @@ defmodule RealtimeWeb.BroadcastRequestOutcomeTest do
       assert lines == []
 
       assert [
-               %{outcome: :rejected, reason: :tenant_suspended},
-               %{outcome: :rejected, reason: :tenant_suspended}
+               %{outcome: :rejected, reason: :realtime_disabled_for_tenant},
+               %{outcome: :rejected, reason: :realtime_disabled_for_tenant}
              ] = outcomes(ref, tenant)
     end
 
@@ -647,7 +659,7 @@ defmodule RealtimeWeb.BroadcastRequestOutcomeTest do
       assert lines == []
 
       assert [
-               %{outcome: :rejected, reason: :batch_rejected},
+               %{outcome: :rejected, reason: :private_only},
                %{outcome: :rejected, reason: :private_only}
              ] = outcomes(ref, tenant)
     end
@@ -671,8 +683,8 @@ defmodule RealtimeWeb.BroadcastRequestOutcomeTest do
       assert lines == []
 
       assert [
-               %{outcome: :rejected, reason: :rate_limit_exceeded},
-               %{outcome: :rejected, reason: :rate_limit_exceeded}
+               %{outcome: :rejected, reason: :message_per_second_rate_limit_reached},
+               %{outcome: :rejected, reason: :message_per_second_rate_limit_reached}
              ] = outcomes(ref, tenant)
     end
 
@@ -685,8 +697,8 @@ defmodule RealtimeWeb.BroadcastRequestOutcomeTest do
       assert lines == []
 
       assert [
-               %{transport: :http, outcome: :rejected, reason: :rate_limit_exceeded},
-               %{outcome: :rejected, reason: :rate_limit_exceeded}
+               %{transport: :http, outcome: :rejected, reason: :message_per_second_rate_limit_reached},
+               %{outcome: :rejected, reason: :message_per_second_rate_limit_reached}
              ] = outcomes(ref, tenant)
     end
 

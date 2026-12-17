@@ -58,7 +58,7 @@ defmodule Realtime.Tenants.BatchBroadcast do
   end
 
   def broadcast(_auth_params, %Tenant{suspend: true}, messages, _super_user) do
-    with_outcome({:error, :forbidden, "Tenant is suspended"}, :tenant_suspended, messages)
+    with_outcome({:error, :forbidden, "Tenant is suspended"}, :realtime_disabled_for_tenant, messages)
   end
 
   def broadcast(auth_params, %Tenant{} = tenant, messages, super_user) do
@@ -103,10 +103,10 @@ defmodule Realtime.Tenants.BatchBroadcast do
         {{:error, changeset}, changeset_outcomes(changeset, messages)}
 
       {:error, :private_only, messages} ->
-        {{:error, :forbidden, "This project only allows private channels"}, private_only_outcomes(messages)}
+        with_outcome({:error, :forbidden, "This project only allows private channels"}, :private_only, messages)
 
       {:error, :too_many_requests, _} = error ->
-        with_outcome(error, :rate_limit_exceeded, messages)
+        with_outcome(error, :message_per_second_rate_limit_reached, messages)
     end
   end
 
@@ -191,14 +191,6 @@ defmodule Realtime.Tenants.BatchBroadcast do
 
   defp public_message?(%Ecto.Changeset{} = message), do: get_field(message, :private) == false
 
-  defp private_only_outcomes(messages) do
-    Enum.map(messages, fn message ->
-      if public_message?(message),
-        do: RequestMetrics.classify_broadcast_error(:private_only),
-        else: RequestMetrics.classify_broadcast_error(:batch_rejected)
-    end)
-  end
-
   defp check_rate_limit(events_per_second_rate, %Tenant{} = tenant, total_messages_to_broadcast) do
     %{max_events_per_second: max_events_per_second} = tenant
     {:ok, %{avg: events_per_second}} = RateCounter.get(events_per_second_rate)
@@ -254,7 +246,8 @@ defmodule Realtime.Tenants.BatchBroadcast do
   defp authorization_error_code({:error, :connect_rate_limit_reached}), do: :database_connection_rate_limit_reached
   defp authorization_error_code({:error, :increase_connection_pool}), do: :increase_connection_pool
   defp authorization_error_code({:error, :missing_partition}), do: :missing_partition
-  defp authorization_error_code({:error, :rpc_error, _}), do: :unable_to_handle_broadcast
+  defp authorization_error_code({:error, :rpc_error, :timeout}), do: :timeout_on_rpc_call
+  defp authorization_error_code({:error, :rpc_error, _}), do: :error_on_rpc_call
   defp authorization_error_code({:error, :rls_policy_error, _}), do: :rls_policy_error
   defp authorization_error_code({:error, :query_canceled, _}), do: :query_canceled
   defp authorization_error_code(_error), do: :unable_to_set_policies
@@ -265,19 +258,20 @@ defmodule Realtime.Tenants.BatchBroadcast do
   defp changeset_outcomes(changeset, params) do
     case get_change(changeset, :messages) do
       [_ | _] = message_changesets -> Enum.map(message_changesets, &message_outcome/1)
-      _ -> List.duplicate(RequestMetrics.classify_broadcast_error(:invalid_request), message_count(params))
+      _ -> List.duplicate(RequestMetrics.classify_broadcast_error(:unprocessable_entity), message_count(params))
     end
   end
 
   # A valid message is only dropped because of the others in its batch
-  defp message_outcome(%Ecto.Changeset{valid?: true}), do: RequestMetrics.classify_broadcast_error(:batch_rejected)
+  defp message_outcome(%Ecto.Changeset{valid?: true}),
+    do: RequestMetrics.classify_broadcast_error(:unprocessable_entity)
 
   defp message_outcome(%Ecto.Changeset{errors: errors}) do
     # A payload size error names the cause, even when the message has other errors
     if Enum.any?(errors, &payload_size_error?/1) do
       RequestMetrics.classify_broadcast_error(:payload_size_exceeded)
     else
-      RequestMetrics.classify_broadcast_error(:invalid_request)
+      RequestMetrics.classify_broadcast_error(:unprocessable_entity)
     end
   end
 

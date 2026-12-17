@@ -467,7 +467,7 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
       reject(&TenantBroadcaster.pubsub_broadcast/4)
 
       assert {{:error, :forbidden, "This project only allows private channels"},
-              [{:rejected, :batch_rejected}, {:rejected, :private_only}]} =
+              [{:rejected, :private_only}, {:rejected, :private_only}]} =
                BatchBroadcast.broadcast(nil, tenant, messages, false)
     end
 
@@ -694,7 +694,7 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
       assert {:ok, [:success, :success]} = BatchBroadcast.broadcast(nil, tenant, messages, false)
     end
 
-    test "an invalid message gives its own reason and the valid ones are batch_rejected", %{tenant: tenant} do
+    test "every message of an invalid batch is unprocessable_entity, except an oversized one", %{tenant: tenant} do
       messages = %{
         messages: [
           %{topic: random_string(), payload: %{"data" => "test"}, event: "event1"},
@@ -708,11 +708,15 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
       }
 
       assert {{:error, %Ecto.Changeset{}},
-              [{:rejected, :batch_rejected}, {:rejected, :invalid_request}, {:rejected, :payload_size_exceeded}]} =
+              [
+                {:rejected, :unprocessable_entity},
+                {:rejected, :unprocessable_entity},
+                {:rejected, :payload_size_exceeded}
+              ]} =
                BatchBroadcast.broadcast(nil, tenant, messages, false)
     end
 
-    test "a list with entries that are not objects gives one invalid_request per entry", %{tenant: tenant} do
+    test "a list with entries that are not objects gives one unprocessable_entity per entry", %{tenant: tenant} do
       messages = %{
         messages: [
           %{topic: random_string(), payload: %{"data" => "test"}, event: "event1"},
@@ -722,7 +726,7 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
       }
 
       assert {{:error, %Ecto.Changeset{}}, outcomes} = BatchBroadcast.broadcast(nil, tenant, messages, false)
-      assert outcomes == List.duplicate({:rejected, :invalid_request}, 3)
+      assert outcomes == List.duplicate({:rejected, :unprocessable_entity}, 3)
     end
 
     test "a suspended tenant rejects every message", %{tenant: tenant} do
@@ -734,7 +738,7 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
       }
 
       assert {{:error, :forbidden, "Tenant is suspended"},
-              [{:rejected, :tenant_suspended}, {:rejected, :tenant_suspended}]} =
+              [{:rejected, :realtime_disabled_for_tenant}, {:rejected, :realtime_disabled_for_tenant}]} =
                BatchBroadcast.broadcast(nil, %{tenant | suspend: true}, messages, false)
     end
 

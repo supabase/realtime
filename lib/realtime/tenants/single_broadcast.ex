@@ -71,7 +71,7 @@ defmodule Realtime.Tenants.SingleBroadcast do
   def broadcast(auth_params, tenant, topic, event, payload, content_type, opts \\ [])
 
   def broadcast(_auth_params, %Tenant{suspend: true}, _topic, _event, _payload, _content_type, _opts) do
-    with_outcome({:error, :forbidden, "Tenant is suspended"}, :tenant_suspended)
+    with_outcome({:error, :forbidden, "Tenant is suspended"}, :realtime_disabled_for_tenant)
   end
 
   def broadcast(auth_params, %Tenant{} = tenant, topic, event, payload, content_type, opts) do
@@ -106,7 +106,7 @@ defmodule Realtime.Tenants.SingleBroadcast do
         with_outcome(error, :private_only)
 
       {:error, :too_many_requests, _} = error ->
-        with_outcome(error, :rate_limit_exceeded)
+        with_outcome(error, :message_per_second_rate_limit_reached)
     end
   end
 
@@ -225,7 +225,7 @@ defmodule Realtime.Tenants.SingleBroadcast do
 
       {:error, :rpc_error, error} ->
         log_error("RpcError", error)
-        with_outcome({:error, :internal_server_error, "RPC error"}, :unable_to_handle_broadcast)
+        with_outcome({:error, :internal_server_error, "RPC error"}, rpc_error_code(error))
 
       {:error, :missing_partition} ->
         log_error("MissingPartition", "Realtime was unable to find the expected messages partition")
@@ -367,9 +367,12 @@ defmodule Realtime.Tenants.SingleBroadcast do
 
   defp with_outcome(result, error_code), do: {result, RequestMetrics.classify_broadcast_error(error_code)}
 
+  defp rpc_error_code(:timeout), do: :timeout_on_rpc_call
+  defp rpc_error_code(_reason), do: :error_on_rpc_call
+
   # A payload size error names the cause, even when the changeset has other errors.
   defp changeset_error_code(changeset) do
-    if Enum.any?(changeset.errors, &payload_size_error?/1), do: :payload_size_exceeded, else: :invalid_request
+    if Enum.any?(changeset.errors, &payload_size_error?/1), do: :payload_size_exceeded, else: :unprocessable_entity
   end
 
   defp payload_size_error?({field, {_message, opts}}), do: field == :payload and opts[:validation] == :payload_size

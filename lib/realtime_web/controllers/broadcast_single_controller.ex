@@ -116,7 +116,7 @@ defmodule RealtimeWeb.BroadcastSingleController do
           )
         else
           {:error, :unprocessable_entity, _} = error ->
-            {error, RequestMetrics.classify_broadcast_error(:invalid_request)}
+            {error, RequestMetrics.classify_broadcast_error(:persistence_invalid_ttl)}
         end
       end)
 

@@ -82,14 +82,13 @@ defmodule RealtimeWeb.RequestMetrics do
   def classify_broadcast_error(code) do
     case code do
       :unauthorized -> {:rejected, code}
-      :invalid_request -> {:rejected, code}
-      :tenant_suspended -> {:rejected, code}
+      :unprocessable_entity -> {:rejected, code}
+      :realtime_disabled_for_tenant -> {:rejected, code}
       :private_only -> {:rejected, code}
-      :rate_limit_exceeded -> {:rejected, code}
+      :message_per_second_rate_limit_reached -> {:rejected, code}
       :payload_size_exceeded -> {:rejected, code}
       :persistence_invalid_ttl -> {:rejected, code}
       :persistence_unauthorized -> {:rejected, code}
-      :batch_rejected -> {:rejected, code}
       :persistence_buffer_full -> {:rejected, code}
       :persistence_rate_limit -> {:rejected, code}
       :rls_policy_error -> {:upstream_failure, code}

@@ -633,8 +633,8 @@ defmodule Realtime.Tenants.SingleBroadcastTest do
                SingleBroadcast.broadcast(%Authorization{}, tenant, random_string(), "event", %{"a" => "b"}, :json)
     end
 
-    test "an invalid message is rejected as an invalid request", %{tenant: tenant} do
-      assert {{:error, %Ecto.Changeset{valid?: false}}, {:rejected, :invalid_request}} =
+    test "an invalid message is rejected as an unprocessable entity", %{tenant: tenant} do
+      assert {{:error, %Ecto.Changeset{valid?: false}}, {:rejected, :unprocessable_entity}} =
                SingleBroadcast.broadcast(%Authorization{}, tenant, "", "event", %{"a" => "b"}, :json)
     end
 
@@ -648,7 +648,7 @@ defmodule Realtime.Tenants.SingleBroadcastTest do
     end
 
     test "a suspended tenant is rejected", %{tenant: tenant} do
-      assert {{:error, :forbidden, "Tenant is suspended"}, {:rejected, :tenant_suspended}} =
+      assert {{:error, :forbidden, "Tenant is suspended"}, {:rejected, :realtime_disabled_for_tenant}} =
                SingleBroadcast.broadcast(
                  %Authorization{},
                  %{tenant | suspend: true},
