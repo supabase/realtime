@@ -628,11 +628,6 @@ defmodule Realtime.Tenants.BatchBroadcastTest do
   end
 
   describe "error handling" do
-    test "returns error when tenant is nil" do
-      messages = %{messages: [%{topic: "topic1", payload: %{"data" => "test"}, event: "event1"}]}
-      assert {:error, :tenant_not_found} = broadcast(nil, nil, messages, false)
-    end
-
     test "does not broadcast when tenant is suspended", %{tenant: tenant} do
       tenant = %{tenant | suspend: true}
       messages = %{messages: [%{topic: "topic1", payload: %{"data" => "test"}, event: "event1"}]}

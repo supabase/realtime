@@ -121,8 +121,6 @@ defmodule Realtime.Tenants.BatchBroadcast do
     end
   end
 
-  def broadcast(_, nil, _, _), do: {:error, {:error, :tenant_not_found}, []}
-
   defp changeset(payload, attrs, tenant) do
     payload
     |> cast(attrs, [])
