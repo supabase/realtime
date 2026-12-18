@@ -158,6 +158,20 @@ declare
     -- Is row level security enabled for the table
     is_rls_enabled bool = relrowsecurity from pg_class where oid = entity_;
 
+    -- wal2json can send an empty "pk" for a table that has a primary key, when the
+    -- table's relcache entry is invalidated (ANALYZE, autovacuum) while it decodes
+    -- the change. Read the primary key from the catalog then, so the change still
+    -- goes through RLS and is not sent to every subscriber as a 400 error.
+    pkey_names text[] = coalesce(
+        (select array_agg(pk ->> 'name') from jsonb_array_elements(wal -> 'pk') pk),
+        (
+            select array_agg(a.attname::text)
+            from pg_index i
+            join pg_attribute a on a.attrelid = i.indrelid and a.attnum = any(i.indkey)
+            where i.indrelid = entity_ and i.indisprimary
+        )
+    );
+
     subscriptions realtime.subscription[] = array_agg(subs)
         from
             realtime.subscription subs
@@ -217,14 +231,12 @@ begin
                         (x->>'type')::regtype
                     )
                 ),
-                (pks ->> 'name') is not null,
+                coalesce((x ->> 'name') = any(pkey_names), false),
                 true
             )::realtime.wal_column
         )
         from
-            jsonb_array_elements(wal -> 'columns') x
-            left join jsonb_array_elements(wal -> 'pk') pks
-                on (x ->> 'name') = (pks ->> 'name');
+            jsonb_array_elements(wal -> 'columns') x;
 
     old_columns =
         array_agg(
@@ -239,14 +251,12 @@ begin
                         (x->>'type')::regtype
                     )
                 ),
-                (pks ->> 'name') is not null,
+                coalesce((x ->> 'name') = any(pkey_names), false),
                 true
             )::realtime.wal_column
         )
         from
-            jsonb_array_elements(wal -> 'identity') x
-            left join jsonb_array_elements(wal -> 'pk') pks
-                on (x ->> 'name') = (pks ->> 'name');
+            jsonb_array_elements(wal -> 'identity') x;
 
     for role_record in
         select claims_role
@@ -1828,4 +1838,5 @@ INSERT INTO realtime."schema_migrations" (version) VALUES (20261111120000);
 INSERT INTO realtime."schema_migrations" (version) VALUES (20261203120000);
 INSERT INTO realtime."schema_migrations" (version) VALUES (20261207120000);
 INSERT INTO realtime."schema_migrations" (version) VALUES (20261208120000);
+INSERT INTO realtime."schema_migrations" (version) VALUES (20261217120000);
 REVOKE ALL ON realtime.schema_migrations FROM postgres, dashboard_user, anon, authenticated, service_role, supabase_realtime_admin;
