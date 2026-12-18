@@ -217,11 +217,11 @@ defmodule Realtime.Application do
         Realtime.Presence.Comparison.Scheduler
       ] ++
         extensions_supervisors() ++
-        janitor_tasks() ++ latency_pinger() ++ Realtime.MetricsPusher.child_specs() ++ zta_children
+        janitor_tasks() ++ latency_pinger() ++ Realtime.MetricsPusher.child_specs() ++ admin_endpoint()
 
     database_connections = if master_region == region, do: [Realtime.Repo], else: [Replica.replica()]
 
-    children = database_connections ++ children
+    children = zta_children ++ database_connections ++ children
 
     # See https://hexdocs.pm/elixir/Supervisor.html
     # for other strategies and supported options
@@ -262,6 +262,8 @@ defmodule Realtime.Application do
         acc
     end)
   end
+
+  defp admin_endpoint, do: if(RealtimeWeb.Dashboard.admin_port(), do: [RealtimeWeb.AdminEndpoint], else: [])
 
   defp latency_pinger do
     if Application.fetch_env!(:realtime, :run_latency_pinger), do: [Realtime.Latency], else: []

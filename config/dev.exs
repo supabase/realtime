@@ -53,6 +53,11 @@ config :realtime, RealtimeWeb.Endpoint,
     tailwind: {Tailwind, :install_and_run, [:default, ~w(--watch)]}
   ]
 
+config :realtime, RealtimeWeb.AdminEndpoint,
+  secret_key_base: "ktyW57usZxrivYdvLo9os7UGcUUZYKchOMHT3tzndmnHuxD09k+fQnPUmxlPMUI3",
+  debug_errors: true,
+  check_origin: false
+
 # watchers: [
 #   node: [
 #     "node_modules/webpack/bin/webpack.js",
