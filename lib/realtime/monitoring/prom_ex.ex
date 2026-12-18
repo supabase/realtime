@@ -85,10 +85,7 @@ defmodule Realtime.PromEx do
     @behaviour PromEx.Storage
 
     @impl true
-    def scrape(name) do
-      Peep.get_all_metrics(name)
-      |> Realtime.Monitoring.Prometheus.export()
-    end
+    def scrape(name), do: Realtime.Monitoring.Prometheus.scrape(name)
 
     @impl true
     def child_spec(name, metrics) do
