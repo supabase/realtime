@@ -8,7 +8,8 @@ defmodule Realtime.PromEx.Plugins.ClientRequests do
 
   ## Labels
 
-    * `request` - what the client asked for, such as `broadcast`
+    * `request` - what the client asked for: `connect`, `join`, `broadcast`, `presence`, `access_token`
+      or `postgres_changes`
     * `transport` - `ws` or `http`
     * `outcome` - `success`, `rejected`, `internal_failure` or `upstream_failure`
     * `reason` - why the request ended that way, such as `unauthorized`. It is `none` only when
