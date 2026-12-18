@@ -41,6 +41,7 @@ defmodule RealtimeWeb.RealtimeChannel do
   alias RealtimeWeb.RealtimeChannel.PostgresChangesErrors
   alias RealtimeWeb.RealtimeChannel.PresenceErrors
   alias RealtimeWeb.RealtimeChannel.PresenceHandler
+  alias RealtimeWeb.RealtimeChannel.ReplayHoldSender
   alias RealtimeWeb.RealtimeChannel.TokenRecheckErrors
   alias RealtimeWeb.RequestMetrics
 
@@ -147,16 +148,22 @@ defmodule RealtimeWeb.RealtimeChannel do
          {:ok, db_conn} <- Connect.lookup_or_start_connection(tenant_id),
          {:ok, socket} <- maybe_assign_policies(sub_topic, db_conn, socket),
          :ok <- can_replay?(params["config"], sub_topic, socket),
+         tenant_topic = Tenants.tenant_topic(tenant_id, sub_topic, !socket.assigns.private?),
+         pubsub_topics = [tenant_topic, "realtime:operations:" <> tenant_id],
+         held? = hold_live_messages(params["config"], pubsub_topics),
          tenant_metadata = Realtime.Telemetry.tenant_metadata(tenant),
          {:ok, replayed_message_ids} <-
            maybe_replay_messages(params["config"], sub_topic, db_conn, tenant_metadata, socket.assigns.private?) do
-      tenant_topic = Tenants.tenant_topic(tenant_id, sub_topic, !socket.assigns.private?)
-
       # fastlane subscription
       sender = fastlane_sender(socket, replayed_message_ids)
 
-      RealtimeWeb.Endpoint.subscribe(tenant_topic, sender: sender)
-      RealtimeWeb.Endpoint.subscribe("realtime:operations:" <> tenant_id, sender: sender)
+      for pubsub_topic <- pubsub_topics do
+        RealtimeWeb.Endpoint.subscribe(pubsub_topic, sender: sender)
+        if held?, do: Phoenix.PubSub.unsubscribe_sender(Realtime.PubSub, pubsub_topic, ReplayHoldSender.sender())
+      end
+
+      # The replay was already sent to this process by maybe_replay_messages/5, so the held messages go after it
+      if held?, do: send(self(), {:held_messages, receive_held_messages([])})
 
       replication_ready_opt_in? = Join.replication_ready?(join)
 
@@ -238,6 +245,18 @@ defmodule RealtimeWeb.RealtimeChannel do
       replay(message, meta, socket)
     end
 
+    {:noreply, socket}
+  end
+
+  # Live messages that arrived while the replay was read. They come after the replay, and the fastlane
+  # sender skips the ones that were replayed.
+  def handle_info({:held_messages, messages}, socket) do
+    Enum.each(messages, &deliver_held_message(&1, socket))
+    {:noreply, socket}
+  end
+
+  def handle_info({:held_message, message}, socket) do
+    deliver_held_message(message, socket)
     {:noreply, socket}
   end
 
@@ -1098,6 +1117,32 @@ defmodule RealtimeWeb.RealtimeChannel do
   end
 
   defp maybe_replay_messages(_, _, _, _, _), do: {:ok, MapSet.new()}
+
+  # A channel that joins with replay subscribes before the replay is read, so a message sent meanwhile is
+  # either replayed or delivered live. Until the fastlane subscription replaces this one, live messages go
+  # to this process. The fastlane subscription is added before this one is removed, so a message sent in
+  # between can arrive twice, but none is missed.
+  defp hold_live_messages(%{"broadcast" => %{"replay" => _}}, pubsub_topics) do
+    for pubsub_topic <- pubsub_topics do
+      RealtimeWeb.Endpoint.subscribe(pubsub_topic, sender: ReplayHoldSender.sender())
+    end
+
+    true
+  end
+
+  defp hold_live_messages(_config, _pubsub_topics), do: false
+
+  defp receive_held_messages(messages) do
+    receive do
+      {:held_message, message} -> receive_held_messages([message | messages])
+    after
+      0 -> Enum.reverse(messages)
+    end
+  end
+
+  defp deliver_held_message(message, %{assigns: %{fastlane_sender: {sender, metadata}}}) do
+    sender.finalize(sender.send(self(), metadata, message, nil))
+  end
 
   # V1 sockets are unable to represent binary payloads
   defp replay(%Message{binary_payload: binary_payload}, _meta, %{serializer: Phoenix.Socket.V1.JSONSerializer})

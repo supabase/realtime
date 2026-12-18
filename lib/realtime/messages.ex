@@ -181,6 +181,7 @@ defmodule Realtime.Messages do
       is written or dropped. Its errors are sent there too, and `persist/6` returns `:ok`. `pid` can be on
       another node
     * `:expires_at` - when the message stops being replayed, see `expires_at/1`
+    * `:id` - the id to store the message with, the one it was broadcast with. A new one when not given
 
   Automatically uses RPC if the database connection is not on the same node.
   """
@@ -196,7 +197,7 @@ defmodule Realtime.Messages do
 
   def persist(conn, tenant_id, topic, event, payload, opts) when node(conn) == node() do
     caller = Keyword.get(opts, :reply_to)
-    entry = %{entry(topic, event, payload) | expires_at: Keyword.get(opts, :expires_at)}
+    entry = entry(topic, event, payload, opts)
 
     with {:ok, pid} <- lookup_or_start_producer(conn, tenant_id),
          :ok <- call(pid, tenant_id, entry, caller) do
@@ -212,7 +213,7 @@ defmodule Realtime.Messages do
     conn_node = node(conn)
 
     if conn_node in Node.list() do
-      entry = %{entry(topic, event, payload) | expires_at: Keyword.get(opts, :expires_at)}
+      entry = entry(topic, event, payload, opts)
       Realtime.GenRpc.abcast([conn_node], Router.name(topic), {:persist, conn, tenant_id, entry, caller}, key: topic)
     else
       # The connection's node left the cluster, but syn on this node still returns that connection
@@ -257,6 +258,11 @@ defmodule Realtime.Messages do
       {nil, _result} -> :ok
       {{pid, tag}, result} -> send(pid, {tag, result})
     end)
+  end
+
+  defp entry(topic, event, payload, opts) do
+    entry = %{entry(topic, event, payload) | expires_at: Keyword.get(opts, :expires_at)}
+    if id = Keyword.get(opts, :id), do: %{entry | id: id}, else: entry
   end
 
   defp entry(topic, event, {:json, payload}) do
@@ -446,6 +452,8 @@ defmodule Realtime.Messages do
       |> min(Application.fetch_env!(:realtime, :broadcast_replay_max_messages))
       |> max(1)
 
+    wait_for_queued_writes(conn)
+
     with {:ok, since} <- DateTime.from_unix(since, :millisecond),
          {:ok, messages} <- messages(conn, tenant_metadata, topic, since, limit) do
       {:ok, Enum.reverse(messages), MapSet.new(messages, & &1.id)}
@@ -464,6 +472,18 @@ defmodule Realtime.Messages do
   end
 
   def replay(_, _, _, _, _), do: {:error, :invalid_replay_params}
+
+  # A persisted broadcast is sent live before it is written. A client that joins with replay subscribes
+  # first, so waiting here for the writes queued so far puts the messages it missed live in the replay.
+  # It gives up after a second, as when the producer is paused after failed writes.
+  defp wait_for_queued_writes(conn) do
+    case Registry.lookup(@registry, {Producer, conn}) do
+      [{pid, _}] -> GenStage.call(pid, :sync, 1_000)
+      [] -> :ok
+    end
+  catch
+    :exit, _ -> :ok
+  end
 
   defp messages(conn, %{tenant: _, tenant_region: _} = tenant_metadata, topic, since, limit) do
     query = replay_query(topic, DateTime.to_naive(since), NaiveDateTime.utc_now(), limit)
