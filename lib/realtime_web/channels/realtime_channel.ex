@@ -524,6 +524,7 @@ defmodule RealtimeWeb.RealtimeChannel do
          {:ok, socket} <- maybe_assign_policies(channel_name, db_conn, socket),
          :ok <- check_read_permissions_revoked(previous_policies, socket.assigns.policies) do
       socket = maybe_resubscribe_fastlane(socket)
+      maybe_sync_presence(previous_policies, socket)
 
       Helpers.cancel_timer(pg_sub_ref)
       pg_change_params = Enum.map(pg_change_params, &Map.put(&1, :claims, claims))
@@ -1035,6 +1036,17 @@ defmodule RealtimeWeb.RealtimeChannel do
 
   defp read_revoked?(true, false), do: true
   defp read_revoked?(_previous, _current), do: false
+
+  # A client denied presence.read got no presence_state when it joined. Once a new token grants
+  # presence.read, the fastlane sends it presence_diff, so it also needs the current presence_state.
+  defp maybe_sync_presence(%Policies{presence: %{read: true}}, _socket), do: :ok
+
+  defp maybe_sync_presence(_previous, %{
+         assigns: %{presence_enabled?: true, policies: %Policies{presence: %{read: true}}}
+       }),
+       do: send(self(), :sync_presence)
+
+  defp maybe_sync_presence(_previous, _socket), do: :ok
 
   # The presence key is client-controlled and can be megabytes long, so it never goes to the logs.
   defp redact_presence_key(%{"config" => %{"presence" => %{"key" => _} = presence} = config} = params) do
