@@ -127,21 +127,26 @@ defmodule Realtime.Integration.RtChannel.TokenHandlingTest do
 
       {:ok, new_token} = token_valid(tenant, "anon")
 
-      WebsocketClient.send_event(socket, realtime_topic, "access_token", %{"access_token" => new_token})
-
       error_message = "You do not have permissions to read from this Channel topic: #{topic}"
 
-      assert_receive %Message{
-        event: "system",
-        payload:
-          %{"channel" => ^topic, "extension" => "system", "message" => ^error_message, "status" => "error"} =
-            payload,
-        topic: ^realtime_topic
-      }
+      log =
+        capture_log(fn ->
+          WebsocketClient.send_event(socket, realtime_topic, "access_token", %{"access_token" => new_token})
 
-      assert Enum.sort(Map.keys(payload)) == ["channel", "extension", "message", "status"]
+          assert_receive %Message{
+            event: "system",
+            payload:
+              %{"channel" => ^topic, "extension" => "system", "message" => ^error_message, "status" => "error"} =
+                payload,
+            topic: ^realtime_topic
+          }
 
-      assert_receive %Message{event: "phx_close", topic: ^realtime_topic}
+          assert Enum.sort(Map.keys(payload)) == ["channel", "extension", "message", "status"]
+
+          assert_receive %Message{event: "phx_close", topic: ^realtime_topic}
+        end)
+
+      assert log =~ "ChannelShutdown: #{error_message}"
     end
 
     @tag policies: [:authenticated_read_broadcast_and_presence, :authenticated_write_broadcast_and_presence]
@@ -266,7 +271,7 @@ defmodule Realtime.Integration.RtChannel.TokenHandlingTest do
           assert_receive %Message{event: "phx_close", topic: ^realtime_topic}
         end)
 
-      assert log =~ "ChannelShutdown: Token has expired"
+      assert log =~ ~r/ChannelShutdown: Token has expired \d+ seconds ago/
     end
 
     test "on access_token signed with another secret the socket sends an error message", %{
@@ -304,6 +309,7 @@ defmodule Realtime.Integration.RtChannel.TokenHandlingTest do
         end)
 
       assert log =~ "JwtSignatureError: Failed to validate JWT signature"
+      assert log =~ "ChannelShutdown: Failed to validate JWT signature"
     end
 
     test "on access_token with an invalid claim the socket sends an error message", %{
@@ -519,20 +525,25 @@ defmodule Realtime.Integration.RtChannel.TokenHandlingTest do
 
       assert_receive %Message{event: "phx_reply", payload: %{"status" => "ok"}}, 500
 
-      # token becomes a string in between joins so it needs to be handled by the channel and not the socket
-      WebsocketClient.join(socket, realtime_topic, %{config: config, access_token: "potato"})
+      log =
+        capture_log(fn ->
+          # token becomes a string in between joins so it needs to be handled by the channel and not the socket
+          WebsocketClient.join(socket, realtime_topic, %{config: config, access_token: "potato"})
 
-      assert_receive %Message{
-                       event: "phx_reply",
-                       payload: %{
-                         "status" => "error",
-                         "response" => %{
-                           "reason" => "MalformedJWT: The token provided is not a valid JWT"
-                         }
-                       },
-                       topic: ^realtime_topic
-                     },
-                     500
+          assert_receive %Message{
+                           event: "phx_reply",
+                           payload: %{
+                             "status" => "error",
+                             "response" => %{
+                               "reason" => "MalformedJWT: The token provided is not a valid JWT"
+                             }
+                           },
+                           topic: ^realtime_topic
+                         },
+                         500
+        end)
+
+      assert log =~ "MalformedJWT: The token provided is not a valid JWT"
 
       assert_receive %Message{event: "phx_close"}
     end

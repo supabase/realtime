@@ -392,8 +392,8 @@ defmodule Realtime.MessagesTest do
                {:ok, [m1, m2], MapSet.new([m1.id, m2.id])}
     end
 
-    test "replay returns more than 25 messages with the default max of 200", %{conn: conn, tenant: tenant} do
-      assert Application.get_env(:realtime, :broadcast_replay_max_messages) == 200
+    test "replay returns more than 25 messages with the default max of 100", %{conn: conn, tenant: tenant} do
+      assert Application.get_env(:realtime, :broadcast_replay_max_messages) == 100
 
       for _i <- 1..30 do
         message_fixture(tenant, %{

@@ -4,6 +4,7 @@ defmodule RealtimeWeb.UserSocketTest do
   import ExUnit.CaptureLog
   import Plug.Test
 
+  alias RealtimeWeb.ErrorCatalog
   alias RealtimeWeb.Socket.V2Serializer
   alias RealtimeWeb.UserSocket
 
@@ -17,7 +18,7 @@ defmodule RealtimeWeb.UserSocketTest do
       channels_count: 0
     }
   }
-  @state {%{channels: %{}, channels_inverse: %{}}, @socket}
+  @state {%{channels: %{}, channels_inverse: %{}, max_parse_heap_size: 4_000_000}, @socket}
 
   describe "disconnect/1" do
     test "returns :ok" do
@@ -249,10 +250,25 @@ defmodule RealtimeWeb.UserSocketTest do
     end
   end
 
+  describe "init/1 max parse heap size" do
+    setup do
+      stub_heap_shared_binaries_flag(false)
+      :ok
+    end
+
+    test "decodes with the same heap limit as the socket process" do
+      assert {:ok, {%{max_parse_heap_size: size}, _socket}} = UserSocket.init(@state)
+      assert size == :persistent_term.get({UserSocket, :websocket_max_heap_size})
+    end
+  end
+
   describe "no channels timer" do
     test "closes a socket without channels when its timer fires" do
       timer = make_ref()
-      state = {%{channels: %{}, channels_inverse: %{}}, %{@socket | private: %{no_channels_timer: timer}}}
+
+      state =
+        {%{channels: %{}, channels_inverse: %{}, max_parse_heap_size: 4_000_000},
+         %{@socket | private: %{no_channels_timer: timer}}}
 
       assert {:stop, {:shutdown, :no_channels}, {1001, "No channels joined"}, ^state} =
                UserSocket.handle_info({:timeout, timer, :no_channels}, state)
@@ -260,7 +276,9 @@ defmodule RealtimeWeb.UserSocketTest do
 
     test "ignores a timer that has since been replaced" do
       # Restarting the timer cancels the previous one asynchronously, so its message can still arrive
-      state = {%{channels: %{}, channels_inverse: %{}}, %{@socket | private: %{no_channels_timer: make_ref()}}}
+      state =
+        {%{channels: %{}, channels_inverse: %{}, max_parse_heap_size: 4_000_000},
+         %{@socket | private: %{no_channels_timer: make_ref()}}}
 
       assert {:ok, ^state} = UserSocket.handle_info({:timeout, make_ref(), :no_channels}, state)
     end
@@ -268,7 +286,10 @@ defmodule RealtimeWeb.UserSocketTest do
     test "clears the timer when it fires while channels are open" do
       timer = make_ref()
       channels = %{"realtime:topic" => {self(), make_ref(), :joined}}
-      state = {%{channels: channels, channels_inverse: %{}}, %{@socket | private: %{no_channels_timer: timer}}}
+
+      state =
+        {%{channels: channels, channels_inverse: %{}, max_parse_heap_size: 4_000_000},
+         %{@socket | private: %{no_channels_timer: timer}}}
 
       assert {:ok, {%{channels: ^channels}, %{private: %{no_channels_timer: nil}}}} =
                UserSocket.handle_info({:timeout, timer, :no_channels}, state)
@@ -276,7 +297,7 @@ defmodule RealtimeWeb.UserSocketTest do
 
     test "keeps the timer running when a join is rejected on a socket without channels" do
       socket = %{@socket | handler: UserSocket, private: %{no_channels_timer: make_ref()}}
-      state = {%{channels: %{}, channels_inverse: %{}}, socket}
+      state = {%{channels: %{}, channels_inverse: %{}, max_parse_heap_size: 4_000_000}, socket}
       # A topic without a channel is rejected by Phoenix without starting one
       raw = Jason.encode!(["1", "1", "unknown:topic", "phx_join", %{}])
 
@@ -291,7 +312,9 @@ defmodule RealtimeWeb.UserSocketTest do
         "realtime:b" => {self(), make_ref(), :leaving}
       }
 
-      state = {%{channels: channels, channels_inverse: %{}}, %{@socket | handler: UserSocket}}
+      state =
+        {%{channels: channels, channels_inverse: %{}, max_parse_heap_size: 4_000_000}, %{@socket | handler: UserSocket}}
+
       raw = Jason.encode!([nil, "1", "phoenix", "heartbeat", %{}])
 
       assert {:reply, :ok, _reply, {_, %{assigns: %{channels_count: 2}}}} =
@@ -300,22 +323,24 @@ defmodule RealtimeWeb.UserSocketTest do
   end
 
   describe "handle_error/2" do
-    for {reason, status, message} <- [
-          {:missing_api_key, 401, "API key is missing"},
-          {:expired_token, 401, "Token has expired"},
-          {:missing_claims, 401, "Fields `role` and `exp` are required in JWT"},
-          {:token_malformed, 401, "The token provided is not a valid JWT"},
-          {:invalid_token, 401, "The token provided is not a valid JWT"},
-          {:signature_error, 401, "Failed to validate JWT signature"},
-          {:error_generating_signer, 401, "Failed to generate JWT signer, check your JWT secret or JWKS configuration"},
-          {:tenant_suspended, 403, "Realtime was disabled for this tenant"},
-          {:tenant_not_found, 404, "Tenant not found"},
-          {:too_many_connections, 429, "Too many connected users"},
-          {:too_many_node_joins, 429, "Too many joins per second"}
+    for {reason, error, status, message} <- [
+          {:missing_api_key, {:error, :missing_api_key}, 401, "API key is missing"},
+          {:expired_token, {:error, :expired_token, "Token has expired 5 seconds ago"}, 401, "Token has expired"},
+          {:missing_claims, {:error, :missing_claims}, 401, "Fields `role` and `exp` are required in JWT"},
+          {:token_malformed, {:error, :token_malformed}, 401, "The token provided is not a valid JWT"},
+          {:invalid_token, {:error, :invalid_token}, 401, "The token provided is not a valid JWT"},
+          {:signature_error, {:error, :signature_error}, 401, "Failed to validate JWT signature"},
+          {:error_generating_signer, {:error, :error_generating_signer}, 401,
+           "Failed to generate JWT signer, check your JWT secret or JWKS configuration"},
+          {:tenant_suspended, {:error, :tenant_suspended}, 403, "Realtime was disabled for this tenant"},
+          {:tenant_not_found, {:error, :tenant_not_found}, 404, "Tenant not found"},
+          {:too_many_connections, {:error, :too_many_connections}, 429, "Too many connected users"},
+          {:too_many_node_joins, {:error, :too_many_node_joins}, 429, "Too many joins per second"}
         ] do
       @tag :client_contract
       test "maps #{reason} to a #{status} JSON response" do
-        conn = UserSocket.handle_error(conn(:get, "/socket/websocket"), unquote(reason))
+        conn =
+          UserSocket.handle_error(conn(:get, "/socket/websocket"), ErrorCatalog.lookup(unquote(Macro.escape(error))))
 
         assert conn.status == unquote(status)
         assert Jason.decode!(conn.resp_body) == %{"error" => unquote(message)}
@@ -326,17 +351,11 @@ defmodule RealtimeWeb.UserSocketTest do
       end
     end
 
-    test "unwraps {:error, reason} tuples returned by connect/3" do
-      conn = UserSocket.handle_error(conn(:get, "/socket/websocket"), {:error, :signature_error})
-      assert conn.status == 401
-      assert Jason.decode!(conn.resp_body) == %{"error" => "Failed to validate JWT signature"}
-    end
-
     test "display kid on bad signer error" do
       conn =
         UserSocket.handle_error(
           conn(:get, "/socket/websocket"),
-          {:error, {:error_generating_signer, "19de8c2c"}}
+          ErrorCatalog.lookup({:error, {:error_generating_signer, "19de8c2c"}})
         )
 
       assert conn.status == 401
@@ -354,7 +373,7 @@ defmodule RealtimeWeb.UserSocketTest do
       jwt = Generators.generate_jwt_token(secret, %{role: "authenticated", exp: exp, iat: "yesterday"})
       error = RealtimeWeb.ChannelsAuthorization.authorize_conn(jwt, secret, nil, "tenant")
 
-      conn = UserSocket.handle_error(conn(:get, "/socket/websocket"), error)
+      conn = UserSocket.handle_error(conn(:get, "/socket/websocket"), ErrorCatalog.lookup(error))
 
       assert conn.status == 401
       assert Jason.decode!(conn.resp_body) == %{"error" => "JWT claim `iat` is invalid"}
@@ -367,14 +386,14 @@ defmodule RealtimeWeb.UserSocketTest do
       jwt = Enum.join([Base.url_encode64("[]", padding: false), claims, signature], ".")
       error = RealtimeWeb.ChannelsAuthorization.authorize_conn(jwt, secret, nil, "tenant")
 
-      conn = UserSocket.handle_error(conn(:get, "/socket/websocket"), error)
+      conn = UserSocket.handle_error(conn(:get, "/socket/websocket"), ErrorCatalog.lookup(error))
 
       assert conn.status == 401
       assert Jason.decode!(conn.resp_body) == %{"error" => "The token provided is not a valid JWT"}
     end
 
     test "maps unknown reasons to a generic 500 JSON response" do
-      conn = UserSocket.handle_error(conn(:get, "/socket/websocket"), {:error, :some_weird_reason})
+      conn = UserSocket.handle_error(conn(:get, "/socket/websocket"), ErrorCatalog.lookup({:error, :some_weird_reason}))
 
       assert conn.status == 500
       assert Jason.decode!(conn.resp_body) == %{"error" => "Error connecting to Realtime"}

@@ -7,7 +7,6 @@ defmodule Extensions.PostgresCdcRls.ReplicationPollerTest do
   import ExUnit.CaptureLog
   import WaitForIt
 
-  alias Extensions.PostgresCdcRls.MessageDispatcher
   alias Extensions.PostgresCdcRls.ReplicationPoller, as: Poller
   alias Extensions.PostgresCdcRls.Replications
   alias Extensions.PostgresCdcRls.Subscriptions
@@ -56,8 +55,6 @@ defmodule Extensions.PostgresCdcRls.ReplicationPollerTest do
       # The tenant is shared across the module via setup_all, so reset its rate
       # counters per-test (checkout_tenant used to do this on every checkout).
       RateCounterHelper.stop(tenant.external_id)
-
-      {:ok, tenant} = Realtime.Api.update_tenant_by_external_id(tenant.external_id, %{"max_events_per_second" => 123})
 
       subscribers_pids_table = :ets.new(__MODULE__, [:public, :bag])
       subscribers_nodes_table = :ets.new(__MODULE__, [:public, :set])
@@ -321,8 +318,8 @@ defmodule Extensions.PostgresCdcRls.ReplicationPollerTest do
 
     test "handles no new changes", %{args: args, tenant: tenant} do
       tenant_id = args["id"]
-      reject(&TenantBroadcaster.pubsub_direct_broadcast/6)
-      reject(&TenantBroadcaster.pubsub_broadcast/5)
+      reject(&TenantBroadcaster.pubsub_direct_broadcast/5)
+      reject(&TenantBroadcaster.pubsub_broadcast/4)
       start_link_supervised!({Poller, args})
 
       assert_receive {
@@ -335,15 +332,7 @@ defmodule Extensions.PostgresCdcRls.ReplicationPollerTest do
 
       rate = Realtime.Tenants.db_events_per_second_rate(tenant)
 
-      assert {:ok,
-              %RateCounter{
-                sum: sum,
-                limit: %{
-                  value: 123,
-                  measurement: :avg,
-                  triggered: false
-                }
-              }} = RateCounterHelper.tick!(rate)
+      assert {:ok, %RateCounter{sum: sum}} = RateCounterHelper.tick!(rate)
 
       assert sum == 0
     end
@@ -360,13 +349,12 @@ defmodule Extensions.PostgresCdcRls.ReplicationPollerTest do
         ])
 
       expect(Replications, :list_changes, fn _, _ -> results end)
-      reject(&TenantBroadcaster.pubsub_direct_broadcast/6)
+      reject(&TenantBroadcaster.pubsub_direct_broadcast/5)
 
       # Broadcast to the whole cluster due to missing node information
       expect(TenantBroadcaster, :pubsub_broadcast, fn %{tenant: ^tenant_id, tenant_region: "us-east-1"},
                                                       "realtime:postgres:" <> ^tenant_id,
                                                       {"INSERT", change_json, _sub_ids},
-                                                      MessageDispatcher,
                                                       :postgres_changes ->
         assert Jason.decode!(change_json) == Jason.decode!(@change_json)
         :ok
@@ -407,13 +395,12 @@ defmodule Extensions.PostgresCdcRls.ReplicationPollerTest do
         ])
 
       expect(Replications, :list_changes, fn _, _ -> results end)
-      reject(&TenantBroadcaster.pubsub_direct_broadcast/6)
+      reject(&TenantBroadcaster.pubsub_direct_broadcast/5)
 
       # Broadcast to the whole cluster due to missing node information
       expect(TenantBroadcaster, :pubsub_broadcast, fn %{tenant: ^tenant_id, tenant_region: "us-east-1"},
                                                       "realtime:postgres:" <> ^tenant_id,
                                                       {"INSERT", change_json, _sub_ids},
-                                                      MessageDispatcher,
                                                       :postgres_changes ->
         assert Jason.decode!(change_json) == Jason.decode!(@change_json)
         :ok
@@ -456,13 +443,12 @@ defmodule Extensions.PostgresCdcRls.ReplicationPollerTest do
       :ets.insert(args["subscribers_nodes_table"], {sub1, node()})
 
       expect(Replications, :list_changes, fn _, _ -> results end)
-      reject(&TenantBroadcaster.pubsub_direct_broadcast/6)
+      reject(&TenantBroadcaster.pubsub_direct_broadcast/5)
 
       # Broadcast to the whole cluster due to missing node information
       expect(TenantBroadcaster, :pubsub_broadcast, fn %{tenant: ^tenant_id, tenant_region: "us-east-1"},
                                                       "realtime:postgres:" <> ^tenant_id,
                                                       {"INSERT", change_json, _sub_ids},
-                                                      MessageDispatcher,
                                                       :postgres_changes ->
         assert Jason.decode!(change_json) == Jason.decode!(@change_json)
         :ok
@@ -509,7 +495,7 @@ defmodule Extensions.PostgresCdcRls.ReplicationPollerTest do
       :ets.insert(args["subscribers_nodes_table"], {sub3, node()})
 
       expect(Replications, :list_changes, fn _, _ -> results end)
-      reject(&TenantBroadcaster.pubsub_broadcast/5)
+      reject(&TenantBroadcaster.pubsub_broadcast/4)
 
       topic = "realtime:postgres:" <> tenant_id
 
@@ -519,7 +505,6 @@ defmodule Extensions.PostgresCdcRls.ReplicationPollerTest do
         %{tenant: ^tenant_id, tenant_region: "us-east-1"},
         ^topic,
         {"INSERT", change_json, _sub_ids},
-        MessageDispatcher,
         :postgres_changes ->
           assert Jason.decode!(change_json) == Jason.decode!(@change_json)
           :ok
@@ -545,11 +530,11 @@ defmodule Extensions.PostgresCdcRls.ReplicationPollerTest do
                      },
                      500
 
-      calls = calls(TenantBroadcaster, :pubsub_direct_broadcast, 6)
+      calls = calls(TenantBroadcaster, :pubsub_direct_broadcast, 5)
 
       assert Enum.count(calls) == 2
 
-      node_subs = Enum.map(calls, fn [node, _, _, {"INSERT", _change_json, sub_ids}, _, _] -> {node, sub_ids} end)
+      node_subs = Enum.map(calls, fn [node, _, _, {"INSERT", _change_json, sub_ids}, _] -> {node, sub_ids} end)
 
       assert {node(), MapSet.new([sub1, sub3])} in node_subs
       assert {:"someothernode@127.0.0.1", MapSet.new([sub2])} in node_subs
@@ -559,20 +544,15 @@ defmodule Extensions.PostgresCdcRls.ReplicationPollerTest do
       assert sum == 3
     end
 
-    test "restarts the rate counter with a raised max_events_per_second", %{args: args, tenant: tenant} do
+    test "a poll with changes starts a stopped rate counter", %{args: args, tenant: tenant} do
       tenant_id = args["id"]
-      stub(TenantBroadcaster, :pubsub_broadcast, fn _, _, _, _, _ -> :ok end)
+      stub(TenantBroadcaster, :pubsub_broadcast, fn _, _, _, _ -> :ok end)
 
       start_link_supervised!({Poller, args})
       assert_receive {:telemetry, [:realtime, :replication, :poller, :query, :stop], _, %{tenant: ^tenant_id}}, 500
 
       rate = Realtime.Tenants.db_events_per_second_rate(tenant)
-      assert {:ok, %RateCounter{limit: %{value: 123}}} = RateCounterHelper.tick!(rate)
-
-      {:ok, tenant} = Realtime.Api.update_tenant_by_external_id(tenant_id, %{"max_events_per_second" => 1_000})
-
-      # The update stops the RateCounter; the next get/1 starts a new one once its cache entry expires
-      wait!(Cachex.get(RateCounter, rate.id) == {:ok, nil}, timeout: 3_000, interval: 50)
+      RateCounterHelper.stop(tenant_id)
 
       # A poll that returns changes is what gets the RateCounter again
       expect(Replications, :list_changes, fn _, _ -> build_result([Ecto.UUID.bingenerate()]) end)
@@ -582,8 +562,7 @@ defmodule Extensions.PostgresCdcRls.ReplicationPollerTest do
         interval: 20
       )
 
-      rate = Realtime.Tenants.db_events_per_second_rate(tenant)
-      assert {:ok, %RateCounter{limit: %{value: 1_000}}} = RateCounterHelper.tick!(rate)
+      assert {:ok, %RateCounter{}} = RateCounterHelper.tick!(rate)
     end
 
     test "does not poll WAL when publication has no tables", %{args: args} do

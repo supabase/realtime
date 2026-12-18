@@ -56,6 +56,22 @@ defmodule RealtimeWeb.RealtimeChannel.Logging do
   def maybe_log_warning(socket, code, msg, opts \\ []), do: maybe_log(socket, :warning, code, msg, opts)
 
   @doc """
+  Logs a `RealtimeWeb.ErrorCatalog.ClientError` as `"Code: message"` at its level, if the socket's log level
+  allows that level. A socket's log level never stops an error.
+
+  `nil` means there is nothing to log, for an error an entry path does not log.
+  """
+  @spec log_client_error(socket :: Phoenix.Socket.t(), RealtimeWeb.ErrorCatalog.ClientError.t() | nil) :: :ok
+  def log_client_error(_socket, nil), do: :ok
+
+  def log_client_error(socket, %RealtimeWeb.ErrorCatalog.ClientError{} = client_error) do
+    %{code: code, level: level, throttle: throttle} = client_error
+    opts = if throttle, do: [throttle: throttle], else: []
+    maybe_log(socket, level, code, RealtimeWeb.ErrorCatalog.ClientError.log_text(client_error), opts)
+    :ok
+  end
+
+  @doc """
   Logs an info if the log level is set to info.
   """
   @spec maybe_log_info(socket :: Phoenix.Socket.t(), msg :: any()) :: :ok
@@ -116,7 +132,7 @@ defmodule RealtimeWeb.RealtimeChannel.Logging do
 
   defp update_metadata_with_token_claims(token) do
     case Joken.peek_claims(token) do
-      {:ok, claims} -> Logger.metadata(sub: claims["sub"], exp: claims["exp"], iss: claims["iss"])
+      {:ok, claims} when is_map(claims) -> Logger.metadata(sub: claims["sub"], exp: claims["exp"], iss: claims["iss"])
       _ -> :ok
     end
   end

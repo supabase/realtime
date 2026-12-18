@@ -10,17 +10,18 @@ defmodule RealtimeWeb.RequestMetrics do
     * `:internal_failure` - Realtime failed: a crash or an unexpected error
     * `:upstream_failure` - a dependency failed: tenant database or connection pool
 
-  An outcome is a value, either `:success` or `{kind, reason}`. The code that handles a request
-  returns its outcome next to its result, and `track/4` records it. A request that replies later
-  returns `:deferred` instead, and records its outcome with `record/4` when it replies. A success
-  has no reason of its own, so the reason `:none` appears only on a success.
+  The entry path of a request records its outcome with `record/4` when it replies. A failure is the
+  `RealtimeWeb.ErrorCatalog.ClientError` of the error: its `kind` is the outcome, and its code is the
+  reason. A crash is `{:internal_failure, class}`, where `class` is `:error`, `:exit` or `:throw`. A
+  success has no reason of its own, so the reason `:none` appears only on a success.
   """
+
+  alias RealtimeWeb.ErrorCatalog.ClientError
 
   @type request :: :join | :broadcast | :presence | :access_token | :postgres_changes
   @type transport :: :ws | :http
   @type kind :: :rejected | :internal_failure | :upstream_failure
   @type outcome :: :success | {kind(), atom()}
-  @type outcomes :: outcome() | [outcome()]
   @type tenant :: String.t()
 
   @event [:realtime, :client_request]
@@ -33,77 +34,24 @@ defmodule RealtimeWeb.RequestMetrics do
   def event, do: @event
 
   @doc """
-  Runs `fun.()`, which must return `{result, outcomes}`, and emits one event for each outcome,
-  unless it returns `:deferred`.
-
-  `outcomes` is one outcome, or a list of them for a request that carries several messages. The
-  outcomes are recorded and `result` is returned untouched, so the caller gets the same result it
-  would get without tracking.
-
-  If `fun` raised, exited, or threw, `{:internal_failure, kind}` is emitted, where `kind` is `:error`,
-  `:exit` or `:throw`. The exception is re-raised with `:erlang.raise/3` so the caller crashes
-  exactly as it does today.
-  """
-  @spec track(request(), transport(), tenant(), (-> {result, outcomes() | :deferred})) :: result when result: term()
-  def track(request, transport, tenant, fun) do
-    fun.()
-  catch
-    kind, reason ->
-      record(request, transport, tenant, {:internal_failure, kind})
-      :erlang.raise(kind, reason, __STACKTRACE__)
-  else
-    {result, :deferred} ->
-      result
-
-    {result, outcomes} ->
-      outcomes |> List.wrap() |> Enum.each(&record(request, transport, tenant, &1))
-      result
-  end
-
-  @doc """
   Emits one event for a request with the given outcome.
 
   A `:success` is recorded with the reason `:none`. A failure is recorded with the kind and
-  reason it carries. `{:success, :none}` is not an outcome and raises `FunctionClauseError`.
+  reason it carries. A `ClientError` is recorded with its `kind`, and its `code` underscored as the
+  reason, for example `UnableToConnectToProject` gives `:unable_to_connect_to_project`.
+  `{:success, :none}` is not an outcome and raises `FunctionClauseError`.
   """
-  @spec record(request(), transport(), tenant(), outcome()) :: :ok
+  @spec record(request(), transport(), tenant(), outcome() | ClientError.t()) :: :ok
   def record(request, transport, tenant, :success) do
     emit(request, transport, tenant, :success, :none)
   end
 
-  def record(request, transport, tenant, {kind, reason}) when kind != :success do
-    emit(request, transport, tenant, kind, reason)
+  def record(request, transport, tenant, %ClientError{kind: kind, code: code}) do
+    emit(request, transport, tenant, kind, code |> Macro.underscore() |> String.to_atom())
   end
 
-  @doc """
-  Maps a `BroadcastHandler` error code to an outcome.
-  """
-  @spec classify_broadcast_error(atom()) :: {kind(), atom()}
-  def classify_broadcast_error(code) do
-    case code do
-      :unauthorized -> {:rejected, code}
-      :invalid_request -> {:rejected, code}
-      :tenant_suspended -> {:rejected, code}
-      :private_only -> {:rejected, code}
-      :rate_limit_exceeded -> {:rejected, code}
-      :payload_size_exceeded -> {:rejected, code}
-      :persistence_invalid_ttl -> {:rejected, code}
-      :persistence_unauthorized -> {:rejected, code}
-      :batch_rejected -> {:rejected, code}
-      :persistence_buffer_full -> {:rejected, code}
-      :persistence_rate_limit -> {:rejected, code}
-      :rls_policy_error -> {:upstream_failure, code}
-      :query_canceled -> {:upstream_failure, code}
-      :unable_to_connect_to_project -> {:upstream_failure, code}
-      :database_lack_of_connections -> {:upstream_failure, code}
-      :database_connection_rate_limit_reached -> {:upstream_failure, code}
-      :initializing_project_connection -> {:upstream_failure, code}
-      :increase_connection_pool -> {:upstream_failure, code}
-      :persistence_failed -> {:upstream_failure, code}
-      :persistence_unavailable -> {:upstream_failure, code}
-      :persistence_timeout -> {:upstream_failure, code}
-      _ -> {:internal_failure, code}
-    end
+  def record(request, transport, tenant, {kind, reason}) when kind != :success do
+    emit(request, transport, tenant, kind, reason)
   end
 
   defp emit(request, transport, tenant, outcome, reason) do

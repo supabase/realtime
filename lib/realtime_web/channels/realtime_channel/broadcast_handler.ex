@@ -2,7 +2,6 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandler do
   @moduledoc """
   Handles the Broadcast feature from Realtime
   """
-  use Realtime.Logs
 
   import Phoenix.Socket, only: [assign: 3]
 
@@ -10,8 +9,10 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandler do
   alias Realtime.Messages
   alias Realtime.RateCounter
   alias Realtime.Tenants
+  alias Realtime.Tenants.Connect
   alias Realtime.TokenBucket
-  alias RealtimeWeb.RealtimeChannel
+  alias RealtimeWeb.ErrorCatalog
+  alias RealtimeWeb.RealtimeChannel.BroadcastErrors
   alias RealtimeWeb.RequestMetrics
   alias RealtimeWeb.TenantBroadcaster
   alias Phoenix.Socket
@@ -22,15 +23,67 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandler do
 
   @type payload :: map | {String.t(), :json | :binary, binary, map()}
 
-  @type ok_reply :: {:reply, :ok | {:ok, map()}, Socket.t()}
-  @type error_reply :: {:reply, {:error, %{error: atom()}}, Socket.t()}
+  # `error` is the input of `ErrorCatalog.lookup/1`, which is itself an `{:error, ...}` tuple. A failure nests as
+  # `{:error, {:error, :unauthorized, msg}, socket}`. The shape is not ideal. It keeps the tags of `:ok` and
+  # `:deferred` and has room for more detail in the second element. A flatter shape needs the catalog input, the
+  # other handlers and the channel to change together.
+  @typedoc """
+  The result of a broadcast.
+
+    * `{:ok, socket}` - the broadcast is handled.
+    * `{:deferred, socket}` - the broadcast waits for its persisted result. See `handle_persisted/3`.
+    * `{:error, error, socket}` - `error` is the term for `ErrorCatalog.lookup/1`. The socket can differ from
+      the socket of the call, for example when it holds a cached policy denial.
+  """
+  @type result :: {:ok, Socket.t()} | {:deferred, Socket.t()} | {:error, term(), Socket.t()}
+
   @type noreply :: {:noreply, Socket.t()}
 
   @type persisted :: {:ok, String.t()} | {:error, atom()}
 
   @event_type "broadcast"
-  @spec handle(payload, Socket.t()) :: {ok_reply() | error_reply() | noreply(), RequestMetrics.outcome()}
+  @socket_broadcast_limit_flag "socket_broadcast_limit"
+
+  @doc """
+  Delays a broadcast that is over the socket's limit, until the socket's `:broadcast_bucket` has a token for it.
+
+  The transport keeps reading the client while the channel sleeps, so the client's messages queue up in the
+  channel's mailbox. Past twice the burst, the channel does not sleep and returns the `:broadcast_backlog` error
+  of a `t:result/0`, so the backlog stays bounded. The flag is read on every broadcast, so switching it off takes
+  effect without reconnects.
+  """
+  @spec limit_socket(Socket.t()) :: :ok | {:error, {:error, :broadcast_backlog}, Socket.t()}
+  def limit_socket(%{assigns: %{tenant: tenant_id}, private: %{broadcast_bucket: bucket}} = socket) do
+    if FeatureFlags.enabled?(@socket_broadcast_limit_flag, tenant_id) and TokenBucket.take(bucket) == :error do
+      {:message_queue_len, queued} = Process.info(self(), :message_queue_len)
+
+      if queued > 2 * TokenBucket.burst(bucket) do
+        {:error, {:error, :broadcast_backlog}, socket}
+      else
+        wait_for_broadcast_token(bucket)
+      end
+    else
+      :ok
+    end
+  end
+
+  # Other channels of the socket share the bucket and can take the token first, so the take after the sleep can fail
+  defp wait_for_broadcast_token(bucket) do
+    bucket |> TokenBucket.wait_time() |> div(1_000) |> Kernel.+(1) |> Process.sleep()
+
+    if TokenBucket.take(bucket) == :error, do: wait_for_broadcast_token(bucket), else: :ok
+  end
+
+  @spec handle(payload, Socket.t()) :: result()
   def handle(payload, %{assigns: %{private?: false}} = socket), do: handle(payload, nil, socket)
+
+  def handle(payload, %{assigns: %{private?: true, tenant: tenant_id}} = socket) do
+    with {:ok, db_conn} <- Connect.lookup_or_start_connection(tenant_id) do
+      handle(payload, db_conn, socket)
+    else
+      error -> {:error, error, socket}
+    end
+  end
 
   @doc """
   Handles an outgoing broadcast for a channel.
@@ -40,13 +93,12 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandler do
 
   With `ack` a message that is persisted is not replied to here. `Realtime.Messages` sends its result to
   the channel process, which replies with `handle_persisted/3`, so the channel keeps handling messages
-  meanwhile. The outcome is then `:deferred`.
+  meanwhile. The result is then `:deferred`.
 
   Each persisted message takes a token from the socket's `:persist_bucket`, shared by all its channels.
   If the bucket is empty, the message is delivered but not persisted, and fails with `persistence_rate_limit`.
   """
-  @spec handle(payload, pid() | nil, Socket.t()) ::
-          {ok_reply() | error_reply() | noreply(), RequestMetrics.outcome() | :deferred}
+  @spec handle(payload, pid() | nil, Socket.t()) :: result()
   def handle(payload, db_conn, %{assigns: %{private?: true}} = socket) do
     with {:ok, persist} <- parse_persist(socket, payload),
          {:ok, socket} <- authorize_write(socket, db_conn, persist),
@@ -79,21 +131,19 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandler do
         )
 
       case result do
-        {:error, :persistence_rate_limit} ->
+        {:error, :persistence_rate_limit} = error ->
           Messages.emit_dropped(tenant_id, :persistence_rate_limit, 1)
-          socket |> count_rate_limited() |> maybe_reply_error(:persistence_rate_limit)
+          {:error, error, count_rate_limited(socket)}
 
-        {:error, code} ->
-          maybe_reply_error(socket, code)
+        {:error, _} = error ->
+          {:error, error, socket}
 
         {:pending, ref} ->
-          {{:noreply, await_persisted(socket, ref)}, :deferred}
+          {:deferred, await_persisted(socket, ref)}
 
         _ ->
-          reply_success(socket, result)
+          {:ok, socket}
       end
-    else
-      {:error, code, socket} -> maybe_reply_error(socket, code)
     end
   end
 
@@ -105,29 +155,9 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandler do
       %{assigns: %{tenant_topic: tenant_topic, self_broadcast: self_broadcast}} = socket
 
       send_message(Realtime.Telemetry.tenant_metadata(socket.assigns), self_broadcast, tenant_topic, payload)
-      reply_success(socket, :ok)
-    else
-      {:error, code, socket} -> maybe_reply_error(socket, code)
+      {:ok, socket}
     end
   end
-
-  @doc """
-  Replies with the error `code` when the channel acknowledges broadcasts.
-
-  Returns the outcome with the reply. The outcome is from
-  `RequestMetrics.classify_broadcast_error(code)`.
-  """
-  @spec maybe_reply_error(Socket.t(), atom()) :: {error_reply() | noreply(), RequestMetrics.outcome()}
-  def maybe_reply_error(socket, code) do
-    outcome = RequestMetrics.classify_broadcast_error(code)
-    result = error_reply(socket, code)
-    {result, outcome}
-  end
-
-  defp error_reply(%{assigns: %{ack_broadcast: true}} = socket, code),
-    do: {:reply, {:error, %{error: code}}, socket}
-
-  defp error_reply(socket, _code), do: {:noreply, socket}
 
   @doc """
   Replies to a broadcast whose `ack` waited for its message to be persisted, and records its outcome.
@@ -145,9 +175,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandler do
 
       {{socket_ref, timer}, pending} ->
         Process.cancel_timer(timer)
-        {reply, outcome} = persisted_reply(result)
-        Phoenix.Channel.reply(socket_ref, reply)
-        RequestMetrics.record(:broadcast, :ws, tenant_id, outcome)
+        reply_persisted(socket_ref, tenant_id, result)
         {:noreply, assign(socket, :pending_acks, pending)}
     end
   end
@@ -156,7 +184,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandler do
   Logs how many messages this channel did not persist because its socket was over the cap, since the last
   report. A channel reports at most once per `:drops_report_interval_ms`, like `Realtime.Messages`.
   """
-  @spec report_rate_limited(Socket.t()) :: noreply()
+  @spec report_rate_limited(Socket.t()) :: {:noreply, Socket.t()}
   def report_rate_limited(socket) do
     Messages.log_dropped("PersistenceLimitReached", :persistence_rate_limit, socket.assigns.persistence_rate_limited)
     {:noreply, assign(socket, :persistence_rate_limited, 0)}
@@ -179,18 +207,16 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandler do
     assign(socket, :pending_acks, pending)
   end
 
-  defp persisted_reply({:ok, id}), do: {{:ok, %{id: id}}, :success}
-
-  defp persisted_reply({:error, code}) do
-    {{:error, %{error: code}}, RequestMetrics.classify_broadcast_error(code)}
+  defp reply_persisted(socket_ref, tenant_id, {:ok, id}) do
+    Phoenix.Channel.reply(socket_ref, {:ok, %{id: id}})
+    RequestMetrics.record(:broadcast, :ws, tenant_id, :success)
   end
 
-  @spec reply_success(Socket.t(), :ok) :: {ok_reply() | noreply(), :success}
-  defp reply_success(%{assigns: %{ack_broadcast: true}} = socket, _result) do
-    {{:reply, :ok, socket}, :success}
+  defp reply_persisted(socket_ref, tenant_id, {:error, _} = error) do
+    client_error = ErrorCatalog.lookup(error)
+    Phoenix.Channel.reply(socket_ref, BroadcastErrors.reply(client_error))
+    RequestMetrics.record(:broadcast, :ws, tenant_id, client_error)
   end
-
-  defp reply_success(socket, _result), do: {{:noreply, socket}, :success}
 
   defp send_message(tenant_metadata, self_broadcast, tenant_topic, payload) do
     broadcast = build_broadcast(tenant_topic, payload)
@@ -200,7 +226,6 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandler do
         tenant_metadata,
         tenant_topic,
         broadcast,
-        RealtimeChannel.MessageDispatcher,
         :broadcast
       )
     else
@@ -209,7 +234,6 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandler do
         self(),
         tenant_topic,
         broadcast,
-        RealtimeChannel.MessageDispatcher,
         :broadcast
       )
     end
@@ -291,8 +315,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandler do
         Messages.persist(db_conn, tenant_id, topic, event, event_payload, expires_at: expires_at)
 
       {:error, :unsupported_payload} = error ->
-        log_error("UnableToPersistMessage", error)
-        {:error, :persistence_failed}
+        error
     end
   end
 
@@ -311,36 +334,26 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandler do
     socket
   end
 
-  defp increment_rate_counter(%{assigns: %{tenant: tenant_id}} = socket) do
-    key = Tenants.events_per_second_key(tenant_id)
-
-    if RateCounter.find(key) == {:error, :not_found} do
-      tenant = Tenants.Cache.get_tenant_by_external_id(tenant_id)
-      RateCounter.get(Tenants.events_per_second_rate(tenant))
-    end
-
-    GenCounter.add(key)
+  defp increment_rate_counter(socket) do
+    # get/1 starts the RateCounter if it is not running
+    rate = socket.assigns |> Realtime.Telemetry.tenant_metadata() |> Tenants.events_per_second_rate()
+    RateCounter.get(rate)
+    GenCounter.add(rate.id)
     socket
   end
 
-  @spec parse_persist(Socket.t(), payload) :: {:ok, Messages.persist()} | {:error, atom(), Socket.t()}
+  @spec parse_persist(Socket.t(), payload) :: {:ok, Messages.persist()} | {:error, term(), Socket.t()}
   defp parse_persist(%{assigns: %{tenant: tenant_id}} = socket, payload) do
     case payload |> persist_option() |> Messages.parse_persist() do
       {:ok, persist} ->
         {:ok, if(FeatureFlags.enabled?("broadcast_persistence", tenant_id), do: persist)}
 
       {:error, :invalid_ttl} ->
-        log_error(
-          "PersistenceInvalidTtl",
-          "persist ttl must be a positive integer of seconds from 1 to #{Messages.max_ttl_seconds()}"
-        )
-
-        {:error, :persistence_invalid_ttl, socket}
+        {:error, {:error, :persistence_invalid_ttl}, socket}
     end
   end
 
-  @spec authorize_write(Socket.t(), pid() | nil, Messages.persist()) ::
-          {:ok, Socket.t()} | {:error, atom(), Socket.t()}
+  @spec authorize_write(Socket.t(), pid() | nil, Messages.persist()) :: {:ok, Socket.t()} | {:error, term(), Socket.t()}
   defp authorize_write(socket, db_conn, persist) do
     %{
       assigns: %{
@@ -354,30 +367,18 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandler do
         {:ok, assign(socket, :policies, policies)}
 
       {:ok, policies} ->
-        {:error, :unauthorized, assign(socket, :policies, policies)}
+        error = {:error, :unauthorized, "You do not have permissions to write to this Channel topic"}
+        {:error, error, assign(socket, :policies, policies)}
 
-      {:error, :rls_policy_error, error} ->
-        log_error("RlsPolicyError", error)
-        {:error, :rls_policy_error, socket}
+      {:error, reason, _} = error when reason in [:rls_policy_error, :query_canceled] ->
+        {:error, error, socket}
 
-      {:error, :query_canceled, error} ->
-        log_error("QueryCanceled", error)
-        {:error, :query_canceled, socket}
-
-      {:error, :missing_partition} ->
-        log_error("MissingPartition", "Realtime was unable to find the expected messages partition")
-        {:error, :missing_partition, socket}
-
-      {:error, :tenant_database_unavailable} ->
-        log_error("UnableToConnectToProject", "Realtime was unable to connect to the project database")
-        {:error, :unable_to_connect_to_project, socket}
-
-      {:error, :increase_connection_pool} ->
-        {:error, :increase_connection_pool, socket}
+      {:error, reason} = error
+      when reason in [:missing_partition, :increase_connection_pool, :tenant_database_unavailable] ->
+        {:error, error, socket}
 
       {:error, error} ->
-        log_error("UnableToSetPolicies", error)
-        {:error, :unable_to_set_policies, socket}
+        {:error, {:error, :unable_to_set_policies, error}, socket}
     end
   end
 
@@ -416,11 +417,11 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandler do
     end
   end
 
-  @spec check_payload_size(Socket.t(), payload) :: :ok | {:error, :payload_size_exceeded, Socket.t()}
+  @spec check_payload_size(Socket.t(), payload) :: :ok | {:error, term(), Socket.t()}
   defp check_payload_size(%{assigns: %{tenant: tenant_id}} = socket, payload) do
     case Tenants.validate_payload_size(tenant_id, payload) do
       :ok -> :ok
-      {:error, :payload_size_exceeded} -> {:error, :payload_size_exceeded, socket}
+      {:error, :payload_size_exceeded} = error -> {:error, error, socket}
     end
   end
 end

@@ -11,7 +11,6 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
   alias Realtime.Database
   alias Realtime.GenCounter
   alias Realtime.Messages
-  alias Realtime.RateCounter
   alias Realtime.Tenants
   alias Realtime.Tenants.Authorization
   alias Realtime.Tenants.Connect
@@ -37,9 +36,9 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
   end
 
   defp subscribe(tenant_topic, topic, serializer \\ Phoenix.Socket.V1.JSONSerializer) do
-    fastlane = RealtimeChannel.MessageDispatcher.fastlane_metadata(self(), serializer, topic, :error, "tenant_id")
+    sender = RealtimeChannel.FastlaneSender.sender(self(), serializer, topic, :error, "tenant_id")
 
-    Endpoint.subscribe(tenant_topic, metadata: fastlane)
+    Endpoint.subscribe(tenant_topic, sender: sender)
   end
 
   defp assert_receive_message do
@@ -558,37 +557,6 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
     end
   end
 
-  describe "Rate limiting" do
-    test "returns 429 when rate limit is exceeded", %{conn: conn, tenant: tenant} do
-      request_events_key = Tenants.requests_per_second_key(tenant)
-      events_per_second_rate = Tenants.events_per_second_rate(tenant)
-
-      expect(GenCounter, :add, fn ^request_events_key -> :ok end)
-
-      RateCounter
-      |> stub(:new, fn _ -> {:ok, nil} end)
-      |> stub(:get, fn rate ->
-        case rate do
-          ^events_per_second_rate ->
-            {:ok, %RateCounter{avg: tenant.max_events_per_second + 1}}
-
-          _ ->
-            {:ok, %RateCounter{avg: 0}}
-        end
-      end)
-
-      sub_topic = "room:rate-limited"
-      event = "message"
-
-      conn =
-        conn
-        |> put_req_header("content-type", "application/json")
-        |> post(Routes.broadcast_single_path(conn, :broadcast, sub_topic, event), %{"data" => "test"})
-
-      assert conn.status == 429
-    end
-  end
-
   describe "Private broadcast authorization" do
     setup %{conn: conn, tenant: tenant} do
       jwt_secret = Crypto.decrypt!(tenant.jwt_secret)
@@ -735,7 +703,7 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
         |> post(Routes.broadcast_single_path(conn, :broadcast, "private:room", "evt") <> "?private=true", %{"a" => 1})
 
       assert conn.status == 422
-      assert Jason.decode!(conn.resp_body)["message"] == "Tenant database connection initializing"
+      assert Jason.decode!(conn.resp_body)["message"] == "Tenant database initializing"
     end
 
     test "returns 422 when tenant database has too many connections", %{conn: conn, tenant: tenant} do

@@ -4,9 +4,9 @@ defmodule RealtimeWeb.BroadcastController do
   require Logger
 
   alias Realtime.Tenants.BatchBroadcast
+  alias RealtimeWeb.ErrorCatalog
   alias RealtimeWeb.OpenApiSchemas.EmptyResponse
   alias RealtimeWeb.OpenApiSchemas.TenantBatchParams
-  alias RealtimeWeb.OpenApiSchemas.TooManyRequestsResponse
   alias RealtimeWeb.OpenApiSchemas.UnprocessableEntityResponse
   alias RealtimeWeb.RequestMetrics
 
@@ -28,17 +28,32 @@ defmodule RealtimeWeb.BroadcastController do
     responses: %{
       202 => EmptyResponse.response(),
       403 => EmptyResponse.response(),
-      422 => UnprocessableEntityResponse.response(),
-      429 => TooManyRequestsResponse.response()
+      422 => UnprocessableEntityResponse.response()
     }
   )
 
   def broadcast(%{assigns: %{tenant: tenant}} = conn, attrs) do
-    result =
-      RequestMetrics.track(:broadcast, :http, tenant.external_id, fn ->
-        BatchBroadcast.broadcast(conn, tenant, attrs)
-      end)
-
-    with :ok <- result, do: send_resp(conn, :accepted, "")
+    with :ok <- handle_broadcast(conn, tenant, attrs), do: send_resp(conn, :accepted, "")
   end
+
+  # Records one outcome for each message. RealtimeWeb.FallbackController replies to an error.
+  defp handle_broadcast(conn, tenant, attrs) do
+    case BatchBroadcast.broadcast(conn, tenant, attrs) do
+      {:ok, results} ->
+        Enum.each(results, &record(tenant, &1))
+
+      {:error, error, results} ->
+        Enum.each(results, &record(tenant, &1))
+        {:error, ErrorCatalog.lookup(error)}
+    end
+  catch
+    class, reason ->
+      RequestMetrics.record(:broadcast, :http, tenant.external_id, {:internal_failure, class})
+      :erlang.raise(class, reason, __STACKTRACE__)
+  end
+
+  defp record(tenant, :ok), do: RequestMetrics.record(:broadcast, :http, tenant.external_id, :success)
+
+  defp record(tenant, error),
+    do: RequestMetrics.record(:broadcast, :http, tenant.external_id, ErrorCatalog.lookup(error))
 end

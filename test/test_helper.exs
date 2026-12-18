@@ -47,12 +47,6 @@ Postgrex.query!(pg_conn, "SELECT 1 AS #{probe_marker}", [])
     ["%#{probe_marker}%"]
   )
 
-# `realtime.broadcast_changes(..., NEW record, OLD record, ...)` (introduced in commit 2922658c)
-# called from a trigger via `PERFORM` fails on PG <= 14.5
-requires_pg_140006 = if pg_version_num < 140_006, do: :requires_pg_140006
-
-requires_pg_150000 = if pg_version_num < 150_000, do: :requires_pg_150000
-
 # On the 15.1 image (supabase/postgres:15.1.0.1) the pg_net 0.6 worker never accepts the
 # ProcSignalBarrier that DROP DATABASE waits on, so pg-delta's shadow database cleanup hangs.
 # The stuck DROP holds an xid, which blocks logical replication slot creation for every later
@@ -81,8 +75,11 @@ exclude =
   Enum.reject(
     [
       :failing,
-      requires_pg_140006,
-      requires_pg_150000,
+      # Phoenix.PubSubTest (shared adapter suite) asserts the PG2 worker names in :persistent_term.
+      # Realtime.GenRpcPubSub names its workers differently. Realtime.GenRpcPubSubTest has its own
+      # copies of these two tests with our names.
+      {:test, "test PubSub pool size can be configured separately from the Registry partitions"},
+      {:test, "test Registry partitions are configured with the same pool size as PubSub if not specified"},
       requires_pgdelta_shadow_cleanup,
       requires_supautils_policy_grants,
       requires_no_supautils_policy_grants,
@@ -238,6 +235,7 @@ Mimic.copy(Realtime.FeatureFlags)
 Mimic.copy(Realtime.GenCounter)
 Mimic.copy(Realtime.GenRpc)
 Mimic.copy(Realtime.Nodes)
+Mimic.copy(Realtime.Presence)
 Mimic.copy(Realtime.Presence.Comparison)
 Mimic.copy(Realtime.Presence.PhoenixBackend)
 Mimic.copy(Realtime.Presence.Rollcall)
@@ -257,6 +255,7 @@ Mimic.copy(Realtime.Tenants.PolicyEvalEnv)
 Mimic.copy(Realtime.Tenants.PolicyEvalLoader)
 Mimic.copy(Realtime.UsersCounter)
 Mimic.copy(RealtimeWeb.ChannelsAuthorization)
+Mimic.copy(RealtimeWeb.ErrorCatalog)
 Mimic.copy(RealtimeWeb.Presence)
 Mimic.copy(RealtimeWeb.Endpoint)
 Mimic.copy(RealtimeWeb.JwtVerification)

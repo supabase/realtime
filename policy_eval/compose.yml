@@ -16,14 +16,6 @@ x-postgres: &postgres
     retries: 30
 
 services:
-  postgres14:
-    <<: *postgres
-    image: postgres:14
-    ports:
-      - "5414:5432"
-    environment:
-      POSTGRES_PASSWORD: postgres
-
   postgres15:
     <<: *postgres
     image: postgres:15

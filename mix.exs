@@ -4,7 +4,7 @@ defmodule Realtime.MixProject do
   def project do
     [
       app: :realtime,
-      version: "2.190.3",
+      version: "2.191.1",
       elixir: "~> 1.19",
       elixirc_paths: elixirc_paths(Mix.env()),
       compilers: [:phoenix_live_view] ++ Mix.compilers(),
@@ -16,11 +16,7 @@ defmodule Realtime.MixProject do
       test_coverage: [tool: ExCoveralls],
       hex: [
         # Can be overridden via `HEX_COOLDOWN=0d` should you want to, see DEVELOPERS.md#dependency-cooldown
-        cooldown: "7d",
-        # CVE-2026-129344: Realtime dispatches broadcasts with its own MessageDispatcher, not Phoenix's.
-        # It does not send binary UserBroadcasts to V1 clients and contains encode errors per subscriber.
-        # See "dispatches binary UserBroadcast to V1 & V2 Serializers" in message_dispatcher_test.exs.
-        ignore_advisories: ["CVE-2026-128361", "CVE-2026-129344"]
+        cooldown: "7d"
       ],
       releases: [
         realtime: [
@@ -124,7 +120,7 @@ defmodule Realtime.MixProject do
       {:opentelemetry_phoenix, "~> 2.0"},
       {:opentelemetry_cowboy, "~> 1.0"},
       {:opentelemetry_ecto, "~> 1.2"},
-      {:gen_rpc, git: "https://github.com/emqx/gen_rpc.git", tag: "4.0.3"},
+      {:gen_rpc, git: "https://github.com/emqx/gen_rpc.git", tag: "4.0.5"},
       # gen_rpc uses a git dependency
       {:snabbkaffe, "~> 1.0", override: true},
       {:req, "~> 0.7.4"},

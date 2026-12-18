@@ -16,6 +16,9 @@ defmodule Realtime.GenRpcPubSub.WorkerTest do
   @presence_replication_event [:realtime, :presence, :replication, :received]
   @view_hash "vh"
   @relay_key 4242
+  # The first push in the VM loads modules on demand, which can exceed the default 100ms wait
+  # while test files still compile (esp. on CI)
+  @first_push_timeout to_timeout(second: 5)
 
   setup do
     worker = start_link_supervised!({Worker, {Realtime.PubSub, __MODULE__}})
@@ -35,8 +38,8 @@ defmodule Realtime.GenRpcPubSub.WorkerTest do
       tenant_id = "worker-#{System.unique_integer([:positive])}"
       topic = "#{@topic}-#{tenant_id}"
 
-      meta =
-        RealtimeWeb.RealtimeChannel.MessageDispatcher.fastlane_metadata(
+      sender =
+        RealtimeWeb.RealtimeChannel.FastlaneSender.sender(
           self(),
           Phoenix.Socket.V1.JSONSerializer,
           topic,
@@ -44,14 +47,15 @@ defmodule Realtime.GenRpcPubSub.WorkerTest do
           tenant_id
         )
 
-      {:ok, _} = Registry.register(Realtime.PubSub, topic, meta)
+      :ok = Phoenix.PubSub.subscribe(Realtime.PubSub, topic, sender: sender)
+
       ref = :telemetry_test.attach_event_handlers(self(), [Realtime.Broadcast.Metrics.latency_event()])
 
       broadcast = %Phoenix.Socket.Broadcast{topic: topic, event: "e", payload: %{}}
       message = {:tb, tenant_id, {:delivery_stamp, System.system_time(:microsecond), :"other@127.0.0.2", broadcast}}
-      send(worker, Worker.forward_to_local(topic, message, RealtimeWeb.RealtimeChannel.MessageDispatcher))
+      send(worker, Worker.forward_to_local(topic, message, Phoenix.PubSub))
 
-      assert_receive {:socket_push, :text, _}
+      assert_receive {:socket_push, :text, _}, @first_push_timeout
       assert_receive {[:realtime, :broadcast, :delivery, :latency], ^ref, _, %{tenant: ^tenant_id, origin: :remote}}
     end
   end
@@ -365,18 +369,20 @@ defmodule Realtime.GenRpcPubSub.WorkerTest do
       expect(Muster, :router, fn _scope, ^tenant_id -> {:ok, node()} end)
       expect(Muster, :targets, fn _scope, ^tenant_id, @view_hash -> {:ok, [node()]} end)
 
-      send(worker, Worker.route(tenant_id, topic, message, Phoenix.PubSub, :node_origin, @view_hash, @relay_key))
+      route = Worker.route(tenant_id, topic, message, Phoenix.PubSub, :node_origin, @view_hash, @relay_key)
+      send(worker, route)
 
-      size = :erlang.external_size(Worker.forward_to_local(topic, message, Phoenix.PubSub))
+      size = :erlang.external_size(route)
 
       assert_receive {@presence_replication_event, ^ref, %{size: ^size}, %{implementation: "rollcall"}}
       refute_receive {@presence_replication_event, ^ref, _, _}
     end
 
-    # A remote target counts the message when its own worker receives the :ftl.
-    test "does not measure a Rollcall heartbeat when the router is not a target", %{worker: worker} do
+    # The :route crossed the network, so the router counts it even when it only relays.
+    test "measures a Rollcall heartbeat when the router is not a target", %{worker: worker, ref: fanout_ref} do
       tenant_id = "routed-presence-#{System.unique_integer([:positive])}"
       topic = "rollcall:#{tenant_id}"
+      message = {:tb, tenant_id, :heartbeat}
       ref = :telemetry_test.attach_event_handlers(self(), [@presence_replication_event])
 
       expect(Muster, :router, fn _scope, ^tenant_id -> {:ok, node()} end)
@@ -386,21 +392,14 @@ defmodule Realtime.GenRpcPubSub.WorkerTest do
         :ok
       end)
 
-      send(
-        worker,
-        Worker.route(
-          tenant_id,
-          topic,
-          {:tb, tenant_id, :heartbeat},
-          Phoenix.PubSub,
-          :node_origin,
-          @view_hash,
-          @relay_key
-        )
-      )
+      route = Worker.route(tenant_id, topic, message, Phoenix.PubSub, :node_origin, @view_hash, @relay_key)
+      send(worker, route)
 
-      :sys.get_state(worker)
-      refute_received {@presence_replication_event, ^ref, _, _}
+      size = :erlang.external_size(route)
+
+      assert_receive {@presence_replication_event, ^ref, %{size: ^size}, %{implementation: "rollcall"}}
+      assert_receive {@fanout_event, ^fanout_ref, %{local_tenant_users: 0}, %{tenant: ^tenant_id, hit: false}}
+      refute_receive {@presence_replication_event, ^ref, _, _}
     end
   end
 
@@ -560,18 +559,20 @@ defmodule Realtime.GenRpcPubSub.WorkerTest do
       expect(Muster, :router, fn _scope, ^tenant_id -> {:ok, node()} end)
       expect(Muster, :targets, fn _scope, ^tenant_id, @view_hash -> {:ok, [node()]} end)
 
-      send(worker, Worker.route_region(topic, tenant_id, message, Phoenix.PubSub, @view_hash, @relay_key))
+      route_region = Worker.route_region(topic, tenant_id, message, Phoenix.PubSub, @view_hash, @relay_key)
+      send(worker, route_region)
 
-      size = :erlang.external_size(Worker.forward_to_local(topic, message, Phoenix.PubSub))
+      size = :erlang.external_size(route_region)
 
       assert_receive {@presence_replication_event, ^ref, %{size: ^size}, %{implementation: "rollcall"}}
       refute_receive {@presence_replication_event, ^ref, _, _}
     end
 
-    # A remote target counts the message when its own worker receives the :ftl.
-    test "does not measure a Rollcall heartbeat when the router is not a target", %{worker: worker} do
+    # The :route_region crossed the network, so the router counts it even when it only relays.
+    test "measures a Rollcall heartbeat when the router is not a target", %{worker: worker, ref: fanout_ref} do
       tenant_id = "routed-region-presence-#{System.unique_integer([:positive])}"
       topic = "rollcall:#{tenant_id}"
+      message = {:tb, tenant_id, :heartbeat}
       ref = :telemetry_test.attach_event_handlers(self(), [@presence_replication_event])
 
       expect(Muster, :router, fn _scope, ^tenant_id -> {:ok, node()} end)
@@ -581,13 +582,14 @@ defmodule Realtime.GenRpcPubSub.WorkerTest do
         :ok
       end)
 
-      send(
-        worker,
-        Worker.route_region(topic, tenant_id, {:tb, tenant_id, :heartbeat}, Phoenix.PubSub, @view_hash, @relay_key)
-      )
+      route_region = Worker.route_region(topic, tenant_id, message, Phoenix.PubSub, @view_hash, @relay_key)
+      send(worker, route_region)
 
-      :sys.get_state(worker)
-      refute_received {@presence_replication_event, ^ref, _, _}
+      size = :erlang.external_size(route_region)
+
+      assert_receive {@presence_replication_event, ^ref, %{size: ^size}, %{implementation: "rollcall"}}
+      assert_receive {@fanout_event, ^fanout_ref, %{local_tenant_users: 0}, %{tenant: ^tenant_id, hit: false}}
+      refute_receive {@presence_replication_event, ^ref, _, _}
     end
   end
 end

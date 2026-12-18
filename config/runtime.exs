@@ -10,7 +10,7 @@ api_token_blocklist = Env.get_list("API_TOKEN_BLOCKLIST", [])
 app_name = System.get_env("APP_NAME", "")
 broadcast_persistence_flush_interval_ms = Env.get_integer("BROADCAST_PERSISTENCE_FLUSH_INTERVAL_MS", 10)
 broadcast_pool_size = Env.get_integer("BROADCAST_POOL_SIZE", 10)
-broadcast_replay_max_messages = Env.get_integer("BROADCAST_REPLAY_MAX_MESSAGES", 200)
+broadcast_replay_max_messages = Env.get_integer("BROADCAST_REPLAY_MAX_MESSAGES", 100)
 channel_error_backoff_ms = Env.get_integer("CHANNEL_ERROR_BACKOFF_MS", to_timeout(second: 5))
 client_broadcasts_burst = Env.get_integer("CLIENT_BROADCASTS_BURST", 1_000)
 client_broadcasts_per_second = Env.get_integer("CLIENT_BROADCASTS_PER_SECOND", 100)
@@ -24,6 +24,7 @@ client_persisted_broadcasts_per_second =
 
 client_presence_max_calls = Env.get_integer("CLIENT_PRESENCE_MAX_CALLS", 5)
 client_presence_window_ms = Env.get_integer("CLIENT_PRESENCE_WINDOW_MS", 30_000)
+presence_key_max_bytes = Env.get_integer("PRESENCE_KEY_MAX_BYTES", 1024)
 access_token_throttle_ms = Env.get_integer("ACCESS_TOKEN_THROTTLE_MS", to_timeout(second: 10))
 connect_error_backoff_ms = Env.get_integer("CONNECT_ERROR_BACKOFF_MS", to_timeout(second: 2))
 connect_partition_slots = Env.get_integer("CONNECT_PARTITION_SLOTS", System.schedulers_online() * 2)
@@ -139,6 +140,7 @@ max_gen_rpc_clients = Env.get_integer("MAX_GEN_RPC_CLIENTS", 5)
 max_gen_rpc_call_clients = Env.get_integer("MAX_GEN_RPC_CALL_CLIENTS", 1)
 measure_traffic_interval_in_ms = Env.get_integer("MEASURE_TRAFFIC_INTERVAL_IN_MS", to_timeout(second: 10))
 metrics_cleaner_schedule_timer_in_ms = Env.get_integer("METRICS_CLEANER_SCHEDULE_TIMER_IN_MS", to_timeout(minute: 30))
+metrics_storage_tables = Env.get_integer("METRICS_STORAGE_TABLES", System.schedulers_online())
 metrics_pusher_auth = System.get_env("METRICS_PUSHER_AUTH")
 metrics_pusher_compress = Env.get_boolean("METRICS_PUSHER_COMPRESS", true)
 metrics_pusher_enabled = Env.get_boolean("METRICS_PUSHER_ENABLED", false)
@@ -316,6 +318,7 @@ config :realtime,
   tenant_max_events_per_second: tenant_max_events_per_second,
   tenant_max_joins_per_second: tenant_max_joins_per_second,
   metrics_cleaner_schedule_timer_in_ms: metrics_cleaner_schedule_timer_in_ms,
+  metrics_storage_tables: metrics_storage_tables,
   metrics_rpc_timeout: metrics_rpc_timeout_in_ms,
   tenant_cache_expiration: tenant_cache_expiration_in_ms,
   policy_eval_snapshot_cache_expiration: policy_eval_snapshot_cache_expiration_in_ms,
@@ -341,6 +344,7 @@ config :realtime,
     max_calls: client_presence_max_calls,
     window_ms: client_presence_window_ms
   ],
+  presence_key_max_bytes: presence_key_max_bytes,
   log_throttle_janitor_interval_ms: log_throttle_janitor_interval_in_ms,
   disable_healthcheck_logging: disable_healthcheck_logging,
   metrics_pusher_enabled: metrics_pusher_enabled,
@@ -676,7 +680,9 @@ end
 if config_env() != :test do
   case dashboard_auth do
     "zta" ->
-      config :realtime, dashboard_auth: :zta
+      config :realtime,
+        dashboard_auth: :zta,
+        dashboard_zta_audiences: System.fetch_env!("CF_ACCESS_AUD") |> String.split(",", trim: true)
 
     _ ->
       config :realtime,
