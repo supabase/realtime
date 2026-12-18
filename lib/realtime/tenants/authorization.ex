@@ -17,16 +17,17 @@ defmodule Realtime.Tenants.Authorization do
   alias Realtime.Api.Message
   alias Realtime.Api.Tenant
   alias Realtime.Database
-  alias Realtime.FeatureFlags
   alias Realtime.GenCounter
   alias Realtime.GenRpc
   alias Realtime.Tenants.Repo
   alias Realtime.Tenants.Authorization.Policies
+  alias Realtime.Tenants.PolicyEvalShadow
 
-  defstruct [:tenant_id, :topic, :headers, :jwt, :claims, :role, :sub]
+  defstruct [:tenant_id, :tenant_region, :topic, :headers, :jwt, :claims, :role, :sub]
 
   @type t :: %__MODULE__{
           :tenant_id => binary | nil,
+          :tenant_region => binary | nil,
           :topic => binary | nil,
           :claims => map,
           :headers => list({binary, binary}),
@@ -36,11 +37,14 @@ defmodule Realtime.Tenants.Authorization do
 
   @type extension :: :broadcast | :presence | :persistence
 
+  @write_extensions [:broadcast, :presence, :persistence]
+
   @doc """
   Builds a new authorization struct which will be used to retain the information required to check Policies.
 
   Requires a map with the following keys:
   * tenant_id: The tenant id
+  * tenant_region: The region of the tenant database, see `Realtime.Telemetry.tenant_region/1`. It labels the metrics of the checks
   * topic: The name of the channel being accessed taken from the request
   * headers: Request headers when the connection was made or WS was upgraded
   * claims: JWT claims
@@ -51,6 +55,7 @@ defmodule Realtime.Tenants.Authorization do
   def build_authorization_params(map) do
     %__MODULE__{
       tenant_id: Map.get(map, :tenant_id),
+      tenant_region: Map.get(map, :tenant_region),
       topic: Map.get(map, :topic),
       headers: Map.get(map, :headers),
       claims: Map.get(map, :claims),
@@ -78,9 +83,14 @@ defmodule Realtime.Tenants.Authorization do
     rate_counter = rate_counter(authorization_context.tenant_id)
 
     if rate_counter.limit.triggered == false do
-      db_conn
-      |> get_read_policies_for_connection(authorization_context, policies, opts)
-      |> handle_policies_result(rate_counter)
+      result =
+        db_conn
+        |> get_read_policies_for_connection(authorization_context, policies, opts)
+        |> handle_policies_result(rate_counter)
+
+      PolicyEvalShadow.read(db_conn, authorization_context, extensions_to_check(opts), result)
+
+      result
     else
       {:error, :increase_connection_pool}
     end
@@ -118,8 +128,11 @@ defmodule Realtime.Tenants.Authorization do
   Runs validations based on RLS policies to return policies for write policies
 
   Automatically uses RPC if the database connection is not in the same node
+
+  Accepts a single extension or a list of them. A list is probed in one transaction, which pays the
+  connection setup and `set_conn_config` once instead of once per extension.
   """
-  @spec get_write_authorizations(Policies.t(), pid(), t(), extension()) ::
+  @spec get_write_authorizations(Policies.t(), pid(), t(), extension() | [extension()]) ::
           {:ok, Policies.t()}
           | {:error, :rls_policy_error, Postgrex.Error.t()}
           | {:error, :query_canceled, Postgrex.Error.t()}
@@ -128,21 +141,32 @@ defmodule Realtime.Tenants.Authorization do
           | {:error, :tenant_database_unavailable}
           | {:error, any()}
   def get_write_authorizations(policies, db_conn, authorization_context, extension)
-      when extension in [:broadcast, :presence, :persistence] and node() == node(db_conn) do
+      when extension in @write_extensions,
+      do: get_write_authorizations(policies, db_conn, authorization_context, [extension])
+
+  def get_write_authorizations(policies, db_conn, authorization_context, extensions)
+      when is_list(extensions) and node() == node(db_conn) do
+    validate_write_extensions!(extensions)
     rate_counter = rate_counter(authorization_context.tenant_id)
 
     if rate_counter.limit.triggered == false do
-      db_conn
-      |> get_write_policies_for_connection(authorization_context, policies, extension)
-      |> handle_policies_result(rate_counter)
+      result =
+        db_conn
+        |> get_write_policies_for_connection(authorization_context, policies, extensions)
+        |> handle_policies_result(rate_counter)
+
+      PolicyEvalShadow.write(db_conn, authorization_context, extensions, result)
+
+      result
     else
       {:error, :increase_connection_pool}
     end
   end
 
   # Remote call
-  def get_write_authorizations(policies, db_conn, authorization_context, extension)
-      when extension in [:broadcast, :presence, :persistence] do
+  def get_write_authorizations(policies, db_conn, authorization_context, extensions)
+      when is_list(extensions) do
+    validate_write_extensions!(extensions)
     rate_counter = rate_counter(authorization_context.tenant_id)
 
     if rate_counter.limit.triggered == false do
@@ -150,7 +174,7 @@ defmodule Realtime.Tenants.Authorization do
              node(db_conn),
              __MODULE__,
              :get_write_authorizations,
-             [policies, db_conn, authorization_context, extension],
+             [policies, db_conn, authorization_context, extensions],
              tenant_id: authorization_context.tenant_id,
              key: authorization_context.tenant_id
            ) do
@@ -220,11 +244,11 @@ defmodule Realtime.Tenants.Authorization do
     )
   end
 
-  defp get_write_policies_for_connection(conn, authorization_context, policies, extension) do
+  defp get_write_policies_for_connection(conn, authorization_context, policies, extensions) do
     check_with_fallback(
       authorization_context,
-      fn -> write_policies_with_function(conn, authorization_context, policies, extension) end,
-      fn -> write_policies_with_transaction(conn, authorization_context, policies, extension) end
+      fn -> write_policies_with_function(conn, authorization_context, policies, extensions) end,
+      fn -> write_policies_with_transaction(conn, authorization_context, policies, extensions) end
     )
   end
 
@@ -234,27 +258,23 @@ defmodule Realtime.Tenants.Authorization do
       else: [:broadcast]
   end
 
-  # With the flag on, policies are checked by realtime.authorize in a single round trip. If calling
-  # the function itself fails, such as it not existing yet on a database still being migrated, the
-  # check is redone in a transaction. Any other error is returned as is.
+  # Policies are checked by realtime.authorize in a single round trip. If calling the function
+  # itself fails, such as it not existing yet on a database still being migrated, the check is
+  # redone in a transaction. Any other error is returned as is.
   defp check_with_fallback(authorization_context, function_check, transaction_check) do
     %__MODULE__{tenant_id: tenant_id} = authorization_context
 
-    if FeatureFlags.enabled?("use_authorize_function", tenant_id) do
-      case function_check.() do
-        {:error, reason} = error ->
-          if fallback?(reason) do
-            log_warning("AuthorizeFunctionFallback", reason, project: tenant_id, external_id: tenant_id)
-            transaction_check.()
-          else
-            error
-          end
+    case function_check.() do
+      {:error, reason} = error ->
+        if fallback?(reason) do
+          log_warning("AuthorizeFunctionFallback", reason, project: tenant_id, external_id: tenant_id)
+          transaction_check.()
+        else
+          error
+        end
 
-        result ->
-          result
-      end
-    else
-      transaction_check.()
+      result ->
+        result
     end
   end
 
@@ -287,12 +307,14 @@ defmodule Realtime.Tenants.Authorization do
     # (false) apart from "not checked yet" (nil).
     case authorize(conn, authorization_context, extensions, [], telemetry) do
       {:ok, {read_allowed, []}} when length(read_allowed) == length(extensions) ->
-        {:ok,
-         extensions
-         |> Enum.zip(read_allowed)
-         |> Enum.reduce(policies, fn {extension, allowed}, acc ->
-           Policies.update_policies(acc, extension, :read, allowed)
-         end)}
+        policies =
+          extensions
+          |> Enum.zip(read_allowed)
+          |> Enum.reduce(policies, fn {extension, allowed?}, acc ->
+            Policies.update_policies(acc, extension, :read, allowed?)
+          end)
+
+        {:ok, policies}
 
       {:ok, unexpected} ->
         {:error, {:unexpected_result, unexpected}}
@@ -302,19 +324,32 @@ defmodule Realtime.Tenants.Authorization do
     end
   end
 
-  defp write_policies_with_function(conn, authorization_context, policies, extension) do
+  defp write_policies_with_function(conn, authorization_context, policies, extensions) do
     telemetry = [:realtime, :tenants, :write_authorization_check]
 
-    case authorize(conn, authorization_context, [], [extension], telemetry) do
-      {:ok, {[], [allowed]}} -> {:ok, update_write_policy(policies, extension, allowed)}
-      {:ok, unexpected} -> {:error, {:unexpected_result, unexpected}}
-      error -> error
+    case authorize(conn, authorization_context, [], extensions, telemetry) do
+      {:ok, {[], write_allowed}} when length(write_allowed) == length(extensions) ->
+        policies =
+          extensions
+          |> Enum.zip(write_allowed)
+          |> Enum.reduce(policies, fn {extension, allowed?}, acc ->
+            update_write_policy(acc, extension, allowed?)
+          end)
+
+        {:ok, policies}
+
+      {:ok, unexpected} ->
+        {:error, {:unexpected_result, unexpected}}
+
+      error ->
+        error
     end
   end
 
   defp authorize(conn, authorization_context, read_extensions, write_extensions, telemetry) do
     %__MODULE__{
       tenant_id: tenant_id,
+      tenant_region: tenant_region,
       topic: topic,
       headers: headers,
       claims: claims,
@@ -322,7 +357,13 @@ defmodule Realtime.Tenants.Authorization do
       sub: sub
     } = authorization_context
 
-    opts = [telemetry: telemetry, tenant_id: tenant_id, cache_statement: "realtime_authorize"]
+    opts = [
+      telemetry: telemetry,
+      tenant_id: tenant_id,
+      tenant_region: tenant_region,
+      cache_statement: "realtime_authorize"
+    ]
+
     metadata = [project: tenant_id, external_id: tenant_id, tenant_id: tenant_id]
 
     with {:ok, claims} <- Jason.encode(claims),
@@ -383,8 +424,14 @@ defmodule Realtime.Tenants.Authorization do
   end
 
   defp read_policies_with_transaction(conn, authorization_context, policies, extensions) do
-    tenant_id = authorization_context.tenant_id
-    opts = [telemetry: [:realtime, :tenants, :read_authorization_check], tenant_id: tenant_id]
+    %__MODULE__{tenant_id: tenant_id, tenant_region: tenant_region} = authorization_context
+
+    opts = [
+      telemetry: [:realtime, :tenants, :read_authorization_check],
+      tenant_id: tenant_id,
+      tenant_region: tenant_region
+    ]
+
     metadata = [project: tenant_id, external_id: tenant_id, tenant_id: tenant_id]
 
     Database.transaction(
@@ -420,9 +467,15 @@ defmodule Realtime.Tenants.Authorization do
     )
   end
 
-  defp write_policies_with_transaction(conn, authorization_context, policies, extension) do
-    tenant_id = authorization_context.tenant_id
-    opts = [telemetry: [:realtime, :tenants, :write_authorization_check], tenant_id: tenant_id]
+  defp write_policies_with_transaction(conn, authorization_context, policies, extensions) do
+    %__MODULE__{tenant_id: tenant_id, tenant_region: tenant_region} = authorization_context
+
+    opts = [
+      telemetry: [:realtime, :tenants, :write_authorization_check],
+      tenant_id: tenant_id,
+      tenant_region: tenant_region
+    ]
+
     metadata = [project: tenant_id, external_id: tenant_id]
 
     Database.transaction(
@@ -430,7 +483,17 @@ defmodule Realtime.Tenants.Authorization do
       fn transaction_conn ->
         set_conn_config(transaction_conn, authorization_context)
 
-        with {:ok, policies} <- check_write_policy(transaction_conn, authorization_context, extension, policies) do
+        # Each extension gets its own savepoint insert, so a denial rolls back only that probe and
+        # the remaining extensions still get an answer.
+        result =
+          Enum.reduce_while(extensions, {:ok, policies}, fn extension, {:ok, acc} ->
+            case check_write_policy(transaction_conn, authorization_context, extension, acc) do
+              {:ok, policies} -> {:cont, {:ok, policies}}
+              {:error, reason} -> {:halt, {:error, reason}}
+            end
+          end)
+
+        with {:ok, policies} <- result do
           Postgrex.query!(transaction_conn, "ROLLBACK AND CHAIN", [])
           policies
         else
@@ -475,10 +538,24 @@ defmodule Realtime.Tenants.Authorization do
     end
   end
 
+  defp validate_write_extensions!([] = _extensions) do
+    raise ArgumentError, "expected at least one of #{inspect(@write_extensions)}"
+  end
+
+  defp validate_write_extensions!(extensions) do
+    case Enum.reject(extensions, &(&1 in @write_extensions)) do
+      [] ->
+        :ok
+
+      unknown ->
+        raise ArgumentError, "unknown write extensions #{inspect(unknown)}, expected #{inspect(@write_extensions)}"
+    end
+  end
+
   defp update_write_policy(policies, :persistence, value),
     do: Policies.update_policies(policies, :broadcast, :persist, value)
 
-  defp update_write_policy(policies, extension, value),
+  defp update_write_policy(policies, extension, value) when extension in @write_extensions,
     do: Policies.update_policies(policies, extension, :write, value)
 
   defp rate_counter(tenant_id) do

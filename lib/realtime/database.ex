@@ -271,7 +271,7 @@ defmodule Realtime.Database do
   def default_ssl_param(_), do: true
 
   @doc """
-  Runs database transaction in local node or against a target node withing a Postgrex transaction
+  Runs database transaction in local node or against a target node within a Postgrex transaction
   """
   @spec transaction(pid | DBConnection.t(), fun(), keyword(), keyword()) :: {:ok, any()} | {:error, any()}
   def transaction(db_conn, func, opts \\ [], metadata \\ [])
@@ -297,16 +297,16 @@ defmodule Realtime.Database do
     telemetry = Keyword.get(opts, :telemetry, nil)
 
     if telemetry do
-      tenant_id = Keyword.get(opts, :tenant_id, nil)
+      tenant_metadata = Telemetry.tenant_metadata(Keyword.get(opts, :tenant_id), Keyword.get(opts, :tenant_region))
       {latency, value} = :timer.tc(Postgrex, :transaction, [db_conn, func, opts], :millisecond)
-      Telemetry.execute(telemetry, %{latency: latency}, %{tenant: tenant_id})
+      Telemetry.execute(telemetry, %{latency: latency}, tenant_metadata)
       value
     else
       Postgrex.transaction(db_conn, func, opts)
     end
   rescue
     e ->
-      log_error("ErrorExecutingTransaction", e, metadata)
+      log_transaction_error(e, opts, metadata)
       {:error, e}
   catch
     :exit, reason ->
@@ -314,11 +314,25 @@ defmodule Realtime.Database do
       {:error, {:exit, reason}}
   end
 
+  # A connection-unavailable error is the expected cost of passing queue: false, not a bug: the
+  # caller explicitly chose not to wait for one. Worth a lower-severity log (it's exactly the
+  # breadcrumb to find when something's quietly using the fallback too often), but not :error,
+  # which this isn't for a caller who opted into it.
+  defp log_transaction_error(%DBConnection.ConnectionError{} = e, opts, metadata) do
+    if Keyword.get(opts, :queue) == false do
+      log_warning("ErrorExecutingTransaction", e, metadata)
+    else
+      log_error("ErrorExecutingTransaction", e, metadata)
+    end
+  end
+
+  defp log_transaction_error(e, _opts, metadata), do: log_error("ErrorExecutingTransaction", e, metadata)
+
   @doc """
   Runs a single query on a local connection, without the round trips a transaction adds.
 
   Mirrors `transaction/4`: with a `:telemetry` event in `opts` it emits the query latency for
-  `:tenant_id`, and a raised error or an exit comes back as an error tuple. The remaining opts go
+  `:tenant_id` and `:tenant_region`, and a raised error or an exit comes back as an error tuple. The remaining opts go
   to `Postgrex.query/4`.
   """
   @spec query(DBConnection.conn(), iodata(), list(), keyword(), keyword()) ::
@@ -326,10 +340,11 @@ defmodule Realtime.Database do
   def query(db_conn, statement, params, opts \\ [], metadata \\ []) do
     {telemetry, opts} = Keyword.pop(opts, :telemetry)
     {tenant_id, opts} = Keyword.pop(opts, :tenant_id)
+    {tenant_region, opts} = Keyword.pop(opts, :tenant_region)
 
     if telemetry do
       {latency, value} = :timer.tc(Postgrex, :query, [db_conn, statement, params, opts], :millisecond)
-      Telemetry.execute(telemetry, %{latency: latency}, %{tenant: tenant_id})
+      Telemetry.execute(telemetry, %{latency: latency}, Telemetry.tenant_metadata(tenant_id, tenant_region))
       value
     else
       Postgrex.query(db_conn, statement, params, opts)

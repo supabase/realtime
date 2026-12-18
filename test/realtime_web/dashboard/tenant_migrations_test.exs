@@ -32,6 +32,9 @@ defmodule RealtimeWeb.Dashboard.TenantMigrationsTest do
     assert has_element?(view, "button[type=submit]", "Lookup")
   end
 
+  # Looking up a tenant starts pg-delta against its database, so those tests carry
+  # :requires_pgdelta_shadow_cleanup like the run_pgdelta/1 and apply_pgdelta/2 ones.
+  @tag :requires_pgdelta_shadow_cleanup
   test "shows schema_migrations for valid external_id via URL param", %{conn: conn, tenant: tenant} do
     {:ok, view, _html} = live(conn, "/admin/dashboard/tenant_migrations?external_id=#{tenant.external_id}")
 
@@ -40,6 +43,7 @@ defmodule RealtimeWeb.Dashboard.TenantMigrationsTest do
     assert has_element?(view, "th", "inserted_at")
   end
 
+  @tag :requires_pgdelta_shadow_cleanup
   test "shows schema_migrations for valid external_id via form submit", %{conn: conn, tenant: tenant} do
     {:ok, view, _html} = live(conn, "/admin/dashboard/tenant_migrations")
 
@@ -67,6 +71,7 @@ defmodule RealtimeWeb.Dashboard.TenantMigrationsTest do
     assert has_element?(view, "p.text-danger", "Tenant not found")
   end
 
+  @tag :requires_pgdelta_shadow_cleanup
   test "renders the pg-delta section header", %{conn: conn, tenant: tenant} do
     {:ok, view, _html} = live(conn, "/admin/dashboard/tenant_migrations?external_id=#{tenant.external_id}")
 
@@ -76,6 +81,8 @@ defmodule RealtimeWeb.Dashboard.TenantMigrationsTest do
   @pgdelta_running ~s([data-test-id="pgdelta-running"])
 
   describe "shadow database provisioning" do
+    @describetag :requires_pgdelta_shadow_cleanup
+
     test "pg-delta starts on the live mount, not on the dead render", %{conn: conn, tenant: tenant} do
       conn = get(conn, "/admin/dashboard/tenant_migrations?external_id=#{tenant.external_id}")
 
@@ -107,6 +114,7 @@ defmodule RealtimeWeb.Dashboard.TenantMigrationsTest do
     Realtime.TaskSupervisor |> Task.Supervisor.children() |> length()
   end
 
+  @tag :requires_pgdelta_shadow_cleanup
   test "shows 0 rows instead of an error when realtime.schema_migrations is missing", %{conn: conn, tenant: tenant} do
     {:ok, settings} = Database.from_tenant(tenant, "realtime_test", :stop)
     {:ok, admin_conn} = Database.connect_db(%{settings | username: "supabase_admin", pool_size: 1})
@@ -188,9 +196,9 @@ defmodule RealtimeWeb.Dashboard.TenantMigrationsTest do
   end
 
   describe "run_pgdelta/1" do
-    # The 15.1.0.1 image is excluded because its pg_net 0.6 worker never accepts the
-    # ProcSignalBarrier, so pg-delta's DROP DATABASE ... WITH (FORCE) shadow cleanup hangs.
-    @describetag :requires_supautils_policy_grants
+    @describetag :requires_pgdelta_shadow_cleanup
+    # pg-delta creates its shadow database with CREATE DATABASE, which poolers reject
+    @describetag :requires_direct_connection
     setup %{tenant: tenant} do
       {:ok, settings} = Database.from_tenant(tenant, "realtime_test", :stop)
       settings = %{settings | pool_size: 1}
@@ -207,7 +215,7 @@ defmodule RealtimeWeb.Dashboard.TenantMigrationsTest do
       settings: settings,
       admin_conn: admin_conn
     } do
-      Postgrex.query!(admin_conn, "DROP INDEX realtime.messages_inserted_at_topic_index", [])
+      Postgrex.query!(admin_conn, "DROP INDEX realtime.messages_replay_index", [])
       Postgrex.query!(admin_conn, "ALTER TABLE realtime.messages OWNER TO postgres", [])
       Postgrex.query!(admin_conn, "ALTER TABLE realtime.subscription ADD COLUMN rogue_col text", [])
       Postgrex.query!(admin_conn, "CREATE POLICY customer_policy ON realtime.messages FOR SELECT USING (true)", [])
@@ -215,7 +223,7 @@ defmodule RealtimeWeb.Dashboard.TenantMigrationsTest do
       assert {:ok, %{status: :changes, sql: sql, plan: plan, destructive: destructive}} =
                TenantMigrations.run_pgdelta(settings)
 
-      assert sql =~ "CREATE INDEX messages_inserted_at_topic_index"
+      assert sql =~ "CREATE INDEX messages_replay_index"
       assert sql =~ ~s(ALTER TABLE "realtime"."messages" OWNER TO "supabase_realtime_admin")
       assert sql =~ ~s(ALTER TABLE "realtime"."subscription" DROP COLUMN "rogue_col")
       refute sql =~ "customer_policy"
@@ -285,11 +293,11 @@ defmodule RealtimeWeb.Dashboard.TenantMigrationsTest do
 
       Postgrex.query!(admin_conn, "GRANT USAGE ON SCHEMA realtime TO customer_role", [])
       Postgrex.query!(admin_conn, "GRANT SELECT, INSERT ON realtime.messages TO customer_role", [])
-      Postgrex.query!(admin_conn, "DROP INDEX realtime.messages_inserted_at_topic_index", [])
+      Postgrex.query!(admin_conn, "DROP INDEX realtime.messages_replay_index", [])
 
       assert {:ok, %{status: :changes, sql: sql, plan: plan}} = TenantMigrations.run_pgdelta(settings)
 
-      assert sql =~ "CREATE INDEX messages_inserted_at_topic_index"
+      assert sql =~ "CREATE INDEX messages_replay_index"
       refute sql =~ "customer_role"
 
       assert :ok = TenantMigrations.apply_pgdelta(tenant, plan)
@@ -346,9 +354,9 @@ defmodule RealtimeWeb.Dashboard.TenantMigrationsTest do
   end
 
   describe "apply_pgdelta/2" do
-    # The 15.1.0.1 image is excluded because its pg_net 0.6 worker never accepts the
-    # ProcSignalBarrier, so pg-delta's DROP DATABASE ... WITH (FORCE) shadow cleanup hangs.
-    @describetag :requires_supautils_policy_grants
+    @describetag :requires_pgdelta_shadow_cleanup
+    # pg-delta creates its shadow database with CREATE DATABASE, which poolers reject
+    @describetag :requires_direct_connection
     setup %{tenant: tenant} do
       {:ok, settings} = Database.from_tenant(tenant, "realtime_test", :stop)
       settings = %{settings | pool_size: 1}
@@ -362,7 +370,7 @@ defmodule RealtimeWeb.Dashboard.TenantMigrationsTest do
       settings: settings,
       admin_conn: admin_conn
     } do
-      Postgrex.query!(admin_conn, "DROP INDEX realtime.messages_inserted_at_topic_index", [])
+      Postgrex.query!(admin_conn, "DROP INDEX realtime.messages_replay_index", [])
       Postgrex.query!(admin_conn, "ALTER TABLE realtime.messages OWNER TO postgres", [])
       Postgrex.query!(admin_conn, "CREATE POLICY customer_policy ON realtime.messages FOR SELECT USING (true)", [])
       Postgrex.query!(admin_conn, "COMMENT ON POLICY customer_policy ON realtime.messages IS 'customer note'", [])
@@ -521,7 +529,7 @@ defmodule RealtimeWeb.Dashboard.TenantMigrationsTest do
 
   defp drift_messages(conn) do
     Postgrex.query!(conn, "ALTER TABLE realtime.messages ADD COLUMN rogue_col text", [])
-    Postgrex.query!(conn, "DROP INDEX realtime.messages_inserted_at_topic_index", [])
+    Postgrex.query!(conn, "DROP INDEX realtime.messages_replay_index", [])
   end
 
   defp messages_policies(conn) do
