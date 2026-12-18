@@ -13,6 +13,8 @@ defmodule RealtimeWeb.RouterTest do
 
         assert conn.status == 200
         assert get_resp_header(conn, "access-control-allow-origin") == ["*"]
+        assert get_resp_header(conn, "access-control-allow-methods") == ["POST"]
+        assert get_resp_header(conn, "access-control-max-age") == ["600"]
 
         assert get_resp_header(conn, "access-control-allow-headers") == [
                  "apikey,authorization,content-type,x-client-info"

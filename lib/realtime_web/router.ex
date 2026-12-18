@@ -104,7 +104,13 @@ defmodule RealtimeWeb.Router do
   end
 
   # Pipelines only run once a route matches, so :open_cors never sees the browser's OPTIONS preflight
-  @preflight [origins: "*", allow_headers: :all, passthrough_non_cors_requests: true]
+  @preflight [
+    origins: "*",
+    allow_methods: ["POST"],
+    allow_headers: :all,
+    max_age: 600,
+    passthrough_non_cors_requests: true
+  ]
 
   scope "/api" do
     options("/broadcast", Corsica, @preflight)
