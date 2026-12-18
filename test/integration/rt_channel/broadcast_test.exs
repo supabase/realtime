@@ -1128,8 +1128,7 @@ defmodule Realtime.Integration.RtChannel.BroadcastTest do
     end
 
     @tag policies: [:authenticated_read_broadcast_and_presence, :authenticated_write_broadcast_and_presence],
-         requires_data: true,
-         requires_pg_140006: true
+         requires_data: true
     test "broadcast update event changes on update in table with trigger", %{
       tenant: tenant,
       topic: topic,
@@ -1174,8 +1173,7 @@ defmodule Realtime.Integration.RtChannel.BroadcastTest do
                      1000
     end
 
-    @tag policies: [:authenticated_read_broadcast_and_presence, :authenticated_write_broadcast_and_presence],
-         requires_pg_140006: true
+    @tag policies: [:authenticated_read_broadcast_and_presence, :authenticated_write_broadcast_and_presence]
     test "broadcast delete event changes on delete in table with trigger", %{
       tenant: tenant,
       topic: topic,

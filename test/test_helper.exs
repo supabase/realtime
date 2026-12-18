@@ -47,12 +47,6 @@ Postgrex.query!(pg_conn, "SELECT 1 AS #{probe_marker}", [])
     ["%#{probe_marker}%"]
   )
 
-# `realtime.broadcast_changes(..., NEW record, OLD record, ...)` (introduced in commit 2922658c)
-# called from a trigger via `PERFORM` fails on PG <= 14.5
-requires_pg_140006 = if pg_version_num < 140_006, do: :requires_pg_140006
-
-requires_pg_150000 = if pg_version_num < 150_000, do: :requires_pg_150000
-
 # On the 15.1 image (supabase/postgres:15.1.0.1) the pg_net 0.6 worker never accepts the
 # ProcSignalBarrier that DROP DATABASE waits on, so pg-delta's shadow database cleanup hangs.
 # The stuck DROP holds an xid, which blocks logical replication slot creation for every later
@@ -86,8 +80,6 @@ exclude =
       # copies of these two tests with our names.
       {:test, "test PubSub pool size can be configured separately from the Registry partitions"},
       {:test, "test Registry partitions are configured with the same pool size as PubSub if not specified"},
-      requires_pg_140006,
-      requires_pg_150000,
       requires_pgdelta_shadow_cleanup,
       requires_supautils_policy_grants,
       requires_no_supautils_policy_grants,

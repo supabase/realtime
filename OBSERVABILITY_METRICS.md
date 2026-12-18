@@ -149,6 +149,7 @@ These metrics track security policy enforcement and error rates.
 | `realtime_channel_global_error`  | Counter | Global unhandled channel error count across all tenants, tagged by error code.                                                                  | Global Aggregate | `/metrics`        |
 | `phoenix_channel_joined_total`   | Counter | WebSocket channel join attempts tagged by `result` (`ok`/`error`) and `transport`. Use `result="error"` rate to detect client or policy issues. | Per-Node         | `/metrics`        |
 | `realtime_presence_shadow_error` | Counter | Rollcall calls that fail while Phoenix succeeds in shadow mode, by `operation` (`track`, `untrack`, `watch`) and `reason` (`timeout`, `error`). | Global Aggregate | `/metrics`        |
+| `realtime_client_requests_total` | Counter | One outcome for each client request, tagged by `request` (`connect`, `join`, `broadcast`, `presence`, `access_token`, `postgres_changes`), `transport` (`ws`, `http`), `outcome` (`success`, `rejected`, `internal_failure`, `upstream_failure`) and `reason` (the error code in snake case, `none` on success). See `RealtimeWeb.RequestMetrics` for when each request records. | Global Aggregate | `/metrics`        |
 
 ## Subscription Pooler Metrics
 

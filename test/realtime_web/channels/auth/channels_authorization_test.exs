@@ -67,28 +67,28 @@ defmodule RealtimeWeb.ChannelsAuthorizationTest do
     test "rejects a Vercel token whose sub is another project ref" do
       jwt = token(%{"iss" => @vercel_iss, "sub" => "otherref"})
 
-      assert {:error, [message: "Invalid token", claim: "sub", claim_val: "otherref"]} =
+      assert {:error, :invalid_claim, "sub"} =
                ChannelsAuthorization.authorize_conn(jwt, @vercel_secret, nil, @tenant_ref)
     end
 
     test "rejects a Vercel token without a sub" do
       jwt = token(%{"iss" => @vercel_iss})
 
-      assert {:error, [message: "Invalid token", claim: "sub", claim_val: nil]} =
+      assert {:error, :invalid_claim, "sub"} =
                ChannelsAuthorization.authorize_conn(jwt, @vercel_secret, nil, @tenant_ref)
     end
 
     test "rejects a Vercel token with an empty sub" do
       jwt = token(%{"iss" => @vercel_iss, "sub" => ""})
 
-      assert {:error, [message: "Invalid token", claim: "sub", claim_val: ""]} =
+      assert {:error, :invalid_claim, "sub"} =
                ChannelsAuthorization.authorize_conn(jwt, @vercel_secret, nil, @tenant_ref)
     end
 
     test "rejects a Vercel token when the tenant project ref is unknown" do
       jwt = token(%{"iss" => @vercel_iss, "sub" => @tenant_ref})
 
-      assert {:error, [message: "Invalid token", claim: "sub", claim_val: @tenant_ref]} =
+      assert {:error, :invalid_claim, "sub"} =
                ChannelsAuthorization.authorize_conn(jwt, @vercel_secret, nil, nil)
     end
 

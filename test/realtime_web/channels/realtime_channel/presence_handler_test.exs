@@ -703,36 +703,16 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
       assert {:error, :unknown_presence_event, "unknown"} = PresenceHandler.handle(%{"event" => "unknown"}, socket)
     end
 
-    @tag policies: [:authenticated_read_broadcast_and_presence, :authenticated_write_broadcast_and_presence]
-    test "tenant presence rate is counted but not enforced on private channel", %{tenant: tenant, topic: topic} do
-      key = random_string()
+    test "track on a private channel counts the event", %{tenant: tenant, topic: topic} do
       policies = %Policies{presence: %PresencePolicies{read: true, write: true}}
-      # Use high client rate limit to test tenant-level rate limiting
-      client_bucket = TokenBucket.per_window(10_000, 60_000, :millisecond)
-      socket = socket_fixture(tenant, topic, key, policies: policies, private?: true, client_bucket: client_bucket)
+      socket = socket_fixture(tenant, topic, random_string(), policies: policies, private?: true)
+      rate = socket.assigns.presence_rate_counter
+      RateCounterHelper.stop(tenant.external_id)
 
-      for i <- 1..1500, do: PresenceHandler.handle(%{"event" => "track", "payload" => %{"i" => i}}, socket)
+      assert {:ok, _socket, _} = PresenceHandler.handle(%{"event" => "track", "payload" => %{"a" => 1}}, socket)
 
-      {:ok, %{avg: avg}} = RateCounterHelper.tick!(Tenants.presence_events_per_second_rate(tenant))
-      assert avg > tenant.max_presence_events_per_second
-
-      assert {:ok, _socket, _} =
-               PresenceHandler.handle(%{"event" => "track", "payload" => %{"i" => "last"}}, socket)
-    end
-
-    test "tenant presence rate is counted but not enforced on public channel", %{tenant: tenant, topic: topic} do
-      key = random_string()
-      # Use high client rate limit to test tenant-level rate limiting
-      client_bucket = TokenBucket.per_window(10_000, 60_000, :millisecond)
-      socket = socket_fixture(tenant, topic, key, private?: false, client_bucket: client_bucket)
-
-      for i <- 1..1500, do: PresenceHandler.handle(%{"event" => "track", "payload" => %{"i" => i}}, socket)
-
-      {:ok, %{avg: avg}} = RateCounterHelper.tick!(Tenants.presence_events_per_second_rate(tenant))
-      assert avg > tenant.max_presence_events_per_second
-
-      assert {:ok, _socket, _} =
-               PresenceHandler.handle(%{"event" => "track", "payload" => %{"i" => "last"}}, socket)
+      assert {:ok, %RateCounter{bucket: bucket}} = RateCounterHelper.tick!(rate)
+      assert Enum.sum(bucket) == 1
     end
 
     test "returns error when track payload is not a map", %{tenant: tenant, topic: topic} do
@@ -926,37 +906,16 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
       refute_receive {_, :text, _}
     end
 
-    test "does not enforce the tenant presence rate on public channels", %{tenant: tenant, topic: topic} do
-      key = random_string()
-      # Use high client rate limit to test tenant-level rate limiting
-      client_bucket = TokenBucket.per_window(10_000, 60_000, :millisecond)
-      socket = socket_fixture(tenant, topic, key, private?: false, client_bucket: client_bucket)
-
-      for i <- 1..1500, do: PresenceHandler.handle(%{"event" => "track", "payload" => %{"i" => i}}, socket)
-
-      {:ok, %{avg: avg}} = RateCounterHelper.tick!(Tenants.presence_events_per_second_rate(tenant))
-      assert avg > tenant.max_presence_events_per_second
-
-      assert {:ok, _socket} = PresenceHandler.sync(socket)
-    end
-
-    test "does not enforce the tenant presence rate on private channels", %{tenant: tenant, topic: topic} do
-      key = random_string()
-      # write: true keeps the fill loop fast. With write: nil every call authorizes against the tenant DB,
-      # slow enough for the RateCounter's own 5s tick to land mid-loop and split the counts across buckets
+    test "sync on a private channel counts the event", %{tenant: tenant, topic: topic} do
       policies = %Policies{presence: %PresencePolicies{read: true, write: true}}
-      # Use high client rate limit to test tenant-level rate limiting
-      client_bucket = TokenBucket.per_window(10_000, 60_000, :millisecond)
-
-      socket =
-        socket_fixture(tenant, topic, key, policies: policies, private?: true, client_bucket: client_bucket)
-
-      for i <- 1..1500, do: PresenceHandler.handle(%{"event" => "track", "payload" => %{"i" => i}}, socket)
-
-      {:ok, %{avg: avg}} = RateCounterHelper.tick!(Tenants.presence_events_per_second_rate(tenant))
-      assert avg > tenant.max_presence_events_per_second
+      socket = socket_fixture(tenant, topic, random_string(), policies: policies, private?: true)
+      rate = socket.assigns.presence_rate_counter
+      RateCounterHelper.stop(tenant.external_id)
 
       assert {:ok, _socket} = PresenceHandler.sync(socket)
+
+      assert {:ok, %RateCounter{bucket: bucket}} = RateCounterHelper.tick!(rate)
+      assert Enum.sum(bucket) == 1
     end
   end
 

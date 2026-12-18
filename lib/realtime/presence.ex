@@ -86,7 +86,7 @@ defmodule Realtime.Presence do
         phoenix_track(pid, topic, key, meta)
 
       :rollcall ->
-        rollcall_track(pid, tenant, topic, key, meta, [])
+        rollcall_track(pid, tenant, topic, key, meta, link: true)
 
       :shadow ->
         with {:ok, _, ref} = result <- phoenix_track(pid, topic, key, meta) do

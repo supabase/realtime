@@ -34,6 +34,7 @@ defmodule RealtimeWeb.RealtimeChannel do
   alias RealtimeWeb.ChannelsAuthorization
   alias RealtimeWeb.ErrorCatalog
   alias RealtimeWeb.RealtimeChannel.AccessTokenErrors
+  alias RealtimeWeb.RealtimeChannel.BroadcastErrors
   alias RealtimeWeb.RealtimeChannel.BroadcastHandler
   alias RealtimeWeb.RealtimeChannel.FastlaneSender
   alias RealtimeWeb.RealtimeChannel.JoinErrors
@@ -55,7 +56,6 @@ defmodule RealtimeWeb.RealtimeChannel do
   @fullsweep_after Application.compile_env!(:realtime, :websocket_fullsweep_after)
   @node_join_budget_flag "node_join_budget"
   @socket_join_limit_flag "socket_join_limit"
-  @socket_broadcast_limit_flag "socket_broadcast_limit"
 
   @impl true
   def join("realtime:", _params, socket), do: fail_join(socket, {:error, :topic_name_required})
@@ -64,9 +64,18 @@ defmodule RealtimeWeb.RealtimeChannel do
     Process.set_label({__MODULE__, socket.assigns[:tenant], topic})
 
     case attempt_join(topic, params, socket) do
-      {:join_failed, error, join_socket} -> fail_join(join_socket, error)
-      joined -> joined
+      {:join_failed, error, join_socket} ->
+        fail_join(join_socket, error)
+
+      joined ->
+        RequestMetrics.record(:join, :ws, socket.assigns.tenant, :success)
+        joined
     end
+  catch
+    # attempt_join/3 rescues exceptions only. An exit or throw still crashes the join, as before.
+    class, reason ->
+      RequestMetrics.record(:join, :ws, socket.assigns.tenant, {:internal_failure, class})
+      :erlang.raise(class, reason, __STACKTRACE__)
   end
 
   # The socket's join bucket is checked before anything else. The rescue covers only the join itself, so an
@@ -217,6 +226,8 @@ defmodule RealtimeWeb.RealtimeChannel do
       with :ok <- await_muster_join(muster_join_task),
            :ok <- start_postgres_subscribe(socket, join, tenant, pg_change_params) do
         UsersCounter.add(transport_pid, tenant_id)
+        # Started after the subscribe wait of the join, so the deadline never runs out while the join waits
+        assigns = Map.put(assigns, :pg_changes_backstop_ref, start_pg_changes_backstop(pg_change_params))
         {:ok, state, assign(socket, assigns)}
       else
         error -> {:join_failed, error, socket}
@@ -250,12 +261,9 @@ defmodule RealtimeWeb.RealtimeChannel do
   end
 
   # FastlaneSender sends this when the events rate counter is not running on this node.
-  # The counter is for reporting only, so the limit is not enforced here.
-  def handle_info(:ensure_rate_counter, %{assigns: %{tenant: tenant_id}} = socket) do
-    with %Tenant{} = tenant <- Cache.get_tenant_by_external_id(tenant_id) do
-      RateCounter.get(Tenants.events_per_second_rate(tenant))
-    end
-
+  # The counter only counts, so the socket assigns hold all it needs.
+  def handle_info(:ensure_rate_counter, socket) do
+    socket.assigns |> Realtime.Telemetry.tenant_metadata() |> Tenants.events_per_second_rate() |> RateCounter.get()
     {:noreply, socket}
   end
 
@@ -304,8 +312,13 @@ defmodule RealtimeWeb.RealtimeChannel do
   end
 
   def handle_info(:postgres_changes_subscribed, %{assigns: %{channel_name: channel_name}} = socket) do
-    push_postgres_changes_subscribed(socket, channel_name)
-    {:noreply, socket}
+    {:noreply, push_postgres_changes_subscribed(socket, channel_name)}
+  end
+
+  # No push decided the outcome of the subscribe in time, for example while the CDC manager is not ready
+  def handle_info(:pg_changes_backstop, socket) do
+    error = {:error, :postgres_subscribe_timeout, postgres_changes_wait_max_timeout()}
+    {:noreply, record_postgres_changes(socket, ErrorCatalog.lookup(error))}
   end
 
   def handle_info(:postgres_subscribe, %{assigns: %{channel_name: channel_name}} = socket) do
@@ -317,7 +330,7 @@ defmodule RealtimeWeb.RealtimeChannel do
 
     case postgres_subscribe_attempt(tenant, pg_change_params) do
       {:ok, _response} ->
-        push_postgres_changes_subscribed(socket, channel_name)
+        socket = push_postgres_changes_subscribed(socket, channel_name)
         {:noreply, assign(socket, :pg_sub_ref, nil)}
 
       error ->
@@ -393,38 +406,56 @@ defmodule RealtimeWeb.RealtimeChannel do
   def handle_info(_, socket), do: {:noreply, socket}
 
   @impl true
-  def handle_in("broadcast", payload, %{assigns: %{private?: true}} = socket) do
-    case limit_socket_broadcasts(socket) do
-      :ok -> handle_private_broadcast(payload, socket)
-      {:error, :broadcast_backlog} -> broadcast_backlog_response(socket)
+  def handle_in("broadcast", payload, %{assigns: %{tenant: tenant_id}} = socket) do
+    with :ok <- BroadcastHandler.limit_socket(socket),
+         {:ok, socket} <- BroadcastHandler.handle(payload, socket) do
+      RequestMetrics.record(:broadcast, :ws, tenant_id, :success)
+      if socket.assigns.ack_broadcast, do: {:reply, :ok, socket}, else: {:noreply, socket}
+    else
+      {:deferred, socket} ->
+        {:noreply, socket}
+
+      {:error, error, socket} ->
+        client_error = ErrorCatalog.lookup(error)
+        log_client_error(socket, BroadcastErrors.log_as(client_error))
+        RequestMetrics.record(:broadcast, :ws, tenant_id, client_error)
+
+        case BroadcastErrors.response(client_error) do
+          {:shutdown, message} -> shutdown_response(socket, message)
+          {:reply, reply} when socket.assigns.ack_broadcast -> {:reply, reply, socket}
+          _ -> {:noreply, socket}
+        end
     end
+  catch
+    class, reason ->
+      RequestMetrics.record(:broadcast, :ws, tenant_id, {:internal_failure, class})
+      :erlang.raise(class, reason, __STACKTRACE__)
   end
 
-  def handle_in("broadcast", payload, %{assigns: %{private?: false}} = socket) do
-    case limit_socket_broadcasts(socket) do
-      :ok ->
-        RequestMetrics.track(:broadcast, :ws, socket.assigns.tenant, fn -> BroadcastHandler.handle(payload, socket) end)
-
-      {:error, :broadcast_backlog} ->
-        broadcast_backlog_response(socket)
-    end
-  end
-
-  def handle_in("presence", payload, socket) do
+  def handle_in("presence", payload, %{assigns: %{tenant: tenant_id}} = socket) do
     case PresenceHandler.handle(payload, socket) do
       {:ok, socket, sync_needed} ->
         if sync_needed == :resync, do: send(self(), :sync_presence)
+
+        RequestMetrics.record(:presence, :ws, tenant_id, :success)
+
         {:reply, :ok, socket}
 
       error ->
         client_error = ErrorCatalog.lookup(error)
         log_client_error(socket, PresenceErrors.log_as(client_error))
 
+        RequestMetrics.record(:presence, :ws, tenant_id, client_error)
+
         case PresenceErrors.response(client_error) do
           {:shutdown, message} -> shutdown_response(socket, message)
           {:reply, reply} -> {:reply, reply, socket}
         end
     end
+  catch
+    class, reason ->
+      RequestMetrics.record(:presence, :ws, tenant_id, {:internal_failure, class})
+      :erlang.raise(class, reason, __STACKTRACE__)
   end
 
   def handle_in("access_token", %{"access_token" => "sb_" <> _}, socket), do: {:noreply, socket}
@@ -485,10 +516,10 @@ defmodule RealtimeWeb.RealtimeChannel do
     apply_access_token(socket, token, now())
   end
 
-  defp apply_access_token(socket, refresh_token, now) do
+  # A held refresh records its outcome here too, when the channel applies it
+  defp apply_access_token(%{assigns: %{tenant: tenant_id}} = socket, refresh_token, now) do
     %{
       assigns: %{
-        tenant: tenant_id,
         pg_sub_ref: pg_sub_ref,
         channel_name: channel_name,
         pg_change_params: pg_change_params
@@ -512,6 +543,7 @@ defmodule RealtimeWeb.RealtimeChannel do
          {:ok, socket} <- maybe_assign_policies(channel_name, db_conn, socket),
          :ok <- check_read_permissions_revoked(previous_policies, socket.assigns.policies) do
       socket = maybe_resubscribe_fastlane(socket)
+      maybe_sync_presence(previous_policies, socket)
 
       Helpers.cancel_timer(pg_sub_ref)
       pg_change_params = Enum.map(pg_change_params, &Map.put(&1, :claims, claims))
@@ -528,13 +560,19 @@ defmodule RealtimeWeb.RealtimeChannel do
         pg_change_params: pg_change_params
       }
 
+      RequestMetrics.record(:access_token, :ws, tenant_id, :success)
       {:noreply, assign(socket, assigns)}
     else
       error ->
         client_error = ErrorCatalog.lookup(error)
         if AccessTokenErrors.log?(client_error), do: log_client_error(socket, client_error)
+        RequestMetrics.record(:access_token, :ws, tenant_id, client_error)
         shutdown_response(socket, AccessTokenErrors.message(client_error, channel_name))
     end
+  catch
+    class, reason ->
+      RequestMetrics.record(:access_token, :ws, tenant_id, {:internal_failure, class})
+      :erlang.raise(class, reason, __STACKTRACE__)
   end
 
   @impl true
@@ -564,68 +602,6 @@ defmodule RealtimeWeb.RealtimeChannel do
 
   defp count_join(tenant) do
     :telemetry.execute([:realtime, :channel, :joins], %{count: 1}, Realtime.Telemetry.tenant_metadata(tenant))
-  end
-
-  defp handle_private_broadcast(payload, %{assigns: %{tenant: tenant_id}} = socket) do
-    RequestMetrics.track(:broadcast, :ws, tenant_id, fn ->
-      with {:ok, db_conn} <- Connect.lookup_or_start_connection(tenant_id) do
-        BroadcastHandler.handle(payload, db_conn, socket)
-      else
-        {:error, :rpc_error, error} ->
-          log_error(socket, "UnableToHandleBroadcast", error)
-          BroadcastHandler.maybe_reply_error(socket, :unable_to_handle_broadcast)
-
-        {:error, :tenant_database_unavailable} ->
-          log_error(socket, "UnableToConnectToProject", :tenant_database_unavailable)
-          BroadcastHandler.maybe_reply_error(socket, :unable_to_connect_to_project)
-
-        {:error, :tenant_db_too_many_connections} ->
-          log_error(socket, "DatabaseLackOfConnections", :tenant_db_too_many_connections)
-          BroadcastHandler.maybe_reply_error(socket, :database_lack_of_connections)
-
-        {:error, :connect_rate_limit_reached} ->
-          log_error(socket, "DatabaseConnectionRateLimitReached", :connect_rate_limit_reached)
-          BroadcastHandler.maybe_reply_error(socket, :database_connection_rate_limit_reached)
-
-        {:error, reason} when reason in [:initializing, :tenant_database_connection_initializing] ->
-          log_error(socket, "InitializingProjectConnection", reason)
-          BroadcastHandler.maybe_reply_error(socket, :initializing_project_connection)
-
-        {:error, error} ->
-          log_error(socket, "UnableToHandleBroadcast", error)
-          BroadcastHandler.maybe_reply_error(socket, :unable_to_handle_broadcast)
-      end
-    end)
-  end
-
-  # A broadcast over the socket's limit is delayed: the channel sleeps until the bucket has a token for it. The
-  # transport keeps reading the client while the channel sleeps, so the client's messages queue up in the channel's
-  # mailbox. Past twice the burst, the channel stops instead of sleeping, so the backlog stays bounded. The flag is
-  # read on every broadcast so switching it off takes effect without reconnects
-  defp limit_socket_broadcasts(%{assigns: %{tenant: tenant_id}, private: %{broadcast_bucket: bucket}}) do
-    if FeatureFlags.enabled?(@socket_broadcast_limit_flag, tenant_id) and TokenBucket.take(bucket) == :error do
-      {:message_queue_len, queued} = Process.info(self(), :message_queue_len)
-
-      if queued > 2 * TokenBucket.burst(bucket) do
-        {:error, :broadcast_backlog}
-      else
-        wait_for_broadcast_token(bucket)
-      end
-    else
-      :ok
-    end
-  end
-
-  defp broadcast_backlog_response(socket) do
-    log_error(socket, "MessagePerSecondRateLimitReached", "Too many broadcasts queued on this socket")
-    shutdown_response(socket, "Too many broadcasts queued on this socket")
-  end
-
-  # Other channels of the socket share the bucket and can take the token first, so the take after the sleep can fail
-  defp wait_for_broadcast_token(bucket) do
-    bucket |> TokenBucket.wait_time() |> div(1_000) |> Kernel.+(1) |> Process.sleep()
-
-    if TokenBucket.take(bucket) == :error, do: wait_for_broadcast_token(bucket), else: :ok
   end
 
   # channels_count is the number of channels the transport already holds, set by UserSocket
@@ -881,7 +857,7 @@ defmodule RealtimeWeb.RealtimeChannel do
         :ok
 
       timeout ->
-        await_postgres_subscribe(socket, %{
+        wait = %{
           tenant: tenant,
           pg_change_params: pg_change_params,
           timeout: timeout,
@@ -892,7 +868,14 @@ defmodule RealtimeWeb.RealtimeChannel do
               backoff_max: @postgres_subscribe_backoff_max,
               backoff_type: :rand_exp
             )
-        })
+        }
+
+        # The join reply shows the subscribe error to the client, so the subscribe records it as well as the join.
+        # A success records when the channel pushes it.
+        with {:error, _, _} = error <- await_postgres_subscribe(socket, wait) do
+          RequestMetrics.record(:postgres_changes, :ws, socket.assigns.tenant, ErrorCatalog.lookup(error))
+          error
+        end
     end
   end
 
@@ -930,7 +913,26 @@ defmodule RealtimeWeb.RealtimeChannel do
     message = "Subscribed to PostgreSQL"
     maybe_log_info(socket, message)
     push_system_message("postgres_changes", socket, "ok", message, channel_name)
+    record_postgres_changes(socket, :success)
   end
+
+  # The first postgres_changes push that the client sees decides the outcome of the subscribe. The backstop records
+  # a timeout when no push comes before the deadline, because the CDC retries push nothing.
+  defp start_pg_changes_backstop([]), do: nil
+
+  defp start_pg_changes_backstop(_pg_change_params),
+    do: Process.send_after(self(), :pg_changes_backstop, postgres_changes_wait_max_timeout())
+
+  # A nil backstop means the outcome is recorded, so a later push records nothing
+  defp record_postgres_changes(%{assigns: %{pg_changes_backstop_ref: nil}} = socket, _outcome), do: socket
+
+  defp record_postgres_changes(%{assigns: %{pg_changes_backstop_ref: ref, tenant: tenant_id}} = socket, outcome) do
+    Helpers.cancel_timer(ref)
+    RequestMetrics.record(:postgres_changes, :ws, tenant_id, outcome)
+    assign(socket, :pg_changes_backstop_ref, nil)
+  end
+
+  defp postgres_changes_wait_max_timeout, do: Application.fetch_env!(:realtime, :postgres_changes_wait_max_timeout)
 
   defp add_id_to_postgres_changes(pg_change_params) do
     Enum.map(pg_change_params, fn %{params: params} ->
@@ -1054,6 +1056,17 @@ defmodule RealtimeWeb.RealtimeChannel do
   defp read_revoked?(true, false), do: true
   defp read_revoked?(_previous, _current), do: false
 
+  # A client denied presence.read got no presence_state when it joined. Once a new token grants
+  # presence.read, the fastlane sends it presence_diff, so it also needs the current presence_state.
+  defp maybe_sync_presence(%Policies{presence: %{read: true}}, _socket), do: :ok
+
+  defp maybe_sync_presence(_previous, %{
+         assigns: %{presence_enabled?: true, policies: %Policies{presence: %{read: true}}}
+       }),
+       do: send(self(), :sync_presence)
+
+  defp maybe_sync_presence(_previous, _socket), do: :ok
+
   # The presence key is client-controlled and can be megabytes long, so it never goes to the logs.
   defp redact_presence_key(%{"config" => %{"presence" => %{"key" => _} = presence} = config} = params) do
     %{params | "config" => %{config | "presence" => %{presence | "key" => "<redacted>"}}}
@@ -1156,6 +1169,7 @@ defmodule RealtimeWeb.RealtimeChannel do
       do: send(socket.transport_pid, %Phoenix.Socket.Broadcast{event: "disconnect"})
 
     if JoinErrors.log?(client_error), do: log_client_error(socket, client_error)
+    RequestMetrics.record(:join, :ws, socket.assigns.tenant, client_error)
     Process.sleep(channel_error_backoff_ms())
     JoinErrors.reply(client_error)
   end
@@ -1167,8 +1181,13 @@ defmodule RealtimeWeb.RealtimeChannel do
     client_error = ErrorCatalog.lookup(error)
     log_client_error(socket, client_error)
 
-    if PostgresChangesErrors.push?(client_error),
-      do: push_system_message("postgres_changes", socket, "error", client_error.message, channel_name)
+    socket =
+      if PostgresChangesErrors.push?(client_error) do
+        push_system_message("postgres_changes", socket, "error", client_error.message, channel_name)
+        record_postgres_changes(socket, client_error)
+      else
+        socket
+      end
 
     pg_sub_ref =
       case PostgresChangesErrors.retry_after(client_error) do

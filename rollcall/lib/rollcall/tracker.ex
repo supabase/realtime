@@ -12,12 +12,13 @@ defmodule Rollcall.Tracker do
   The tracker always monitors a process that has an entry. The monitor tells
   the tracker to remove the entries when the process exits.
 
-  In link mode, the tracker also links to the process, so an entry never
-  outlives its tracker. In monitor mode, a tracker crash leaves the process
-  running and the entries of the node are lost until each process tracks again.
-  `Phoenix.Presence` uses a link, so the crash of a shard stops every channel in
-  the shard. Monitor mode lets a new tracker run next to the old one without
-  that risk.
+  A track call with the option `link: true` also links the tracker to the
+  process. A tracker crash then stops the process, so an entry never outlives
+  its tracker. The tracker unlinks the process when the process has no entry
+  left. A later track call without the option does not unlink the process.
+
+  Without the option, a tracker crash leaves the process running and the
+  entries of the node are lost until each process tracks again.
 
   ## Peers
 
@@ -238,7 +239,10 @@ defmodule Rollcall.Tracker do
 
   The option `:timeout` sets the milliseconds that the function waits for the
   reply. The default is #{@default_call_timeout}. The function exits with
-  `{:timeout, _}` when the tracker does not reply in time. 
+  `{:timeout, _}` when the tracker does not reply in time.
+
+  The option `:link` links the tracker to `pid`. The default is `false`. See
+  "Process monitoring" in the module documentation.
   """
   @spec track(
           Rollcall.name(),
@@ -578,7 +582,7 @@ defmodule Rollcall.Tracker do
       |> State.apply_changes(local, changes)
       |> publish_changes(committed, :local)
       |> cancel_empty_timer()
-      |> watch_pid(pid)
+      |> watch_pid(pid, Keyword.get(opts, :link, false))
 
     tp(
       :rollcall_tracker_track,
@@ -652,6 +656,10 @@ defmodule Rollcall.Tracker do
 
   def handle_info({:EXIT, publisher, reason}, %{publisher: publisher} = state) do
     {:stop, reason, state}
+  end
+
+  def handle_info({:EXIT, _pid, _reason}, state) do
+    {:noreply, state}
   end
 
   def handle_info({:DOWN, _ref, :process, pid, _reason}, state) do
@@ -1080,13 +1088,18 @@ defmodule Rollcall.Tracker do
 
   # Handles watching pids to update tracker state when a process ends
   #
-  # We use monitor here because initially we don't want a tracker going down
-  # to take the channels down, which is actually what happens with Phoenix.Presence
-  # because it uses link.
+  # The tracker always monitors the pid. The monitor is the only way the tracker
+  # finds out that the pid exited, so one clause handles that case.
   #
-  # When Rollcall goes to production we'll need to switch this to link.
-  defp watch_pid(state, pid) do
-    if Local.tracks?(state.local, pid) and !Map.has_key?(state.monitors, pid) do
+  # The tracker links to the pid only when `link?` is set. A tracker crash then
+  # stops the pid, as it does with Phoenix.Presence. Without the link, a tracker
+  # crash leaves the pid running.
+  defp watch_pid(state, pid, link?) do
+    tracking? = Local.tracks?(state.local, pid)
+
+    if tracking? and link?, do: Process.link(pid)
+
+    if tracking? and !Map.has_key?(state.monitors, pid) do
       %{state | monitors: Map.put(state.monitors, pid, Process.monitor(pid))}
     else
       state
@@ -1097,6 +1110,7 @@ defmodule Rollcall.Tracker do
     if Local.tracks?(state.local, pid) do
       state
     else
+      Process.unlink(pid)
       remove_monitor(state, pid)
     end
   end

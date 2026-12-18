@@ -323,6 +323,11 @@ defmodule Rollcall do
   A `:timeout` option sets the milliseconds to wait for the tracker. The default is 5000. The
   function exits with `{:timeout, _}` when the tracker does not reply in time. The tracker still
   handles the call later, so the entry exists after the exit.
+
+  A `:link` option links the tracker to `pid`. The default is `false`. A tracker crash then stops
+  `pid`, so the entry does not outlive its tracker. The tracker unlinks `pid` when `pid` has no
+  entry left. A later call without the option does not unlink `pid`. In both cases the tracker
+  monitors `pid` and removes its entries when `pid` exits.
   """
   @spec track(name(), pid(), scope(), partition(), key(), meta(), Keyword.t()) :: {:ok, ref()} | {:error, term()}
   def track(name, pid, scope, partition, key, meta, opts \\ []) when is_pid(pid) and is_map(meta) do
