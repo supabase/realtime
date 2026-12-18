@@ -39,6 +39,7 @@ defmodule RealtimeWeb.BroadcastHttpErrors do
   def response(%ClientError{reason: :unauthorized}), do: {:forbidden, "Unauthorized"}
 
   def response(%ClientError{reason: :increase_connection_pool}), do: {:too_many_requests, "Connection pool exhausted"}
+  def response(%ClientError{reason: :invalid_private, message: message}), do: {:unprocessable_entity, message}
   def response(%ClientError{reason: :persistence_invalid_ttl, message: message}), do: {:unprocessable_entity, message}
   def response(%ClientError{reason: :rls_policy_error}), do: {:unprocessable_entity, "RLS policy error"}
   def response(%ClientError{reason: :query_canceled}), do: {:unprocessable_entity, "Query canceled"}

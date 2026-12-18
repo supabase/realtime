@@ -196,6 +196,14 @@ defmodule RealtimeWeb.BroadcastRequestOutcomeTest do
       assert [%{request: :broadcast, transport: :http, outcome: :success, reason: :none}] = outcomes(ref, tenant)
     end
 
+    test "an invalid private flag is rejected", %{conn: conn, ref: ref, tenant: tenant} do
+      {conn, lines} = with_log_lines(tenant, fn -> single(conn, "?private=1") end)
+
+      assert json_response(conn, 422) == %{"message" => "private must be true or false"}
+      assert lines == ["[error] UnprocessableEntity: private must be true or false"]
+      assert [%{transport: :http, outcome: :rejected, reason: :unprocessable_entity}] = outcomes(ref, tenant)
+    end
+
     # The controller rejects a persist ttl that is not valid, before SingleBroadcast is called.
     test "an invalid persist ttl is rejected", %{conn: conn, ref: ref, tenant: tenant} do
       message = "persist ttl must be a positive integer of seconds from 1 to #{Messages.max_ttl_seconds()}"
