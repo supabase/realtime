@@ -390,18 +390,20 @@ defmodule Realtime.Api do
   defp maybe_restart_db_connection(%Changeset{data: %{external_id: external_id}} = changeset)
        when requires_restarting_db_connection(changeset) do
     Connect.shutdown(external_id)
-
-    try do
-      PostgresCdcRls.handle_stop(external_id, 5_000)
-    catch
-      kind, reason ->
-        Logger.warning("Failed to stop CDC processes for tenant #{external_id}: #{inspect(kind)} #{inspect(reason)}")
-
-        :ok
-    end
+    stop_cdc(PostgresCdcRls, external_id)
+    stop_cdc(Realtime.PostgresChanges, external_id)
   end
 
   defp maybe_restart_db_connection(_changeset), do: nil
+
+  defp stop_cdc(driver, external_id) do
+    driver.handle_stop(external_id, 5_000)
+  catch
+    kind, reason ->
+      Logger.warning("Failed to stop CDC processes for tenant #{external_id}: #{inspect(kind)} #{inspect(reason)}")
+
+      :ok
+  end
 
   # Applies `changes` only while the row still holds `expected`, so a write racing with the caller's
   # read is dropped instead of clobbered. `{0, _}` is ambiguous - lost the race or the row is gone -

@@ -440,6 +440,56 @@ defmodule Realtime.PromEx.Plugins.TenantTest do
       assert metric_value("realtime_subscriptions_manager_subscribers", tenant: external_id) == 7
     end
 
+    test "Postgres Changes v2 undelivered changes are summed per tenant and reason", %{
+      tenant: %{external_id: external_id} = tenant
+    } do
+      Realtime.Tenants.Cache.update_cache(tenant)
+      Realtime.PostgresChanges.undelivered(external_id, :rls_check_failed)
+      Realtime.PostgresChanges.undelivered(external_id, :rls_check_failed, 4)
+
+      assert metric_value("realtime_postgres_changes_undelivered_total",
+               tenant: external_id,
+               tenant_region: Realtime.Telemetry.tenant_region(tenant),
+               reason: "rls_check_failed"
+             ) == 5
+    end
+
+    test "Postgres Changes v2 stream pauses are counted per tenant and reason", %{tenant: %{external_id: external_id}} do
+      Realtime.Telemetry.execute(
+        [:realtime, :postgres_changes, :stream, :paused],
+        %{count: 1},
+        Map.put(tenant_metadata(external_id), :reason, :node_budget)
+      )
+
+      assert metric_value("realtime_postgres_changes_stream_paused_total", tenant: external_id, reason: "node_budget") ==
+               1
+    end
+
+    test "Postgres Changes v2 streams without a free replication connection are counted per tenant", %{
+      tenant: %{external_id: external_id}
+    } do
+      Realtime.Telemetry.execute(
+        [:realtime, :postgres_changes, :no_wal_sender],
+        %{count: 1},
+        tenant_metadata(external_id)
+      )
+
+      assert metric_value("realtime_postgres_changes_no_wal_sender_total", tenant: external_id) == 1
+    end
+
+    test "Postgres Changes v2 subscribers gauge is apart from Postgres Changes v1's", %{
+      tenant: %{external_id: external_id}
+    } do
+      Realtime.Telemetry.execute(
+        [:realtime, :postgres_changes, :subscribers],
+        %{count: 3},
+        tenant_metadata(external_id)
+      )
+
+      assert metric_value("realtime_postgres_changes_subscribers", tenant: external_id) == 3
+      assert metric_value("realtime_subscriptions_manager_subscribers", tenant: external_id) == nil
+    end
+
     test "poller stop counter increments tagged by reason", %{tenant: %{external_id: external_id}} do
       Realtime.Telemetry.execute([:realtime, :replication, :poller, :stop], %{duration: 1}, %{
         tenant: external_id,

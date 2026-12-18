@@ -87,6 +87,10 @@ defmodule RealtimeWeb.Dashboard.TenantInfo do
       PostgresCdcRls.handle_stop(ref, @cdc_rls_stop_timeout)
     end)
 
+    Task.Supervisor.start_child(Realtime.TaskSupervisor, fn ->
+      Realtime.PostgresChanges.handle_stop(ref, @cdc_rls_stop_timeout)
+    end)
+
     {:noreply, assign(socket, action_msg: "Attempting to shutdown Postgres Replication (CDC RLS) for #{ref}...")}
   end
 

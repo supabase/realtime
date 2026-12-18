@@ -398,6 +398,15 @@ defmodule Realtime.ApiTest do
       assert {:ok, %Tenant{}} = Api.update_tenant_by_external_id(tenant.external_id, %{jwt_secret: "potato"})
     end
 
+    test "jwt_secret change stops Postgres Changes v2 even if stopping CDC RLS fails", %{tenants: [tenant | _]} do
+      external_id = tenant.external_id
+      expect(Connect, :shutdown, fn ^external_id -> :ok end)
+      expect(PostgresCdcRls, :handle_stop, fn ^external_id, _timeout -> exit(:timeout) end)
+      expect(Realtime.PostgresChanges, :handle_stop, fn ^external_id, 5_000 -> :ok end)
+
+      assert {:ok, %Tenant{}} = Api.update_tenant_by_external_id(external_id, %{jwt_secret: "potato"})
+    end
+
     test "valid data and change to tenant data will refresh cache", %{tenants: [tenant | _]} do
       expect(Realtime.Tenants.Cache, :global_cache_update, fn tenant ->
         assert tenant.name == "new_name"

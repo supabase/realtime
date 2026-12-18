@@ -166,6 +166,14 @@ node_join_budget_burst_seconds = Env.get_integer("NODE_JOIN_BUDGET_BURST_SECONDS
 node_join_budget_floor = Env.get_integer("NODE_JOIN_BUDGET_FLOOR", 10)
 platform = if System.get_env("AWS_EXECUTION_ENV") == "AWS_ECS_FARGATE", do: :aws
 postgres_cdc_scope_shards = Env.get_integer("POSTGRES_CDC_SCOPE_SHARDS", 5)
+postgres_cdc_commit_window_ms = Env.get_integer("POSTGRES_CDC_COMMIT_WINDOW_MS", 10)
+postgres_cdc_stream_buffer_bytes = Env.get_integer("POSTGRES_CDC_STREAM_BUFFER_BYTES", 2 * 1024 * 1024)
+postgres_cdc_node_buffer_bytes = Env.get_integer("POSTGRES_CDC_NODE_BUFFER_BYTES", 512 * 1024 * 1024)
+postgres_cdc_stream_starts = Env.get_integer("POSTGRES_CDC_STREAM_STARTS", 20)
+
+postgres_cdc_stream_start_jitter_ms =
+  Env.get_integer("POSTGRES_CDC_STREAM_START_JITTER_MS", if(config_env() == :test, do: 0, else: 1_000))
+
 presence_broadcast_period_in_ms = Env.get_integer("PRESENCE_BROADCAST_PERIOD_IN_MS", 1_500)
 presence_permdown_period_in_ms = Env.get_integer("PRESENCE_PERMDOWN_PERIOD_IN_MS", 1_200_000)
 presence_pool_size = Env.get_integer("PRESENCE_POOL_SIZE", 10)
@@ -339,6 +347,11 @@ config :realtime,
   muster_scope_shards: muster_scope_shards,
   muster_drain_opts: [timeout_ms: muster_drain_timeout_ms, settle_ms: muster_drain_settle_ms],
   postgres_cdc_scope_shards: postgres_cdc_scope_shards,
+  postgres_cdc_commit_window_ms: postgres_cdc_commit_window_ms,
+  postgres_cdc_stream_buffer_bytes: postgres_cdc_stream_buffer_bytes,
+  postgres_cdc_node_buffer_bytes: postgres_cdc_node_buffer_bytes,
+  postgres_cdc_stream_starts: postgres_cdc_stream_starts,
+  postgres_cdc_stream_start_jitter_ms: postgres_cdc_stream_start_jitter_ms,
   master_region: db_master_region,
   region_mapping: region_mapping,
   measure_traffic_interval_in_ms: measure_traffic_interval_in_ms,

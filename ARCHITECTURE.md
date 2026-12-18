@@ -236,6 +236,8 @@ sequenceDiagram
 - `SubscriptionManager` — owns the tenant's rows in `realtime.subscription` and two ETS tables mapping subscription id → subscriber pid / subscriber node.
 - `ReplicationPoller` — drains a temporary logical replication slot and fans changes out.
 
+This section describes Postgres Changes v1, the default. Postgres Changes v2 (`Realtime.PostgresChanges`), enabled per tenant by the `postgres_changes_pgoutput` feature flag, is described in [POSTGRES_CHANGES_V2.md](POSTGRES_CHANGES_V2.md).
+
 ```mermaid
 flowchart TB
     subgraph OWN["Owner node"]
