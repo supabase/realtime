@@ -52,10 +52,8 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
   describe "JSON broadcast" do
     test "returns 202 when JSON message is broadcasted", %{conn: conn, tenant: tenant} do
       broadcast_events_key = Tenants.events_per_second_key(tenant)
-      request_events_key = Tenants.requests_per_second_key(tenant)
 
       GenCounter
-      |> expect(:add, fn ^request_events_key -> :ok end)
       |> expect(:add, fn ^broadcast_events_key -> :ok end)
 
       sub_topic = "room:123"
@@ -142,10 +140,8 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
 
     test "handles empty JSON payload", %{conn: conn, tenant: tenant} do
       broadcast_events_key = Tenants.events_per_second_key(tenant)
-      request_events_key = Tenants.requests_per_second_key(tenant)
 
       GenCounter
-      |> expect(:add, fn ^request_events_key -> :ok end)
       |> expect(:add, fn ^broadcast_events_key -> :ok end)
 
       sub_topic = "room:456"
@@ -179,10 +175,8 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
 
     test "handles topics with colons", %{conn: conn, tenant: tenant} do
       broadcast_events_key = Tenants.events_per_second_key(tenant)
-      request_events_key = Tenants.requests_per_second_key(tenant)
 
       GenCounter
-      |> expect(:add, fn ^request_events_key -> :ok end)
       |> expect(:add, fn ^broadcast_events_key -> :ok end)
 
       sub_topic = "room:lobby:main"
@@ -214,11 +208,9 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
       refute_receive {:socket_push, _, _}
     end
 
-    test "returns 422 when private=true and the JWT role cannot be set in Postgres", %{conn: conn, tenant: tenant} do
-      request_events_key = Tenants.requests_per_second_key(tenant)
-
-      # Only request counter is bumped; broadcast counter must NOT be incremented because no message is published.
-      expect(GenCounter, :add, fn ^request_events_key -> :ok end)
+    test "returns 422 when private=true and the JWT role cannot be set in Postgres", %{conn: conn} do
+      # The broadcast counter must NOT be incremented because no message is published.
+      reject(&GenCounter.add/1)
 
       sub_topic = "private:room"
       event = "secret"
@@ -236,10 +228,8 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
 
     test "handles private=false query param (default)", %{conn: conn, tenant: tenant} do
       broadcast_events_key = Tenants.events_per_second_key(tenant)
-      request_events_key = Tenants.requests_per_second_key(tenant)
 
       GenCounter
-      |> expect(:add, fn ^request_events_key -> :ok end)
       |> expect(:add, fn ^broadcast_events_key -> :ok end)
 
       sub_topic = "public:room"
@@ -261,9 +251,8 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
     test "returns 422 when JSON payload exceeds size limit", %{conn: conn, tenant: tenant} do
       # Drop deliveries counted by previous tests sharing this tenant
       Realtime.GenCounter.reset(Tenants.events_per_second_key(tenant))
-      request_events_key = Tenants.requests_per_second_key(tenant)
 
-      expect(GenCounter, :add, fn ^request_events_key -> :ok end)
+      reject(&GenCounter.add/1)
 
       sub_topic = "room:large"
       event = "message"
@@ -313,10 +302,8 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
   describe "Binary broadcast" do
     test "returns 202 when binary message is broadcasted", %{conn: conn, tenant: tenant} do
       broadcast_events_key = Tenants.events_per_second_key(tenant)
-      request_events_key = Tenants.requests_per_second_key(tenant)
 
       GenCounter
-      |> expect(:add, fn ^request_events_key -> :ok end)
       |> expect(:add, fn ^broadcast_events_key -> :ok end)
 
       sub_topic = "binary:room"
@@ -363,10 +350,8 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
 
     test "handles empty binary payload", %{conn: conn, tenant: tenant} do
       broadcast_events_key = Tenants.events_per_second_key(tenant)
-      request_events_key = Tenants.requests_per_second_key(tenant)
 
       GenCounter
-      |> expect(:add, fn ^request_events_key -> :ok end)
       |> expect(:add, fn ^broadcast_events_key -> :ok end)
 
       sub_topic = "binary:empty"
@@ -383,9 +368,8 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
     test "returns 422 when binary payload exceeds size limit", %{conn: conn, tenant: tenant} do
       # Drop deliveries counted by previous tests sharing this tenant
       Realtime.GenCounter.reset(Tenants.events_per_second_key(tenant))
-      request_events_key = Tenants.requests_per_second_key(tenant)
 
-      expect(GenCounter, :add, fn ^request_events_key -> :ok end)
+      reject(&GenCounter.add/1)
 
       sub_topic = "binary:large"
       event = "data"
@@ -435,10 +419,8 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
 
     test "handles application/json with charset", %{conn: conn, tenant: tenant} do
       broadcast_events_key = Tenants.events_per_second_key(tenant)
-      request_events_key = Tenants.requests_per_second_key(tenant)
 
       GenCounter
-      |> expect(:add, fn ^request_events_key -> :ok end)
       |> expect(:add, fn ^broadcast_events_key -> :ok end)
 
       sub_topic = "room:charset"
@@ -573,9 +555,7 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
     end
 
     test "returns 403 when anon caller has no RLS write policy", %{conn: conn, tenant: tenant} do
-      request_events_key = Tenants.requests_per_second_key(tenant)
-
-      expect(GenCounter, :add, fn ^request_events_key -> :ok end)
+      reject(&GenCounter.add/1)
       write_check = [:realtime, :tenants, :write_authorization_check]
       telemetry_ref = :telemetry_test.attach_event_handlers(self(), [write_check])
       external_id = tenant.external_id
@@ -596,9 +576,8 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
       assert_receive {^write_check, ^telemetry_ref, _, %{tenant: ^external_id, tenant_region: "us-east-1"}}
     end
 
-    test "returns 422 when authorization query is canceled", %{conn: conn, tenant: tenant} do
-      request_events_key = Tenants.requests_per_second_key(tenant)
-      expect(GenCounter, :add, fn ^request_events_key -> :ok end)
+    test "returns 422 when authorization query is canceled", %{conn: conn} do
+      reject(&GenCounter.add/1)
 
       expect(Authorization, :get_write_authorizations, fn _, _, [:broadcast] ->
         {:error, :query_canceled,
@@ -614,9 +593,8 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
       assert Jason.decode!(conn.resp_body)["message"] == "Query canceled"
     end
 
-    test "returns 422 when messages partition is missing", %{conn: conn, tenant: tenant} do
-      request_events_key = Tenants.requests_per_second_key(tenant)
-      expect(GenCounter, :add, fn ^request_events_key -> :ok end)
+    test "returns 422 when messages partition is missing", %{conn: conn} do
+      reject(&GenCounter.add/1)
 
       expect(Authorization, :get_write_authorizations, fn _, _, [:broadcast] -> {:error, :missing_partition} end)
 
@@ -629,9 +607,8 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
       assert Jason.decode!(conn.resp_body)["message"] == "Missing messages partition"
     end
 
-    test "returns 429 when authorization signals connection pool exhaustion", %{conn: conn, tenant: tenant} do
-      request_events_key = Tenants.requests_per_second_key(tenant)
-      expect(GenCounter, :add, fn ^request_events_key -> :ok end)
+    test "returns 429 when authorization signals connection pool exhaustion", %{conn: conn} do
+      reject(&GenCounter.add/1)
 
       expect(Authorization, :get_write_authorizations, fn _, _, [:broadcast] -> {:error, :increase_connection_pool} end)
 
@@ -644,9 +621,8 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
       assert Jason.decode!(conn.resp_body)["message"] == "Connection pool exhausted"
     end
 
-    test "returns 422 when tenant database is unavailable", %{conn: conn, tenant: tenant} do
-      request_events_key = Tenants.requests_per_second_key(tenant)
-      expect(GenCounter, :add, fn ^request_events_key -> :ok end)
+    test "returns 422 when tenant database is unavailable", %{conn: conn} do
+      reject(&GenCounter.add/1)
 
       expect(Authorization, :get_write_authorizations, fn _, _, [:broadcast] ->
         {:error, :tenant_database_unavailable}
@@ -661,9 +637,8 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
       assert Jason.decode!(conn.resp_body)["message"] == "Tenant database unavailable"
     end
 
-    test "returns 500 for unexpected authorization errors", %{conn: conn, tenant: tenant} do
-      request_events_key = Tenants.requests_per_second_key(tenant)
-      expect(GenCounter, :add, fn ^request_events_key -> :ok end)
+    test "returns 500 for unexpected authorization errors", %{conn: conn} do
+      reject(&GenCounter.add/1)
 
       expect(Authorization, :get_write_authorizations, fn _, _, [:broadcast] -> {:error, "boom"} end)
 
@@ -676,9 +651,8 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
       assert Jason.decode!(conn.resp_body)["message"] == "Unable to authorize broadcast"
     end
 
-    test "returns 422 when tenant database is initializing", %{conn: conn, tenant: tenant} do
-      request_events_key = Tenants.requests_per_second_key(tenant)
-      expect(GenCounter, :add, fn ^request_events_key -> :ok end)
+    test "returns 422 when tenant database is initializing", %{conn: conn} do
+      reject(&GenCounter.add/1)
 
       expect(Connect, :lookup_or_start_connection, fn _ -> {:error, :initializing} end)
 
@@ -691,9 +665,8 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
       assert Jason.decode!(conn.resp_body)["message"] == "Tenant database initializing"
     end
 
-    test "returns 422 when tenant database connection is initializing", %{conn: conn, tenant: tenant} do
-      request_events_key = Tenants.requests_per_second_key(tenant)
-      expect(GenCounter, :add, fn ^request_events_key -> :ok end)
+    test "returns 422 when tenant database connection is initializing", %{conn: conn} do
+      reject(&GenCounter.add/1)
 
       expect(Connect, :lookup_or_start_connection, fn _ -> {:error, :tenant_database_connection_initializing} end)
 
@@ -706,9 +679,8 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
       assert Jason.decode!(conn.resp_body)["message"] == "Tenant database initializing"
     end
 
-    test "returns 422 when tenant database has too many connections", %{conn: conn, tenant: tenant} do
-      request_events_key = Tenants.requests_per_second_key(tenant)
-      expect(GenCounter, :add, fn ^request_events_key -> :ok end)
+    test "returns 422 when tenant database has too many connections", %{conn: conn} do
+      reject(&GenCounter.add/1)
 
       expect(Connect, :lookup_or_start_connection, fn _ -> {:error, :tenant_db_too_many_connections} end)
 
@@ -721,9 +693,8 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
       assert Jason.decode!(conn.resp_body)["message"] == "Tenant database has too many connections"
     end
 
-    test "returns 422 when connect rate limit is reached", %{conn: conn, tenant: tenant} do
-      request_events_key = Tenants.requests_per_second_key(tenant)
-      expect(GenCounter, :add, fn ^request_events_key -> :ok end)
+    test "returns 422 when connect rate limit is reached", %{conn: conn} do
+      reject(&GenCounter.add/1)
 
       expect(Connect, :lookup_or_start_connection, fn _ -> {:error, :connect_rate_limit_reached} end)
 
@@ -736,9 +707,8 @@ defmodule RealtimeWeb.BroadcastSingleControllerTest do
       assert Jason.decode!(conn.resp_body)["message"] == "Connect rate limit reached"
     end
 
-    test "returns 500 when an RPC error occurs while looking up the connection", %{conn: conn, tenant: tenant} do
-      request_events_key = Tenants.requests_per_second_key(tenant)
-      expect(GenCounter, :add, fn ^request_events_key -> :ok end)
+    test "returns 500 when an RPC error occurs while looking up the connection", %{conn: conn} do
+      reject(&GenCounter.add/1)
 
       expect(Connect, :lookup_or_start_connection, fn _ -> {:error, :rpc_error, :timeout} end)
 

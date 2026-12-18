@@ -5,9 +5,7 @@ defmodule RealtimeWeb.Plugs.AssignTenant do
   import Plug.Conn
   import Phoenix.Controller, only: [json: 2]
 
-  alias Realtime.Api
   alias Realtime.Database
-  alias Realtime.GenCounter
   alias Realtime.RateCounter
   alias Realtime.Tenants
   alias Realtime.Tenants.Cache
@@ -22,11 +20,7 @@ defmodule RealtimeWeb.Plugs.AssignTenant do
       Logger.metadata(external_id: external_id, project: external_id)
       OpenTelemetry.Tracer.set_attributes(external_id: external_id)
 
-      tenant =
-        tenant
-        |> tap(&initialize_counters/1)
-        |> tap(&GenCounter.add(Tenants.requests_per_second_key(&1)))
-        |> Api.preload_counters()
+      initialize_counters(tenant)
 
       assign(conn, :tenant, tenant)
     else
@@ -42,7 +36,6 @@ defmodule RealtimeWeb.Plugs.AssignTenant do
   end
 
   defp initialize_counters(tenant) do
-    RateCounter.new(Tenants.requests_per_second_rate(tenant))
     RateCounter.new(Tenants.events_per_second_rate(tenant))
   end
 end

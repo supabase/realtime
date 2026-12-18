@@ -12,7 +12,6 @@ defmodule Realtime.Api do
   alias Realtime.Api.FeatureFlag
   alias Realtime.Api.Tenant
   alias Realtime.FeatureFlags
-  alias Realtime.GenCounter
   alias Realtime.GenRpc
   alias Realtime.Nodes
   alias Realtime.RateCounter
@@ -348,26 +347,6 @@ defmodule Realtime.Api do
     else
       call(:update_tenant_gcm_migrated_at, [external_id], tenant_id: external_id)
     end
-  end
-
-  @spec preload_counters(nil | Realtime.Api.Tenant.t(), any()) :: nil | Realtime.Api.Tenant.t()
-  def preload_counters(nil), do: nil
-
-  def preload_counters(%Tenant{} = tenant) do
-    rate = Tenants.requests_per_second_rate(tenant)
-
-    preload_counters(tenant, rate)
-  end
-
-  def preload_counters(nil, _rate), do: nil
-
-  def preload_counters(%Tenant{} = tenant, counters_rate) do
-    current = GenCounter.get(counters_rate.id)
-    {:ok, %RateCounter{avg: avg}} = RateCounter.get(counters_rate)
-
-    tenant
-    |> Map.put(:events_per_second_rolling, avg)
-    |> Map.put(:events_per_second_now, current)
   end
 
   @field_to_rate_counter_key %{

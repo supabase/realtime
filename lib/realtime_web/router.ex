@@ -27,7 +27,6 @@ defmodule RealtimeWeb.Router do
   pipeline :tenant_api do
     plug(:accepts, ["json"])
     plug(RealtimeWeb.Plugs.AssignTenant)
-    plug(RealtimeWeb.Plugs.RateLimiter)
     plug(:set_span_request_id)
   end
 
@@ -40,7 +39,6 @@ defmodule RealtimeWeb.Router do
     plug(:accepts, ["json", "octet-stream"])
     plug(RealtimeWeb.Plugs.ValidateBroadcastContentType)
     plug(RealtimeWeb.Plugs.AssignTenant)
-    plug(RealtimeWeb.Plugs.RateLimiter)
     plug(:set_span_request_id)
   end
 

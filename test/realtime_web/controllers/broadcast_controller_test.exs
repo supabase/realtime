@@ -47,10 +47,8 @@ defmodule RealtimeWeb.BroadcastControllerTest do
   describe "broadcast" do
     test "returns 202 when batch of messages is broadcasted", %{conn: conn, tenant: tenant} do
       broadcast_events_key = Tenants.events_per_second_key(tenant)
-      request_events_key = Tenants.requests_per_second_key(tenant)
 
       GenCounter
-      |> expect(:add, fn ^request_events_key -> :ok end)
       |> expect(:add, 3, fn ^broadcast_events_key -> :ok end)
 
       # |> stub(:add, fn key -> call_original(GenCounter, :add, [key]) end)
@@ -140,9 +138,6 @@ defmodule RealtimeWeb.BroadcastControllerTest do
              }
 
       assert conn.status == 422
-
-      {:ok, rate_counter} = RateCounterHelper.tick!(Tenants.requests_per_second_rate(tenant))
-      assert rate_counter.avg != 0.0
 
       {:ok, rate_counter} = RateCounterHelper.tick!(Tenants.events_per_second_rate(tenant))
       assert [0 | _] = rate_counter.bucket
@@ -261,7 +256,6 @@ defmodule RealtimeWeb.BroadcastControllerTest do
       db_conn: db_conn,
       tenant: tenant
     } do
-      request_events_key = Tenants.requests_per_second_key(tenant)
       broadcast_events_key = Tenants.events_per_second_key(tenant)
       expect(TenantBroadcaster, :pubsub_broadcast, 5, fn _, _, _, _ -> :ok end)
 
@@ -280,7 +274,6 @@ defmodule RealtimeWeb.BroadcastControllerTest do
         end)
 
       GenCounter
-      |> expect(:add, fn ^request_events_key -> :ok end)
       |> expect(:add, length(messages), fn ^broadcast_events_key -> :ok end)
 
       conn = post(conn, Routes.broadcast_path(conn, :broadcast), %{"messages" => messages})
@@ -315,7 +308,6 @@ defmodule RealtimeWeb.BroadcastControllerTest do
       db_conn: db_conn,
       tenant: tenant
     } do
-      request_events_key = Tenants.requests_per_second_key(tenant)
       broadcast_events_key = Tenants.events_per_second_key(tenant)
       expect(TenantBroadcaster, :pubsub_broadcast, 6, fn _, _, _, _ -> :ok end)
 
@@ -344,7 +336,6 @@ defmodule RealtimeWeb.BroadcastControllerTest do
           ]
 
       GenCounter
-      |> expect(:add, fn ^request_events_key -> :ok end)
       |> expect(:add, length(messages), fn ^broadcast_events_key -> :ok end)
 
       conn = post(conn, Routes.broadcast_path(conn, :broadcast), %{"messages" => messages})
@@ -397,7 +388,6 @@ defmodule RealtimeWeb.BroadcastControllerTest do
       db_conn: db_conn,
       tenant: tenant
     } do
-      request_events_key = Tenants.requests_per_second_key(tenant)
       broadcast_events_key = Tenants.events_per_second_key(tenant)
       expect(TenantBroadcaster, :pubsub_broadcast, 5, fn _, _, _, _ -> :ok end)
 
@@ -418,7 +408,6 @@ defmodule RealtimeWeb.BroadcastControllerTest do
         end)
 
       GenCounter
-      |> expect(:add, fn ^request_events_key -> :ok end)
       # remove the one message that won't be broadcasted for this user
       |> expect(:add, length(messages) - 1, fn ^broadcast_events_key -> :ok end)
 
@@ -452,7 +441,6 @@ defmodule RealtimeWeb.BroadcastControllerTest do
 
     @tag role: "anon"
     test "user without permission won't broadcast", %{conn: conn, db_conn: db_conn, tenant: tenant} do
-      request_events_key = Tenants.requests_per_second_key(tenant)
       reject(&TenantBroadcaster.pubsub_broadcast/4)
 
       messages =
@@ -472,8 +460,7 @@ defmodule RealtimeWeb.BroadcastControllerTest do
           }
         end)
 
-      GenCounter
-      |> expect(:add, fn ^request_events_key -> 1 end)
+      reject(&GenCounter.add/1)
 
       conn = post(conn, Routes.broadcast_path(conn, :broadcast), %{"messages" => messages})
 
