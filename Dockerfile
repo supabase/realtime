@@ -23,7 +23,7 @@ RUN set -eux; \
     bun build --compile src/cli/main.ts --outfile /tmp/pgdelta; \
     /tmp/pgdelta --help > /dev/null; \
     xz -9 -e -T0 -c /tmp/pgdelta > /tmp/pgdelta.xz; \
-    cd / && find build -path '*/@libpg-query/parser/wasm/libpg-query.wasm' > /tmp/libpg-query.txt; \
+    cd / && find build -path '*/libpg-query/wasm/libpg-query.wasm' > /tmp/libpg-query.txt; \
     test -s /tmp/libpg-query.txt; \
     tar -czf /tmp/libpg-query.tar.gz -T /tmp/libpg-query.txt; \
     printf '%s\n' \
