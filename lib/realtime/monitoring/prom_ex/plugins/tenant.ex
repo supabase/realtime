@@ -41,7 +41,7 @@ defmodule Realtime.PromEx.Plugins.Tenant do
           event_name: [:realtime, :tenants, :payload, :size],
           measurement: :size,
           description: "Tenant payload size",
-          tags: [:tenant, :message_type],
+          tags: [:tenant, :tenant_region, :message_type],
           unit: :byte,
           reporter_options: [peep_bucket_calculator: PayloadSize.Buckets]
         )
@@ -60,14 +60,14 @@ defmodule Realtime.PromEx.Plugins.Tenant do
           event_name: [:realtime, :connections],
           description: "The node total count of connected clients for a tenant.",
           measurement: :connected,
-          tags: [:tenant]
+          tags: [:tenant, :tenant_region]
         ),
         last_value(
           [:realtime, :connections, :connected_cluster],
           event_name: [:realtime, :connections],
           description: "The cluster total count of connected clients for a tenant.",
           measurement: :connected_cluster,
-          tags: [:tenant]
+          tags: [:tenant, :tenant_region]
         )
       ],
       detach_on_error: false
@@ -101,7 +101,7 @@ defmodule Realtime.PromEx.Plugins.Tenant do
           connected_cluster: Map.get(cluster_counts, tenant_id, 0),
           limit: tenant.max_concurrent_users
         },
-        %{tenant: tenant_id}
+        Telemetry.tenant_metadata(tenant)
       )
     end
   end
@@ -122,7 +122,7 @@ defmodule Realtime.PromEx.Plugins.Tenant do
           event_name: [:realtime, :replication, :poller, :query, :stop],
           measurement: :duration,
           description: "Duration of the logical replication slot polling query for Realtime RLS.",
-          tags: [:tenant],
+          tags: [:tenant, :tenant_region],
           unit: {:microsecond, :millisecond},
           reporter_options: [peep_bucket_calculator: Replication.Buckets]
         ),
@@ -131,35 +131,35 @@ defmodule Realtime.PromEx.Plugins.Tenant do
           event_name: [:realtime, :replication, :poller, :stop],
           description:
             "How many times the tenant's Postgres Changes poller terminated, split by reason. reason=max_retries_reached is the give-up: it is not restarted, so the tenant's subscriptions stop broadcasting until it reconnects.",
-          tags: [:tenant, :reason],
+          tags: [:tenant, :tenant_region, :reason],
           tag_values: &poller_stop_tags/1
         ),
         counter(
           [:realtime, :replication, :poller, :exception, :total],
           event_name: [:realtime, :replication, :poller, :exception],
           description: "How many times the tenant's Postgres Changes poller crashed (terminated abnormally).",
-          tags: [:tenant]
+          tags: [:tenant, :tenant_region]
         ),
         counter(
           [:realtime, :replication, :poller, :query, :exception, :total],
           event_name: [:realtime, :replication, :poller, :query, :exception],
           description:
             "How many of the tenant's polls failed reading changes from the replication slot, split by reason. reason=object_in_use means another backend held the slot. Sustained values come before its poller gives up.",
-          tags: [:tenant, :reason],
+          tags: [:tenant, :tenant_region, :reason],
           tag_values: &poller_query_exception_tags/1
         ),
         counter(
           [:realtime, :replication, :poller, :prepare, :exception, :total],
           event_name: [:realtime, :replication, :poller, :prepare, :exception],
           description: "How many of the tenant's attempts to prepare the replication slot for polling failed.",
-          tags: [:tenant]
+          tags: [:tenant, :tenant_region]
         ),
         sum(
           [:realtime, :replication, :poller, :changes, :dispatch],
           event_name: [:realtime, :replication, :poller, :changes, :dispatch],
           measurement: :count,
           description: "Number of Postgres Changes rows the poller broadcast to subscribers.",
-          tags: [:tenant]
+          tags: [:tenant, :tenant_region]
         )
       ]
     )
@@ -184,42 +184,42 @@ defmodule Realtime.PromEx.Plugins.Tenant do
           event_name: [:realtime, :rate_counter, :channel, :events],
           measurement: :sum,
           description: "Sum of messages sent on a Realtime Channel.",
-          tags: [:tenant]
+          tags: [:tenant, :tenant_region]
         ),
         sum(
           [:realtime, :channel, :presence_events],
           event_name: [:realtime, :rate_counter, :channel, :presence_events],
           measurement: :sum,
           description: "Sum of presence messages sent on a Realtime Channel.",
-          tags: [:tenant]
+          tags: [:tenant, :tenant_region]
         ),
         sum(
           [:realtime, :channel, :db_events],
           event_name: [:realtime, :rate_counter, :channel, :db_events],
           measurement: :sum,
           description: "Sum of db messages sent on a Realtime Channel.",
-          tags: [:tenant]
+          tags: [:tenant, :tenant_region]
         ),
         sum(
           [:realtime, :channel, :joins],
           event_name: [:realtime, :channel, :joins],
           measurement: :count,
           description: "Sum of Realtime Channel joins.",
-          tags: [:tenant]
+          tags: [:tenant, :tenant_region]
         ),
         sum(
           [:realtime, :channel, :input_bytes],
           event_name: [:realtime, :channel, :input_bytes],
           description: "Sum of input bytes sent on sockets.",
           measurement: :size,
-          tags: [:tenant]
+          tags: [:tenant, :tenant_region]
         ),
         sum(
           [:realtime, :channel, :output_bytes],
           event_name: [:realtime, :channel, :output_bytes],
           description: "Sum of output bytes sent on sockets.",
           measurement: :size,
-          tags: [:tenant]
+          tags: [:tenant, :tenant_region]
         ),
         distribution(
           [:realtime, :tenants, :read_authorization_check],
@@ -227,7 +227,7 @@ defmodule Realtime.PromEx.Plugins.Tenant do
           measurement: :latency,
           unit: :millisecond,
           description: "Latency of read authorization checks.",
-          tags: [:tenant],
+          tags: [:tenant, :tenant_region],
           reporter_options: [peep_bucket_calculator: Latency.Buckets]
         ),
         distribution(
@@ -236,7 +236,7 @@ defmodule Realtime.PromEx.Plugins.Tenant do
           measurement: :latency,
           unit: :millisecond,
           description: "Latency of write authorization checks.",
-          tags: [:tenant],
+          tags: [:tenant, :tenant_region],
           reporter_options: [peep_bucket_calculator: Latency.Buckets]
         ),
         distribution(
@@ -245,7 +245,7 @@ defmodule Realtime.PromEx.Plugins.Tenant do
           measurement: :latency_committed_at,
           unit: :millisecond,
           description: "Latency of database transaction start until reaches server to be broadcasted",
-          tags: [:tenant],
+          tags: [:tenant, :tenant_region],
           reporter_options: [peep_bucket_calculator: BroadcastFromDatabase.Buckets]
         ),
         distribution(
@@ -254,7 +254,7 @@ defmodule Realtime.PromEx.Plugins.Tenant do
           measurement: :latency_inserted_at,
           unit: {:microsecond, :millisecond},
           description: "Latency of database inserted_at until reaches server to be broadcasted",
-          tags: [:tenant],
+          tags: [:tenant, :tenant_region],
           reporter_options: [peep_bucket_calculator: BroadcastFromDatabase.Buckets]
         ),
         distribution(
@@ -263,7 +263,7 @@ defmodule Realtime.PromEx.Plugins.Tenant do
           measurement: :latency,
           unit: :millisecond,
           description: "Latency of broadcast replay",
-          tags: [:tenant],
+          tags: [:tenant, :tenant_region],
           reporter_options: [peep_bucket_calculator: Latency.Buckets]
         ),
         sum(
@@ -271,7 +271,7 @@ defmodule Realtime.PromEx.Plugins.Tenant do
           event_name: [:realtime, :broadcast, :replay],
           measurement: :messages,
           description: "Sum of broadcast messages read from realtime.messages to replay on private channel joins.",
-          tags: [:tenant]
+          tags: [:tenant, :tenant_region]
         )
       ]
     )
@@ -287,7 +287,7 @@ defmodule Realtime.PromEx.Plugins.Tenant do
           measurement: :count,
           description:
             "Number of Postgres Changes subscribers tracked for the tenant across the cluster. A drop to zero while clients are connected points at a pool that lost its subscriptions.",
-          tags: [:tenant]
+          tags: [:tenant, :tenant_region]
         ),
         sum(
           [:realtime, :subscriptions, :manager, :dead_pid],
@@ -295,7 +295,7 @@ defmodule Realtime.PromEx.Plugins.Tenant do
           measurement: :quantity,
           description:
             "Number of not-alive subscriber pids the manager handled, tagged by reason. reason=phantom is a dead pid still holding a subscription that was reaped (subscription churn or leak); reason=not_found is a dead pid already gone from the pool (benign race).",
-          tags: [:tenant, :reason]
+          tags: [:tenant, :tenant_region, :reason]
         )
       ]
     )
@@ -311,7 +311,7 @@ defmodule Realtime.PromEx.Plugins.Tenant do
         _ -> :other
       end
 
-    %{tenant: metadata.tenant, reason: reason}
+    metadata |> Map.take([:tenant, :tenant_region]) |> Map.put(:reason, reason)
   end
 
   defp poller_query_exception_tags(metadata) do
@@ -322,6 +322,6 @@ defmodule Realtime.PromEx.Plugins.Tenant do
         _ -> :other
       end
 
-    %{tenant: metadata.tenant, reason: reason}
+    metadata |> Map.take([:tenant, :tenant_region]) |> Map.put(:reason, reason)
   end
 end

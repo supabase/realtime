@@ -256,9 +256,13 @@ defmodule Realtime.GenRpcPubSub.Worker do
   # Routed broadcast: the origin named us as the
   # router for `tenant_id`. Deliver only to the nodes Muster says hold the tenant.
   def handle_info(
-        {:route, tenant_id, topic, message, dispatcher, origin, view_hash, relay_key},
+        {:route, tenant_id, topic, message, dispatcher, origin, view_hash, relay_key} = msg,
         %__MODULE__{pubsub: pubsub, worker: worker, scope: scope, my_region: my_region} = state
       ) do
+    # The router hop crossed the network, so it counts even when this node is not a target.
+    measure_presence_replication_received(topic, msg)
+    measure_broadcast_fanout(message)
+
     # We are being extra catious here because Muster.targets/3 would already detect the different sender view hash
     # But this also covers if we have a bug and we just sent to the wrong node.
     nodes =
@@ -287,9 +291,13 @@ defmodule Realtime.GenRpcPubSub.Worker do
   # region and tagged the message with the view_hash it derived from the expected
   # region's membership.
   def handle_info(
-        {:route_region, topic, tenant_id, message, dispatcher, view_hash, relay_key},
+        {:route_region, topic, tenant_id, message, dispatcher, view_hash, relay_key} = msg,
         %__MODULE__{pubsub: pubsub, worker: worker, scope: scope, my_region: my_region} = state
       ) do
+    # The router hop crossed the network, so it counts even when this node is not a target.
+    measure_presence_replication_received(topic, msg)
+    measure_broadcast_fanout(message)
+
     nodes =
       case Forum.Muster.router(scope, tenant_id) do
         # We really are the router: authoritative occupancy, or a region flood on a
@@ -359,13 +367,8 @@ defmodule Realtime.GenRpcPubSub.Worker do
         n, {local?, remote} -> {local?, [n | remote]}
       end)
 
-    if local? do
-      # The router is also a target. Its copy does not arrive as an :ftl, so it measures the message
-      # here, with the size of the :ftl that a remote target would receive.
-      measure_presence_replication_received(topic, forward_to_local(topic, message, dispatcher))
-      measure_broadcast_fanout(message)
-      Phoenix.PubSub.local_broadcast(pubsub, topic, message, dispatcher)
-    end
+    # The caller already measured the message that brought it here.
+    if local?, do: Phoenix.PubSub.local_broadcast(pubsub, topic, message, dispatcher)
 
     if remote != [] do
       Realtime.GenRpc.abcast(remote, worker, forward_to_local(topic, message, dispatcher), key: relay_key)

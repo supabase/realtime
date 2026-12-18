@@ -24,6 +24,7 @@ defmodule Realtime.Integration.RtChannel.ConnectionLifecycleTest do
   setup [:checkout_tenant]
 
   describe "socket connect - tenant not found" do
+    @tag :client_contract
     test "logs TenantNotFound and rejects connection for unknown external_id", %{serializer: serializer} do
       external_id = "nonexistent-#{System.unique_integer([:positive])}"
       fake_tenant = %{external_id: external_id}
@@ -410,41 +411,6 @@ defmodule Realtime.Integration.RtChannel.ConnectionLifecycleTest do
                        payload: %{"response" => %{"postgres_changes" => []}, "status" => "ok"}
                      },
                      500
-    end
-  end
-
-  describe "rate limits - events per second" do
-    setup [:rls_context]
-
-    test "max_events_per_second limit is reported without closing the channel", %{
-      tenant: tenant,
-      serializer: serializer
-    } do
-      RateCounterHelper.stop(tenant.external_id)
-
-      log =
-        capture_log(fn ->
-          {socket, _} = get_connection(tenant, serializer, role: "authenticated")
-          config = %{broadcast: %{self: true, ack: false}, private: false, presence: %{enabled: false}}
-          realtime_topic = "realtime:#{random_string()}"
-
-          WebsocketClient.join(socket, realtime_topic, %{config: config})
-          assert_receive %Message{event: "phx_reply", payload: %{"status" => "ok"}, topic: ^realtime_topic}, 500
-
-          for _ <- 1..1000, Process.alive?(socket) do
-            WebsocketClient.send_event(socket, realtime_topic, "broadcast", %{})
-            assert_receive %Message{event: "broadcast", topic: ^realtime_topic}, 500
-          end
-
-          RateCounterHelper.tick_tenant_rate_counters!(tenant.external_id)
-
-          WebsocketClient.send_event(socket, realtime_topic, "broadcast", %{})
-
-          assert_receive %Message{event: "broadcast", topic: ^realtime_topic}, 500
-          refute_receive %Message{event: "phx_close"}, 1000
-        end)
-
-      assert log =~ "MessagePerSecondRateLimitReached"
     end
   end
 

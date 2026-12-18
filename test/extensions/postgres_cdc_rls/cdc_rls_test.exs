@@ -372,14 +372,14 @@ defmodule Extensions.PostgresCdcRlsTest do
         :telemetry,
         [:realtime, :tenants, :payload, :size],
         %{size: _},
-        %{tenant: ^external_id, message_type: :postgres_changes}
+        %{tenant: ^external_id, tenant_region: "us-east-1", message_type: :postgres_changes}
       }
     end
 
     # Flaky on OrioleDB: decoding the slot can PANIC Postgres, which kills this test.
     # Decided not to skip for now, as we recover from flakies and then we can't forget to turn it back on.
     # See https://github.com/orioledb/orioledb/issues/1589
-    test "db events rate limit does not drop changes", %{tenant: tenant, conn: conn} do
+    test "db events are delivered and counted", %{tenant: tenant, conn: conn} do
       on_exit(fn -> PostgresCdcRls.handle_stop(tenant.external_id, 10_000) end)
 
       %Tenant{extensions: extensions, external_id: external_id} = tenant
@@ -406,22 +406,9 @@ defmodule Extensions.PostgresCdcRlsTest do
 
       rate = Realtime.Tenants.db_events_per_second_rate(tenant)
 
-      log =
-        capture_log(fn ->
-          # increment artifically the counter to  reach the limit
-          tenant.external_id
-          |> Realtime.Tenants.db_events_per_second_key()
-          |> Realtime.GenCounter.add(100_000_000)
-
-          RateCounterHelper.tick!(rate)
-        end)
-
-      assert log =~ "MessagePerSecondRateLimitReached: Too many postgres changes messages per second"
-
       # Insert a record
       %{rows: [[id]]} = Postgrex.query!(conn, "insert into test (details) values ('test') returning id", [])
 
-      # The change is still delivered even though the limit is triggered
       assert_receive {:socket_push, :text, data}, 5000
 
       assert %{
@@ -430,11 +417,11 @@ defmodule Extensions.PostgresCdcRlsTest do
              } =
                Jason.decode!(data)
 
-      assert {:ok, %RateCounter{id: {:channel, :db_events, ^external_id}, bucket: bucket, limit: %{triggered: true}}} =
+      assert {:ok, %RateCounter{id: {:channel, :db_events, ^external_id}, bucket: bucket}} =
                RateCounterHelper.tick!(rate)
 
-      # The delivered change is still counted
-      assert Enum.sum(bucket) > 100_000_000
+      # The delivered change is counted
+      assert Enum.sum(bucket) >= 1
     end
   end
 

@@ -1,4 +1,5 @@
 defmodule Realtime.PromEx do
+  alias Realtime.PromEx.Plugins.BroadcastDelivery
   alias Realtime.PromEx.Plugins.ClientRequests
   alias Realtime.PromEx.Plugins.Distributed
   alias Realtime.PromEx.Plugins.GenRpc
@@ -95,7 +96,10 @@ defmodule Realtime.PromEx do
         name: name,
         metrics: metrics,
         global_tags: global_tags(),
-        storage: {Realtime.Monitoring.Peep.PartitionedTables, tables: 4, routing_tag: :tenant}
+        storage:
+          {Realtime.Monitoring.Peep.PartitionedTables,
+           tables: Application.get_env(:realtime, :metrics_storage_tables, System.schedulers_online()),
+           routing_tag: :tenant}
       )
     end
 
@@ -130,7 +134,8 @@ defmodule Realtime.PromEx do
       {Rollcall, poll_rate: poll_rate},
       PresenceComparison,
       {PolicyEval, poll_rate: poll_rate},
-      ClientRequests
+      ClientRequests,
+      BroadcastDelivery
     ]
   end
 

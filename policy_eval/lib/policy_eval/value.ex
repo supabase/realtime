@@ -13,7 +13,9 @@ defmodule PolicyEval.Value do
   unsupported argument is returned unchanged, even when another argument is `nil`.
 
   These functions assume a UTF-8 database with a deterministic default collation, and text values
-  without NUL bytes (Postgres text can't hold them).
+  that are valid UTF-8 without NUL bytes (Postgres text can't hold anything else).
+  `PolicyEval.PolicySet` falls back before it evaluates anything when a value of the env isn't such
+  text.
   """
 
   @type t :: {:text, binary()} | {:uuid, <<_::128>>} | {:jsonb, term()} | {:int4, integer()} | boolean() | nil

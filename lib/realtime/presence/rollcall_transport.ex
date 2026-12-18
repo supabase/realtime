@@ -28,7 +28,7 @@ defmodule Realtime.Presence.RollcallTransport do
   end
 
   @impl true
-  def heartbeat(%{scope: scope, pubsub: pubsub}, message) do
+  def broadcast(%{scope: scope, pubsub: pubsub}, message) do
     Phoenix.PubSub.broadcast_from(pubsub, self(), topic_for(scope), wrap(scope, message))
     :ok
   end
@@ -40,8 +40,7 @@ defmodule Realtime.Presence.RollcallTransport do
         Phoenix.PubSub.local_broadcast(
           pubsub,
           partition,
-          broadcast_message(partition, diff, Map.get(state, :start_time)),
-          RealtimeWeb.RealtimeChannel.MessageDispatcher
+          broadcast_message(partition, diff, Map.get(state, :start_time))
         )
 
       :shadow ->

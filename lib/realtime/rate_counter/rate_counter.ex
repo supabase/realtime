@@ -139,6 +139,7 @@ defmodule Realtime.RateCounter do
   @impl true
   def init(args) do
     id = Keyword.fetch!(args, :id)
+    Process.set_label({__MODULE__, id})
     telem_opts = Keyword.get(args, :telemetry)
     every = Keyword.get(args, :tick, @tick)
     max_bucket_len = Keyword.get(args, :max_bucket_len, @max_bucket_len)

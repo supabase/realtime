@@ -25,7 +25,9 @@ defmodule PresenceScale.Plan do
 
   @doc """
   Builds the plan for `settings`: a map with the keys `nodes`, `tenants`, `entries`,
-  `tenant_exponent`, `topic_exponent` and `seed`.
+  `tenant_exponent`, `topic_exponent` and `seed`, and the optional key `copies`. With `copies`, the
+  plan makes the tenant sizes of `tenants / copies` tenants and `entries / copies` entries, and
+  repeats them `copies` times. The default is 1.
 
   Returns a map with these keys:
 
@@ -38,7 +40,7 @@ defmodule PresenceScale.Plan do
       raise "the plan has #{entries} entries for #{tenants} tenants. Each tenant needs at least one entry"
     end
 
-    sizes = tenant_sizes(tenants, entries, settings.tenant_exponent)
+    sizes = tenant_sizes(tenants, entries, settings.tenant_exponent, Map.get(settings, :copies, 1))
     weights = cumulative_weights(hd(sizes), settings.topic_exponent)
     rng = :rand.seed_s(:exsss, {settings.seed, 7919, 104_729})
 
@@ -52,6 +54,19 @@ defmodule PresenceScale.Plan do
       end)
 
     %{channels: channels, facts: facts(channels, sizes, topic_sizes, nodes)}
+  end
+
+  # The entries of each tenant. The plan has `copies` copies of the same tenant sizes, one after the
+  # other, so the first tenant is a largest tenant.
+  defp tenant_sizes(tenants, entries, exponent, copies) do
+    if rem(tenants, copies) != 0 or rem(entries, copies) != 0 do
+      raise "#{copies} copies do not divide #{tenants} tenants and #{entries} entries"
+    end
+
+    div(tenants, copies)
+    |> tenant_sizes(div(entries, copies), exponent)
+    |> List.duplicate(copies)
+    |> Enum.concat()
   end
 
   # The entries of each tenant, largest first. Every tenant gets one entry. The rest go by weight,

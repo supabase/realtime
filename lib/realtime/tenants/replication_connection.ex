@@ -21,7 +21,6 @@ defmodule Realtime.Tenants.ReplicationConnection do
   alias Realtime.Tenants.Cache
   alias Realtime.Tenants.Connect
   alias Realtime.Tenants.ReplicationConnection.Watchdog
-  alias RealtimeWeb.RealtimeChannel
   alias RealtimeWeb.Socket.UserBroadcast
   alias RealtimeWeb.TenantBroadcaster
 
@@ -217,6 +216,8 @@ defmodule Realtime.Tenants.ReplicationConnection do
     # But ReplicationConnection does not interact with DbConnection so we don't
     # want to trap exits
     Process.flag(:trap_exit, false)
+    # Postgrex.Protocol.connect/1 also replaces the process label with its own
+    Process.set_label({__MODULE__, state.tenant_id})
     replication_slot_name = replication_slot_name(@schema, @table)
     Logger.info("Checking if replication slot #{replication_slot_name} exists")
 
@@ -356,7 +357,6 @@ defmodule Realtime.Tenants.ReplicationConnection do
   @impl true
   def handle_data(data, state) when is_keep_alive(data) do
     %KeepAlive{reply: reply, wal_end: wal_end} = parse(data)
-    wal_end = wal_end + 1
 
     message = standby_status(wal_end, wal_end, wal_end, reply)
 
@@ -441,11 +441,12 @@ defmodule Realtime.Tenants.ReplicationConnection do
       RateCounter.get(events_per_second_rate)
       GenCounter.add(events_per_second_rate.id)
 
+      tenant_metadata = Telemetry.tenant_metadata(tenant)
+
       TenantBroadcaster.pubsub_broadcast(
-        tenant.external_id,
+        tenant_metadata,
         tenant_topic,
         broadcast,
-        RealtimeChannel.MessageDispatcher,
         :broadcast
       )
 
@@ -454,7 +455,7 @@ defmodule Realtime.Tenants.ReplicationConnection do
       Telemetry.execute(
         [:realtime, :tenants, :broadcast_from_database],
         %{latency_committed_at: latency_committed_at, latency_inserted_at: latency_inserted_at},
-        %{tenant: tenant_id}
+        tenant_metadata
       )
 
       {:noreply, state}

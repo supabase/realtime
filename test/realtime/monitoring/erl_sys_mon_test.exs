@@ -11,6 +11,7 @@ defmodule Realtime.Monitoring.ErlSysMonTest do
         capture_log(fn ->
           Task.async(fn ->
             Process.register(self(), TestProcess)
+            Process.set_label({:test_label, 123})
             Enum.map(1..1000, &send(self(), &1))
             # Wait  for ErlSysMon to notice
             Process.sleep(4000)
@@ -21,6 +22,7 @@ defmodule Realtime.Monitoring.ErlSysMonTest do
       assert log =~ "Realtime.ErlSysMon message:"
       assert log =~ "$initial_call\", {Realtime.Monitoring.ErlSysMonTest"
       assert log =~ "ancestors\", [#{inspect(self())}]"
+      assert log =~ "$process_label\", {:test_label, 123}"
       assert log =~ "registered_name: TestProcess"
       assert log =~ "message_queue_len: "
       assert log =~ "total_heap_size: "

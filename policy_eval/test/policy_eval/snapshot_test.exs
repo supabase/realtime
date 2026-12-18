@@ -32,6 +32,11 @@ defmodule PolicyEval.SnapshotTest do
       assert %Snapshot{profile: @profile, rls_enabled: false, rls_forced: true, roles: @roles, policies: []} = snapshot
     end
 
+    test "keeps the unmodelled setup, empty by default" do
+      assert new_snapshot(attrs([])).unmodelled_setup == []
+      assert new_snapshot(attrs([], %{unmodelled_setup: [:triggers]})).unmodelled_setup == [:triggers]
+    end
+
     test "parses and resolves the expressions of every policy" do
       snapshot =
         new_snapshot(

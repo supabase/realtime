@@ -905,6 +905,44 @@ defmodule PolicyEvalScenarios do
   end
 
   @doc """
+  Setups the loader reports, so that every answer is a fallback (`unmodelled_setup` of
+  `PolicyEval.Snapshot`). Each changes what Postgres answers: the membership lets `anon` do what a
+  policy for `authenticated` allows, one trigger raises on every probe row, and the other skips the
+  row, which makes Postgres report a write as allowed that the policies deny.
+  """
+  @spec unmodelled_setup_scenarios() :: [map()]
+  def unmodelled_setup_scenarios do
+    policies = [
+      policy_sql("a", "FOR SELECT TO authenticated, anon USING (realtime.topic() = 'x')"),
+      policy_sql("b", "FOR INSERT TO authenticated, anon WITH CHECK (realtime.topic() = 'x')")
+    ]
+
+    setups = [
+      {"anon is a member of authenticated, which has a permissive policy", ["authenticated", "anon", "service_role"],
+       ["GRANT authenticated TO anon"],
+       [policy_sql("members", "FOR ALL TO authenticated USING (true) WITH CHECK (true)")]},
+      {"a trigger that raises", ["authenticated", "anon", "service_role"],
+       [
+         "CREATE FUNCTION public.policy_eval_raise() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no'; END $$",
+         "CREATE TRIGGER policy_eval_raise BEFORE INSERT ON realtime.messages FOR EACH ROW EXECUTE FUNCTION public.policy_eval_raise()"
+       ], []},
+      {"a trigger that skips the row", ["authenticated", "anon", "service_role"],
+       [
+         "CREATE FUNCTION public.policy_eval_skip() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$",
+         "CREATE TRIGGER policy_eval_skip BEFORE INSERT ON realtime.messages FOR EACH ROW EXECUTE FUNCTION public.policy_eval_skip()"
+       ], []}
+    ]
+
+    for {label, roles, setup, extra_policies} <- setups, role <- roles, topic <- ["x", "y"] do
+      scenario("unmodelled setup", "#{label}, #{role}, topic #{inspect(topic)}", policies ++ extra_policies,
+        role: role,
+        topic: topic
+      )
+      |> Map.update!(:setup, &(&1 ++ setup))
+    end
+  end
+
+  @doc """
   A write is a plain INSERT: `realtime.authorize` runs no SELECT on a write-only call. So the SELECT
   privilege and the SELECT policies don't change a write, see `PolicyEval.PolicySet`. Each scenario
   has an INSERT policy, and a SELECT setup that makes a SELECT of the table fail even when it reads
@@ -968,6 +1006,28 @@ defmodule PolicyEvalScenarios do
       end
 
     from_revokes ++ from_policies
+  end
+
+  @doc """
+  A topic or a sub that Postgres rejects as input, before any policy runs
+
+  an overlong UTF-8 encoding and a NUL byte. The policies allow every topic but `x`,
+  so comparing the bytes would allow these, and `service_role` bypasses RLS, so it
+  would be allowed without any policy.
+  """
+  @spec rejected_text_scenarios() :: [map()]
+  def rejected_text_scenarios do
+    policies = [
+      policy_sql("not x", "FOR SELECT TO authenticated, anon USING (realtime.topic() <> 'x')"),
+      policy_sql("not x, write", "FOR INSERT TO authenticated, anon WITH CHECK (realtime.topic() <> 'x')")
+    ]
+
+    for {label, text} <- [{"isn't valid UTF-8", <<97, 224, 128, 98>>}, {"contains a NUL byte", "a\0b"}],
+        role <- ["authenticated", "anon", "service_role"],
+        # The claims are given, so that the sub is only in its setting: it can't be JSON as it is
+        {field, env_opts} <- [topic: [topic: text], sub: [sub: text, claims: %{"role" => role}]] do
+      scenario("rejected text", "a #{field} that #{label}, #{role}", policies, [role: role] ++ env_opts)
+    end
   end
 
   @doc """
