@@ -108,5 +108,31 @@ defmodule Realtime.Api.ExtensionsTest do
       settings = Ecto.Changeset.get_change(changeset, :settings)
       refute Map.has_key?(settings, "db_password")
     end
+
+    for stored_cipher <- [:gcm, :ecb] do
+      test "keeps the stored #{stored_cipher} ciphertext when the same value is sent again, even if GCM is asked for" do
+        stored = %{"db_password" => Realtime.Crypto.encrypt!("secret", cipher: unquote(stored_cipher))}
+
+        changeset =
+          %Extensions{settings: stored}
+          |> Ecto.Changeset.cast(%{type: "test", settings: %{"db_password" => "secret"}}, [:type, :settings])
+          |> Extensions.encrypt_settings([{"db_password", &is_binary/1, true}], cipher: :gcm)
+
+        refute Ecto.Changeset.changed?(changeset, :settings)
+      end
+    end
+
+    test "re-encrypts a value that differs from the stored one" do
+      stored = %{"db_password" => Realtime.Crypto.encrypt!("secret", cipher: :gcm)}
+
+      changeset =
+        %Extensions{settings: stored}
+        |> Ecto.Changeset.cast(%{type: "test", settings: %{"db_password" => "rotated"}}, [:type, :settings])
+        |> Extensions.encrypt_settings([{"db_password", &is_binary/1, true}], cipher: :gcm)
+
+      settings = Ecto.Changeset.get_change(changeset, :settings)
+      assert Realtime.Crypto.gcm?(settings["db_password"])
+      assert Realtime.Crypto.decrypt!(settings["db_password"]) == "rotated"
+    end
   end
 end

@@ -21,6 +21,7 @@ defmodule Realtime.Api do
   alias Realtime.Tenants
   alias Realtime.Tenants.Cache
   alias Realtime.Tenants.Connect
+  alias Realtime.Tenants.Encryption
   alias RealtimeWeb.UserSocket
 
   defguard requires_disconnect(changeset)
@@ -120,7 +121,7 @@ defmodule Realtime.Api do
 
     if master_region?() do
       %Tenant{}
-      |> Tenant.changeset(attrs)
+      |> Tenant.changeset(attrs, cipher: Encryption.cipher_for(tenant_id))
       |> Repo.insert()
       |> case do
         {:ok, tenant} ->
@@ -150,7 +151,7 @@ defmodule Realtime.Api do
   end
 
   defp update_tenant(%Tenant{} = tenant, attrs) do
-    changeset = Tenant.changeset(tenant, attrs)
+    changeset = Tenant.changeset(tenant, attrs, cipher: Encryption.cipher_for(tenant))
     updated = Repo.update(changeset)
 
     case updated do
@@ -336,15 +337,13 @@ defmodule Realtime.Api do
   end
 
   @doc """
-  Records when a tenant finished moving to GCM encryption. A null gcm_migrated_at means the tenant
-  still has values on the legacy cipher.
+  Sets `gcm_migrated_at` if all of the tenant's encrypted values are on AES-256-GCM in the current row.
+  See `Realtime.Tenants.Encryption`.
   """
   @spec update_tenant_gcm_migrated_at(binary()) :: {:ok, Tenant.t()} | {:error, term()}
   def update_tenant_gcm_migrated_at(external_id) do
     if master_region?() do
-      now = DateTime.utc_now()
-
-      update_and_cache_tenant(external_id, &Tenant.gcm_migrated_at_changeset(&1, %{gcm_migrated_at: now}))
+      update_and_cache_tenant(external_id, &(&1 |> Changeset.change() |> Tenant.mark_gcm_migrated()))
     else
       call(:update_tenant_gcm_migrated_at, [external_id], tenant_id: external_id)
     end

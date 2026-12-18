@@ -2,11 +2,8 @@ defmodule Realtime.Tenants.EncryptionReconciler do
   @moduledoc """
   Moves a tenant's stored secrets from the legacy AES-128-ECB cipher to AES-256-GCM.
 
-  Temporary: once every tenant is on GCM this module and its call site in `Realtime.Tenants` are
-  deleted wholesale, along with the legacy branch in `Realtime.Crypto`.
+  Removed once no tenant is left on AES-128-ECB, see `Realtime.Tenants.Encryption`.
   """
-
-  # TODO: delete this module once no tenant is left on AES-128-ECB.
 
   use Realtime.Logs
 
@@ -14,27 +11,26 @@ defmodule Realtime.Tenants.EncryptionReconciler do
   alias Realtime.Api.Tenant
   alias Realtime.Crypto
   alias Realtime.Extensions
-  alias Realtime.FeatureFlags
   alias Realtime.Telemetry
+  alias Realtime.Tenants.Encryption
 
   @event [:realtime, :tenants, :encryption, :reconcile]
-  @flag "gcm_encryption_backfill"
 
   @doc """
-  Re-encrypts a tenant's legacy values, in a detached task so a slow or failing write never blocks
-  the caller. On success stamps `gcm_migrated_at`, so a null there means the tenant still holds
-  legacy ciphertext.
+  Re-encrypts a tenant's AES-128-ECB values with AES-256-GCM in a detached task.
 
-  Gated by the #{@flag} feature flag so the rollout can be controlled per tenant.
+  Runs in a task so a slow or failing write never blocks the caller. Sets `gcm_migrated_at` once every
+  write succeeds.
+
+  Uses the same rollout flag as upserts, through `Realtime.Tenants.Encryption.cipher_for/1`. The flag
+  is checked inside the task: this function runs from the tenant cache's fallback, and `cipher_for/1`
+  reads that cache, so checking it here would wait on the fetch that is running it.
   """
   @spec reconcile(Tenant.t()) :: :ok
   def reconcile(tenant) do
     if Crypto.write_gcm?() and needs_reconciliation?(tenant) do
-      # The flag check has to happen inside the task: `FeatureFlags.enabled?/2` reads the tenant
-      # cache and `Tenants.get_tenant_by_external_id/1` is itself the fallback Cachex runs for that
-      # key, so checking it here re-enters the courier for an in-flight fetch and blocks forever.
       Task.Supervisor.start_child(Realtime.TaskSupervisor, fn ->
-        if FeatureFlags.enabled?(@flag, tenant.external_id), do: reconcile_now(tenant)
+        if Encryption.cipher_for(tenant.external_id) == :gcm, do: reconcile_now(tenant)
       end)
     end
 
@@ -52,7 +48,7 @@ defmodule Realtime.Tenants.EncryptionReconciler do
   defp legacy_jwt_secret?(_tenant), do: false
 
   defp legacy_settings?(extension),
-    do: Crypto.legacy_settings?(extension.settings, encrypted_settings_keys(extension.type))
+    do: Crypto.legacy_settings?(extension.settings, Extensions.encrypted_settings_keys(extension.type))
 
   defp reconcile_now(%Tenant{external_id: external_id, extensions: extensions} = tenant) do
     # Every write is attempted before the results are inspected: one failure shouldn't leave the rest
@@ -77,7 +73,7 @@ defmodule Realtime.Tenants.EncryptionReconciler do
   defp reconcile_settings(external_id, %{settings: settings, type: type, id: id} = extension) do
     if legacy_settings?(extension) do
       measure(external_id, "settings:#{type}", fn ->
-        re_encrypted = Crypto.re_encrypt_settings!(settings, encrypted_settings_keys(type))
+        re_encrypted = Crypto.re_encrypt_settings!(settings, Extensions.encrypted_settings_keys(type))
         Api.reencrypt_extension_settings(external_id, id, settings, re_encrypted)
       end)
     else
@@ -99,9 +95,5 @@ defmodule Realtime.Tenants.EncryptionReconciler do
         log_error("EncryptionReconcileFailed", reason, external_id: external_id, field: field)
         :error
     end
-  end
-
-  defp encrypted_settings_keys(extension_type) do
-    for {field, _checker, true} <- Extensions.db_settings(extension_type).required, do: field
   end
 end
