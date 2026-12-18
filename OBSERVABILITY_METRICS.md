@@ -59,7 +59,7 @@ scrape_configs:
 
 Metrics are classified by their scope to help you understand what they measure:
 
-- **Per-Tenant**: Metrics tagged with a `tenant` label measure activity scoped to individual tenants. Exposed on `/tenant-metrics`.
+- **Per-Tenant**: Metrics tagged with a `tenant` label measure activity scoped to individual tenants. Each of them also has a `tenant_region` label: the region of the tenant database. If the tenant has no region, the value is `unknown`. Exposed on `/tenant-metrics`.
 - **Global Aggregate**: Metrics prefixed with `realtime_channel_global_*` or `realtime_connections_global_*` aggregate tenant data without the `tenant` label, suitable for cluster-wide dashboards. Exposed on `/metrics`.
 - **Per-Node**: Metrics measure activity on the current Realtime node. Without explicit per-node indication, assume metrics apply to the local node.
 - **BEAM/Erlang VM**: Metrics prefixed with `beam_*` and `phoenix_*` expose Erlang runtime internals. Exposed on `/metrics`.
@@ -124,6 +124,8 @@ These metrics measure end-to-end latency and processing performance across diffe
 | `realtime_tenants_broadcast_from_database_latency_committed_at_bucket` | Histogram | Time from database commit to client broadcast per tenant.                                                        | **Per-Tenant**   | `/tenant-metrics` |
 | `realtime_tenants_broadcast_from_database_latency_inserted_at_bucket`  | Histogram | Alternative latency using insert timestamp per tenant.                                                           | **Per-Tenant**   | `/tenant-metrics` |
 | `realtime_tenants_replay_bucket`                                       | Histogram | Broadcast replay latency per tenant.                                                                             | **Per-Tenant**   | `/tenant-metrics` |
+| `realtime_broadcast_delivery_latency_bucket`                           | Histogram | Time in milliseconds from publishing a tenant broadcast to its dispatch to subscriber sockets, sampled by `BROADCAST_LATENCY_SAMPLE_RATE`; tagged by `origin` (`local`/`remote`). | Global Aggregate | `/metrics`        |
+| `realtime_broadcast_delivery_discarded`                                | Counter   | Broadcast delivery latency samples dropped as `negative` (clock difference), tagged by `origin` and `reason`.      | Global Aggregate | `/metrics`        |
 | `realtime_presence_notify_latency_bucket`                              | Histogram | Time from a presence `track` to each other subscriber being sent the `presence_diff`, sampled; tagged by `action`, `origin` (`local`/`remote`), `path` and `implementation`. | Global Aggregate | `/metrics`        |
 | `realtime_presence_track_duration_bucket`                              | Histogram | Time for a client's presence `track`, `untrack`, or `update` call on the presence shard, tagged by `action`, `result` (`ok`/`error`/`exit`) and `reason`. | Global Aggregate | `/metrics`        |
 | `realtime_presence_notify_discarded`                                   | Counter   | Presence latency observations dropped as `negative` (clock skew) or `stale` (replayed join), tagged by `reason`.                  | Global Aggregate | `/metrics`        |
@@ -147,6 +149,7 @@ These metrics track security policy enforcement and error rates.
 | `realtime_channel_global_error`  | Counter | Global unhandled channel error count across all tenants, tagged by error code.                                                                  | Global Aggregate | `/metrics`        |
 | `phoenix_channel_joined_total`   | Counter | WebSocket channel join attempts tagged by `result` (`ok`/`error`) and `transport`. Use `result="error"` rate to detect client or policy issues. | Per-Node         | `/metrics`        |
 | `realtime_presence_shadow_error` | Counter | Rollcall calls that fail while Phoenix succeeds in shadow mode, by `operation` (`track`, `untrack`, `watch`) and `reason` (`timeout`, `error`). | Global Aggregate | `/metrics`        |
+| `realtime_client_requests_total` | Counter | One outcome for each client request, tagged by `request` (`connect`, `join`, `broadcast`, `presence`, `access_token`, `postgres_changes`), `transport` (`ws`, `http`), `outcome` (`success`, `rejected`, `internal_failure`, `upstream_failure`) and `reason` (the error code in snake case, `none` on success). See `RealtimeWeb.RequestMetrics` for when each request records. | Global Aggregate | `/metrics`        |
 
 ## Subscription Pooler Metrics
 
@@ -160,7 +163,6 @@ These metrics cover the Postgres Changes subscription pooler per tenant: the wor
 | `realtime_replication_poller_query_exception_total`   | Counter | How many of the tenant's polls failed reading changes from the slot, tagged by `reason`.     | **Per-Tenant** | `/tenant-metrics` |
 | `realtime_replication_poller_prepare_exception_total` | Counter | How many of the tenant's attempts to prepare the replication slot for polling failed.        | **Per-Tenant** | `/tenant-metrics` |
 | `realtime_replication_poller_changes_dispatch`        | Counter | Number of Postgres Changes rows the poller broadcast to subscribers.                         | **Per-Tenant** | `/tenant-metrics` |
-| `realtime_replication_poller_changes_skip`            | Counter | Number of Postgres Changes rows skipped without broadcasting, tagged by `reason`.            | **Per-Tenant** | `/tenant-metrics` |
 | `realtime_subscriptions_manager_dead_pid`             | Counter | Not-alive subscriber pids the manager handled, tagged by `reason`: `phantom` or `not_found`. | **Per-Tenant** | `/tenant-metrics` |
 
 ## Rollcall Metrics

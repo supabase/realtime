@@ -93,6 +93,18 @@ defmodule Rollcall.Tracker.Messages do
   def origin({:diff, origin, _stamp, _from, _joins, _leaves}), do: origin
   def origin({:request, origin}), do: origin
 
+  @doc "Returns the incarnation of `message`, or `nil` for a request."
+  @spec incarnation(t()) :: integer() | nil
+  def incarnation({:snapshot, _origin, {:stamp, incarnation, _version}, _entries}), do: incarnation
+  def incarnation({:diff, _origin, {:stamp, incarnation, _version}, _from, _joins, _leaves}), do: incarnation
+  def incarnation({:request, _origin}), do: nil
+
+  @doc "Returns the version of `message`, or `nil` for a request."
+  @spec version(t()) :: non_neg_integer() | nil
+  def version({:snapshot, _origin, {:stamp, _incarnation, version}, _entries}), do: version
+  def version({:diff, _origin, {:stamp, _incarnation, version}, _from, _joins, _leaves}), do: version
+  def version({:request, _origin}), do: nil
+
   @doc "Gets the node a message came from"
   @spec origin_node(t()) :: node()
   def origin_node(msg) do

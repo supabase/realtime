@@ -65,7 +65,7 @@ jobs:
         id: beam
         uses: erlef/setup-beam@v1.24.0
         with:
-          otp-version: 28.5.0.9
+          otp-version: 28.5.0.10
           elixir-version: 1.19.7
 
       - name: Cache Mix

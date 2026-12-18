@@ -57,6 +57,7 @@ defmodule Realtime.Messages.Producer do
     Process.flag(:trap_exit, true)
     # The pipeline serves one connection and stops with it
     Process.monitor(db_conn)
+    Process.set_label({__MODULE__, tenant_id})
     Logger.metadata(external_id: tenant_id, project: tenant_id)
     {:ok, consumer} = Consumer.start_link(Keyword.put(opts, :producer, self()))
 

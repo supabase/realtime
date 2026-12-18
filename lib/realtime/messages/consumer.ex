@@ -27,6 +27,7 @@ defmodule Realtime.Messages.Consumer do
     tenant_id = Keyword.fetch!(opts, :tenant_id)
     producer = Keyword.fetch!(opts, :producer)
     config = Keyword.fetch!(opts, :config)
+    Process.set_label({__MODULE__, tenant_id})
     Logger.metadata(external_id: tenant_id, project: tenant_id)
 
     state = %{

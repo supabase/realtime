@@ -1,25 +1,29 @@
 defmodule Rollcall.TrackerActiveTest do
   use Rollcall.Case, async: true
 
+  import Rollcall.MockTransportHelpers, only: [mock_transport: 1, set_active: 1]
   import Rollcall.NetworkHelpers, only: [start_client: 0]
   import Rollcall.Tracker.Messages, only: [snapshot: 3, stamp: 2, wire_entry: 4]
   import Rollcall.TraceHelpers, only: [empty_timer: 1, expire_grace: 1]
   import Rollcall.TrackerHelpers, only: [remote_pid: 2]
 
   alias Rollcall.Tracker
-  alias Rollcall.Transport.Active
 
   # A tracker that holds no local entry stops at the end of the grace period.
   # It stays while the transport is active, so that a node with listeners
   # and no local entry keeps the state of its peers.
 
+  setup :mock_transport
+
   setup do
-    active = start_supervised!({Agent, fn -> true end})
+    set_active(true)
     rollcall = unique_name()
 
-    start_supervised!({Rollcall, name: rollcall, heartbeat_period_in_ms: :manual, transport: {Active, active: active}})
+    start_supervised!(
+      {Rollcall, name: rollcall, heartbeat_period_in_ms: :manual, transport: {Rollcall.MockTransport, []}}
+    )
 
-    {:ok, active: active, rollcall: rollcall}
+    {:ok, rollcall: rollcall}
   end
 
   describe "the end of the grace period" do
@@ -35,19 +39,17 @@ defmodule Rollcall.TrackerActiveTest do
       refute empty_timer(tracker) == expired
     end
 
-    test "stops the tracker at a later end once the transport is not active", ctx do
-      %{scope: scope, rollcall: rollcall, active: active} = ctx
+    test "stops the tracker at a later end once the transport is not active", %{scope: scope, rollcall: rollcall} do
       tracker = start_empty_tracker(rollcall, scope)
       expire_grace_and_sync(tracker)
 
-      set_active(active, false)
+      set_active(false)
 
       assert_stops(tracker, fn -> expire_grace(tracker) end)
     end
 
-    test "stops the tracker when the transport is not active", ctx do
-      %{scope: scope, rollcall: rollcall, active: active} = ctx
-      set_active(active, false)
+    test "stops the tracker when the transport is not active", %{scope: scope, rollcall: rollcall} do
+      set_active(false)
       tracker = start_empty_tracker(rollcall, scope)
 
       assert_stops(tracker, fn -> expire_grace(tracker) end)
@@ -96,8 +98,6 @@ defmodule Rollcall.TrackerActiveTest do
 
     assert alive?, "the tracker stopped at the end of the grace period"
   end
-
-  defp set_active(active, value), do: Agent.update(active, fn _ -> value end)
 
   defp assert_stops(tracker, fun) do
     monitor = Process.monitor(tracker)

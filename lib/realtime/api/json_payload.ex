@@ -7,6 +7,9 @@ defmodule Realtime.Api.JsonPayload do
   """
   use Ecto.Type
 
+  @typedoc "A decoded JSON value"
+  @type t :: nil | boolean() | number() | String.t() | [t()] | %{optional(String.t()) => t()}
+
   @impl true
   def type, do: :map
 

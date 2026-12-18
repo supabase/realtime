@@ -49,6 +49,7 @@ defmodule Realtime.Tenants.ReplicationConnection.Watchdog do
 
     replication_slot_name = Keyword.get(opts, :replication_slot_name)
 
+    Process.set_label({__MODULE__, tenant_id})
     Logger.metadata(external_id: tenant_id, project: tenant_id)
 
     Process.send_after(self(), :health_check, check_interval)

@@ -10,6 +10,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
   import Ecto.Query, only: [from: 2]
   import Generators
   import ExUnit.CaptureLog
+  import RealtimeWeb.RealtimeChannel.BroadcastHandler, only: [handle: 3]
 
   alias Ecto.UUID
   alias Realtime.Api.Message
@@ -24,6 +25,9 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
   alias Realtime.TokenBucket
   alias RealtimeWeb.Endpoint
   alias RealtimeWeb.RealtimeChannel.BroadcastHandler
+  alias RealtimeWeb.RequestMetrics
+
+  @request_event RequestMetrics.event()
 
   setup [:initiate_tenant]
 
@@ -32,15 +36,8 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
   # always the V2 user_broadcast_push shape.
   @persist_payload {"test", :json, ~s({"a":"b"}), %{"persist" => %{}}}
 
-  # BroadcastHandler.handle/3 returns {channel_result, outcome}. Most tests here are about the
-  # channel result, so they go through this. The "outcome" tests call the handler directly.
-  defp handle(payload, db_conn, socket) do
-    {result, _outcome} = BroadcastHandler.handle(payload, db_conn, socket)
-    result
-  end
-
   defp handle_ack(payload, db_conn, socket) do
-    assert {{:noreply, socket}, :deferred} = BroadcastHandler.handle(payload, db_conn, socket)
+    assert {:deferred, socket} = handle(payload, db_conn, socket)
     assert_receive {{:persisted, ref}, result}, 1_000
     assert {:noreply, socket} = BroadcastHandler.handle_persisted(ref, result, socket)
     assert_receive {:ack_reply, %Phoenix.Socket.Reply{status: status, payload: payload}}
@@ -58,7 +55,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
 
       for _ <- 1..100, reduce: socket do
         socket ->
-          {:reply, :ok, socket} = handle(@payload, db_conn, socket)
+          {:ok, socket} = handle(@payload, db_conn, socket)
           socket
       end
 
@@ -80,7 +77,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
 
       for _ <- 1..100, reduce: socket do
         socket ->
-          {:reply, {:error, %{error: :unauthorized}}, socket} = handle(%{}, db_conn, socket)
+          {:error, {:error, :unauthorized, _}, socket} = handle(%{}, db_conn, socket)
           socket
       end
 
@@ -97,7 +94,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
 
       for _ <- 1..100, reduce: socket do
         socket ->
-          {:reply, :ok, socket} = handle(@payload, db_conn, socket)
+          {:ok, socket} = handle(@payload, db_conn, socket)
           socket
       end
 
@@ -124,7 +121,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
 
       for _ <- 1..100, reduce: socket do
         socket ->
-          {:reply, :ok, socket} = handle(@payload, db_conn, socket)
+          {:ok, socket} = handle(@payload, db_conn, socket)
           socket
       end
 
@@ -145,7 +142,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
 
       for _ <- 1..100, reduce: socket do
         socket ->
-          {:reply, {:error, %{error: :unauthorized}}, socket} = handle(%{"a" => "b"}, db_conn, socket)
+          {:error, {:error, :unauthorized, _}, socket} = handle(%{"a" => "b"}, db_conn, socket)
           socket
       end
 
@@ -163,7 +160,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
 
       for _ <- 1..100, reduce: socket do
         socket ->
-          {:reply, :ok, socket} = handle(@payload, db_conn, socket)
+          {:ok, socket} = handle(@payload, db_conn, socket)
           socket
       end
 
@@ -184,7 +181,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
 
       for _ <- 1..100, reduce: socket do
         socket ->
-          {:reply, {:error, %{error: :rls_policy_error}}, socket} =
+          {:error, {:error, :rls_policy_error, _}, socket} =
             handle(%{"a" => "b"}, db_conn, socket)
 
           socket
@@ -198,7 +195,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
 
       for _ <- 1..100, reduce: socket do
         socket ->
-          {:reply, {:error, %{error: :unauthorized}}, socket} = handle(%{}, db_conn, socket)
+          {:error, {:error, :unauthorized, _}, socket} = handle(%{}, db_conn, socket)
           socket
       end
 
@@ -223,7 +220,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
       socket =
         for _ <- 1..100, reduce: socket do
           socket ->
-            {:reply, :ok, socket} = handle(@payload, db_conn, socket)
+            {:ok, socket} = handle(@payload, db_conn, socket)
             socket
         end
 
@@ -249,7 +246,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
 
       for _ <- 1..100, reduce: socket do
         socket ->
-          {:reply, {:error, %{error: :unauthorized}}, socket} = handle(%{}, db_conn, socket)
+          {:error, {:error, :unauthorized, _}, socket} = handle(%{}, db_conn, socket)
           socket
       end
 
@@ -265,7 +262,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
 
       for _ <- 1..100, reduce: socket do
         socket ->
-          {:noreply, socket} = handle(@payload, db_conn, socket)
+          {:ok, socket} = handle(@payload, db_conn, socket)
           socket
       end
 
@@ -284,7 +281,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
 
       for _ <- 1..100, reduce: socket do
         socket ->
-          {:reply, :ok, socket} = handle(@payload, db_conn, socket)
+          {:ok, socket} = handle(@payload, db_conn, socket)
           socket
       end
 
@@ -306,7 +303,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
 
       for _ <- 1..100, reduce: socket do
         socket ->
-          {:reply, :ok, socket} = handle(@payload, db_conn, socket)
+          {:ok, socket} = handle(@payload, db_conn, socket)
           socket
       end
 
@@ -328,7 +325,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
       user_broadcast_payload = %{"a" => "b"}
       json_encoded_user_broadcast_payload = Jason.encode!(user_broadcast_payload)
 
-      {:reply, :ok, _socket} =
+      {:ok, _socket} =
         handle({"event123", :json, json_encoded_user_broadcast_payload, %{}}, db_conn, socket)
 
       topic = "realtime:#{topic}"
@@ -369,7 +366,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
 
       user_broadcast_payload = <<123, 456, 789>>
 
-      {:reply, :ok, _socket} =
+      {:ok, _socket} =
         handle({"event123", :binary, user_broadcast_payload, %{}}, db_conn, socket)
 
       topic = "realtime:#{topic}"
@@ -398,192 +395,56 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
       end
     end
 
-    test "increase_connection_pool from write authorization does not log UnableToSetPolicies",
-         %{topic: topic, tenant: tenant, db_conn: db_conn} do
-      socket = socket_fixture(tenant, topic)
+    # The authorization errors that the catalog lists come back as they are. Any other error comes back as
+    # unable_to_set_policies. The channel logs and replies with them.
+    for {authorization_error, error} <- [
+          {{:error, :increase_connection_pool}, {:error, :increase_connection_pool}},
+          {{:error, :query_canceled, "canceled"}, {:error, :query_canceled, "canceled"}},
+          {{:error, :missing_partition}, {:error, :missing_partition}},
+          {{:error, :tenant_database_unavailable}, {:error, :tenant_database_unavailable}},
+          {{:error, :something_unexpected}, {:error, :unable_to_set_policies, :something_unexpected}}
+        ] do
+      test "write authorization #{inspect(authorization_error)} returns #{inspect(error)}",
+           %{topic: topic, tenant: tenant, db_conn: db_conn} do
+        socket = socket_fixture(tenant, topic)
 
-      stub(Authorization, :get_write_authorizations, fn _, _, _, _ -> {:error, :increase_connection_pool} end)
+        stub(Authorization, :get_write_authorizations, fn _, _, _, _ -> unquote(Macro.escape(authorization_error)) end)
 
-      log =
-        capture_log(fn ->
-          {:reply, {:error, %{error: :increase_connection_pool}}, _socket} =
-            handle(%{}, db_conn, socket)
-        end)
-
-      refute log =~ "UnableToSetPolicies"
+        assert {:error, unquote(Macro.escape(error)), _socket} = handle(%{}, db_conn, socket)
+        refute_receive _, 100
+      end
     end
 
     @tag policies: [:broken_write_presence]
     test "handle failing rls policy", %{topic: topic, tenant: tenant, db_conn: db_conn} do
       socket = socket_fixture(tenant, topic)
 
-      log =
-        capture_log(fn ->
-          {:reply, {:error, %{error: :rls_policy_error}}, _socket} = handle(%{}, db_conn, socket)
+      assert {:error, {:error, :rls_policy_error, %Postgrex.Error{}}, _socket} = handle(%{}, db_conn, socket)
 
-          {:ok, %{avg: avg}} = RateCounterHelper.tick!(Tenants.events_per_second_rate(tenant))
-          assert avg == 0.0
+      {:ok, %{avg: avg}} = RateCounterHelper.tick!(Tenants.events_per_second_rate(tenant))
+      assert avg == 0.0
 
-          refute_receive _, 200
-        end)
-
-      assert log =~ "RlsPolicyError"
+      refute_receive _, 200
     end
 
-    test "query canceled during write authorization replies with query_canceled",
-         %{topic: topic, tenant: tenant, db_conn: db_conn} do
-      socket = socket_fixture(tenant, topic)
+    for {private?, channel} <- [{true, "private"}, {false, "public"}] do
+      test "an oversized payload in a #{channel} channel returns payload_size_exceeded and is not sent",
+           %{topic: topic, tenant: tenant, db_conn: db_conn} do
+        socket =
+          socket_fixture(tenant, topic,
+            private?: unquote(private?),
+            policies: %Policies{broadcast: %BroadcastPolicies{write: true}}
+          )
 
-      stub(Authorization, :get_write_authorizations, fn _, _, _, _ ->
-        {:error, :query_canceled, %Postgrex.Error{postgres: %{code: :query_canceled}}}
-      end)
+        assert {:error, {:error, :payload_size_exceeded}, _} =
+                 handle(
+                   %{"data" => random_string(tenant.max_payload_size_in_kb * 1000 + 1)},
+                   if(unquote(private?), do: db_conn),
+                   socket
+                 )
 
-      log =
-        capture_log(fn ->
-          {:reply, {:error, %{error: :query_canceled}}, _socket} = handle(%{}, db_conn, socket)
-        end)
-
-      assert log =~ "QueryCanceled"
-    end
-
-    test "missing partition during write authorization replies with missing_partition",
-         %{topic: topic, tenant: tenant, db_conn: db_conn} do
-      socket = socket_fixture(tenant, topic)
-
-      stub(Authorization, :get_write_authorizations, fn _, _, _, _ -> {:error, :missing_partition} end)
-
-      log =
-        capture_log(fn ->
-          {:reply, {:error, %{error: :missing_partition}}, _socket} = handle(%{}, db_conn, socket)
-        end)
-
-      assert log =~ "MissingPartition"
-    end
-
-    test "tenant database unavailable during write authorization replies with unable_to_connect_to_project",
-         %{topic: topic, tenant: tenant, db_conn: db_conn} do
-      socket = socket_fixture(tenant, topic)
-
-      stub(Authorization, :get_write_authorizations, fn _, _, _, _ -> {:error, :tenant_database_unavailable} end)
-
-      log =
-        capture_log(fn ->
-          {:reply, {:error, %{error: :unable_to_connect_to_project}}, _socket} =
-            handle(%{}, db_conn, socket)
-        end)
-
-      assert log =~ "UnableToConnectToProject"
-    end
-
-    test "unexpected error during write authorization replies with unable_to_set_policies",
-         %{topic: topic, tenant: tenant, db_conn: db_conn} do
-      socket = socket_fixture(tenant, topic)
-
-      stub(Authorization, :get_write_authorizations, fn _, _, _, _ -> {:error, :something_unexpected} end)
-
-      log =
-        capture_log(fn ->
-          {:reply, {:error, %{error: :unable_to_set_policies}}, _socket} = handle(%{}, db_conn, socket)
-        end)
-
-      assert log =~ "UnableToSetPolicies"
-    end
-
-    test "with write false policy and no ack, user does not get a reply", %{
-      topic: topic,
-      tenant: tenant,
-      db_conn: db_conn
-    } do
-      socket =
-        socket_fixture(tenant, topic,
-          policies: %Policies{broadcast: %BroadcastPolicies{write: false}},
-          ack_broadcast: false
-        )
-
-      assert {:noreply, _socket} = handle(%{}, db_conn, socket)
-
-      refute_receive _, 100
-    end
-
-    test "failing write authorization with no ack does not reply", %{topic: topic, tenant: tenant, db_conn: db_conn} do
-      socket = socket_fixture(tenant, topic, ack_broadcast: false)
-
-      stub(Authorization, :get_write_authorizations, fn _, _, _, _ -> {:error, :something_unexpected} end)
-
-      log =
-        capture_log(fn ->
-          assert {:noreply, _socket} = handle(%{}, db_conn, socket)
-        end)
-
-      assert log =~ "UnableToSetPolicies"
-    end
-
-    test "handle payload size excedding limits in private channels", %{topic: topic, tenant: tenant, db_conn: db_conn} do
-      socket =
-        socket_fixture(tenant, topic,
-          policies: %Policies{broadcast: %BroadcastPolicies{write: true}},
-          ack_broadcast: false
-        )
-
-      assert {:noreply, _} =
-               handle(
-                 %{"data" => random_string(tenant.max_payload_size_in_kb * 1000 + 1)},
-                 db_conn,
-                 socket
-               )
-
-      refute_receive {:socket_push, :text, _}, 120
-    end
-
-    test "handle payload size excedding limits in public channels", %{topic: topic, tenant: tenant, db_conn: db_conn} do
-      socket = socket_fixture(tenant, topic, ack_broadcast: false, private?: false)
-
-      assert {:noreply, _} =
-               handle(
-                 %{"data" => random_string(tenant.max_payload_size_in_kb * 1000 + 1)},
-                 db_conn,
-                 socket
-               )
-
-      refute_receive {:socket_push, :text, _}, 120
-    end
-
-    test "handle payload size excedding limits in private channel and if ack it will receive error", %{
-      topic: topic,
-      tenant: tenant,
-      db_conn: db_conn
-    } do
-      socket =
-        socket_fixture(tenant, topic,
-          policies: %Policies{broadcast: %BroadcastPolicies{write: true}},
-          ack_broadcast: true
-        )
-
-      assert {:reply, {:error, %{error: :payload_size_exceeded}}, _} =
-               handle(
-                 %{"data" => random_string(tenant.max_payload_size_in_kb * 1000 + 1)},
-                 db_conn,
-                 socket
-               )
-
-      refute_receive {:socket_push, :text, _}, 120
-    end
-
-    test "handle payload size excedding limits in public channels and if ack it will receive error", %{
-      topic: topic,
-      tenant: tenant,
-      db_conn: db_conn
-    } do
-      socket = socket_fixture(tenant, topic, ack_broadcast: true, private?: false)
-
-      assert {:reply, {:error, %{error: :payload_size_exceeded}}, _} =
-               handle(
-                 %{"data" => random_string(tenant.max_payload_size_in_kb * 1000 + 1)},
-                 db_conn,
-                 socket
-               )
-
-      refute_receive {:socket_push, :text, _}, 120
+        refute_receive {:socket_push, :text, _}, 120
+      end
     end
 
     test "an oversized payload in a private channel still counts toward the tenant's rate", %{
@@ -596,7 +457,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
 
       for _ <- 1..3, reduce: socket do
         socket ->
-          {:reply, {:error, %{error: :payload_size_exceeded}}, socket} =
+          {:error, {:error, :payload_size_exceeded}, socket} =
             handle(payload, db_conn, socket)
 
           socket
@@ -617,7 +478,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
 
       for _ <- 1..3, reduce: socket do
         socket ->
-          {:reply, {:error, %{error: :payload_size_exceeded}}, socket} =
+          {:error, {:error, :payload_size_exceeded}, socket} =
             handle(payload, db_conn, socket)
 
           socket
@@ -642,116 +503,54 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
 
       for _ <- 1..3, reduce: socket do
         socket ->
-          {:noreply, socket} = handle(@payload, db_conn, socket)
+          {:error, {:error, :unauthorized, _}, socket} = handle(@payload, db_conn, socket)
           socket
       end
     end
   end
 
-  # handle/3 and maybe_reply_error/2 return {channel_result, outcome}. The outcome is :success or
-  # {kind, reason}, and it is the same with or without ack.
-  describe "outcome" do
-    test "a permitted private broadcast is a success",
-         %{topic: topic, tenant: tenant, db_conn: db_conn} do
-      for {ack, reply} <- [{true, {:reply, :ok}}, {false, :noreply}] do
-        socket =
-          socket_fixture(tenant, topic,
-            ack_broadcast: ack,
-            policies: %Policies{broadcast: %BroadcastPolicies{write: true}}
-          )
+  # The channel logs and replies with the error. One row for each shape of the error.
+  describe "handle/2 when the tenant database connection fails" do
+    for connect_error <- [{:error, :tenant_database_unavailable}, {:error, :rpc_error, :timeout}] do
+      @tag connect_error: connect_error
+      test "#{inspect(connect_error)} is returned as it is", %{tenant: tenant, topic: topic, connect_error: error} do
+        socket = socket_fixture(tenant, topic)
+        stub(Connect, :lookup_or_start_connection, fn _ -> error end)
 
-        assert {result, :success} = BroadcastHandler.handle(@payload, db_conn, socket)
-        assert match_reply?(result, reply)
+        assert {:error, ^error, ^socket} = BroadcastHandler.handle(%{}, socket)
       end
-    end
-
-    test "a public broadcast is a success", %{topic: topic, tenant: tenant} do
-      socket = socket_fixture(tenant, topic, private?: false)
-
-      assert {{:reply, :ok, _}, :success} = BroadcastHandler.handle(@payload, nil, socket)
-    end
-
-    test "a policy deny is rejected and the reply is unchanged",
-         %{topic: topic, tenant: tenant, db_conn: db_conn} do
-      socket = socket_fixture(tenant, topic, policies: %Policies{broadcast: %BroadcastPolicies{write: false}})
-
-      assert {{:reply, {:error, %{error: :unauthorized}}, _}, {:rejected, :unauthorized}} =
-               BroadcastHandler.handle(@payload, db_conn, socket)
-    end
-
-    # The reason an outcome can't ride on the reply: without ack, the reply is a bare noreply.
-    test "a policy deny without ack is rejected even though the reply says nothing",
-         %{topic: topic, tenant: tenant, db_conn: db_conn} do
-      socket =
-        socket_fixture(tenant, topic,
-          ack_broadcast: false,
-          policies: %Policies{broadcast: %BroadcastPolicies{write: false}}
-        )
-
-      assert {{:noreply, _}, {:rejected, :unauthorized}} = BroadcastHandler.handle(@payload, db_conn, socket)
-    end
-
-    test "an oversized payload is rejected, in private and public channels, with and without ack",
-         %{topic: topic, tenant: tenant, db_conn: db_conn} do
-      payload = %{"data" => random_string(tenant.max_payload_size_in_kb * 1000 + 1)}
-
-      for ack <- [true, false], private? <- [true, false] do
-        socket =
-          socket_fixture(tenant, topic,
-            ack_broadcast: ack,
-            private?: private?,
-            policies: %Policies{broadcast: %BroadcastPolicies{write: true}}
-          )
-
-        assert {_, {:rejected, :payload_size_exceeded}} =
-                 BroadcastHandler.handle(payload, if(private?, do: db_conn), socket)
-      end
-    end
-
-    test "a failing authorization query is an upstream failure",
-         %{topic: topic, tenant: tenant, db_conn: db_conn} do
-      expect(Authorization, :get_write_authorizations, fn _, _, _, _ ->
-        {:error, :query_canceled, %Postgrex.Error{postgres: %{code: :query_canceled}}}
-      end)
-
-      socket = socket_fixture(tenant, topic)
-
-      capture_log(fn ->
-        assert {{:reply, {:error, %{error: :query_canceled}}, _}, {:upstream_failure, :query_canceled}} =
-                 BroadcastHandler.handle(%{}, db_conn, socket)
-      end)
-    end
-
-    test "an unexpected authorization error is an internal failure",
-         %{topic: topic, tenant: tenant, db_conn: db_conn} do
-      expect(Authorization, :get_write_authorizations, fn _, _, _, _ -> {:error, :something_unexpected} end)
-
-      socket = socket_fixture(tenant, topic, ack_broadcast: false)
-
-      capture_log(fn ->
-        assert {{:noreply, _}, {:internal_failure, :unable_to_set_policies}} =
-                 BroadcastHandler.handle(%{}, db_conn, socket)
-      end)
     end
   end
 
-  describe "maybe_reply_error/2" do
-    test "returns the reply and the classified outcome", %{topic: topic, tenant: tenant} do
-      socket = socket_fixture(tenant, topic, ack_broadcast: true)
+  describe "telemetry" do
+    @tag policies: [:authenticated_read_broadcast, :authenticated_write_broadcast]
+    test "a private broadcast emits the payload size and the write check with the tenant region",
+         %{topic: topic, tenant: tenant, db_conn: db_conn} do
+      payload_size = [:realtime, :tenants, :payload, :size]
+      write_check = [:realtime, :tenants, :write_authorization_check]
+      ref = :telemetry_test.attach_event_handlers(self(), [payload_size, write_check])
+      external_id = tenant.external_id
+      socket = socket_fixture(tenant, topic)
 
-      assert {{:reply, {:error, %{error: :unable_to_connect_to_project}}, ^socket},
-              {:upstream_failure, :unable_to_connect_to_project}} =
-               BroadcastHandler.maybe_reply_error(socket, :unable_to_connect_to_project)
+      {:ok, _socket} = handle(@payload, db_conn, socket)
+
+      assert_receive {^write_check, ^ref, _, %{tenant: ^external_id, tenant_region: "us-east-1"}}
+
+      assert_receive {^payload_size, ^ref, _,
+                      %{tenant: ^external_id, tenant_region: "us-east-1", message_type: :broadcast}}
     end
 
-    test "classifies the same way without ack", %{topic: topic, tenant: tenant} do
-      socket = socket_fixture(tenant, topic, ack_broadcast: false)
+    test "a public broadcast emits the payload size with the tenant region",
+         %{topic: topic, tenant: tenant, db_conn: db_conn} do
+      payload_size = [:realtime, :tenants, :payload, :size]
+      ref = :telemetry_test.attach_event_handlers(self(), [payload_size])
+      external_id = tenant.external_id
+      socket = socket_fixture(tenant, topic, private?: false, policies: nil)
 
-      assert {{:noreply, ^socket}, {:upstream_failure, :unable_to_connect_to_project}} =
-               BroadcastHandler.maybe_reply_error(socket, :unable_to_connect_to_project)
+      {:ok, _socket} = handle(@payload, db_conn, socket)
 
-      assert {{:noreply, ^socket}, {:internal_failure, :unable_to_handle_broadcast}} =
-               BroadcastHandler.maybe_reply_error(socket, :unable_to_handle_broadcast)
+      assert_receive {^payload_size, ^ref, _,
+                      %{tenant: ^external_id, tenant_region: "us-east-1", message_type: :broadcast}}
     end
   end
 
@@ -761,6 +560,9 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
       tenant: tenant,
       db_conn: db_conn
     } do
+      tenant_id = tenant.external_id
+      request_ref = :telemetry_test.attach_event_handlers(self(), [@request_event])
+
       socket =
         socket_fixture(tenant, topic,
           ack_broadcast: true,
@@ -771,6 +573,12 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
 
       assert {:ok, %{id: id}, _socket} = handle_ack(@persist_payload, db_conn, socket)
       expected_payload = @payload["payload"]
+
+      # The deferred broadcast records its outcome when the result comes
+      assert_received {@request_event, ^request_ref, _,
+                       %{tenant: ^tenant_id, request: :broadcast, transport: :ws, outcome: :success, reason: :none}}
+
+      refute_received {@request_event, ^request_ref, _, %{tenant: ^tenant_id}}
 
       assert {:ok,
               [
@@ -804,7 +612,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
       socket =
         for _ <- 1..3, reduce: socket do
           socket ->
-            assert {{:noreply, socket}, :deferred} = BroadcastHandler.handle(@persist_payload, db_conn, socket)
+            assert {:deferred, socket} = handle(@persist_payload, db_conn, socket)
             socket
         end
 
@@ -834,7 +642,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
           }
         )
 
-      assert {:noreply, _socket} = handle(@persist_payload, db_conn, socket)
+      assert {:ok, _socket} = handle(@persist_payload, db_conn, socket)
 
       assert_eventually(
         {:ok, [%Message{topic: ^topic, event: "test", skip_broadcast: true}]} =
@@ -937,7 +745,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
               ]} = Repo.all(db_conn, messages_for(topic), Message)
     end
 
-    test "unsupported payload shape is delivered, not persisted, and logged", %{
+    test "a map frame is delivered and not persisted", %{
       topic: topic,
       tenant: tenant,
       db_conn: db_conn
@@ -950,13 +758,8 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
           }
         )
 
-      log =
-        capture_log(fn ->
-          assert {:reply, :ok, _socket} = handle(%{"no" => "event or payload"}, db_conn, socket)
-        end)
-
       # A map frame carries no metadata, so nothing asks to persist and it is never attempted.
-      refute log =~ "UnableToPersistMessage"
+      assert {:ok, _socket} = handle(%{"no" => "event or payload"}, db_conn, socket)
       assert {:ok, []} = Repo.all(db_conn, messages_for(topic), Message)
     end
 
@@ -973,6 +776,9 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
           }
         )
 
+      tenant_id = tenant.external_id
+      request_ref = :telemetry_test.attach_event_handlers(self(), [@request_event])
+
       # Valid JSON that jsonb refuses, so the insert fails.
       payload = {"test", :json, ~s({"a":"\\u0000"}), %{"persist" => %{}}}
 
@@ -980,6 +786,53 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
 
       assert_receive {:socket_push, _encoding, _data}
       assert {:ok, []} = Repo.all(db_conn, messages_for(topic), Message)
+
+      assert_received {@request_event, ^request_ref, _,
+                       %{
+                         tenant: ^tenant_id,
+                         request: :broadcast,
+                         outcome: :upstream_failure,
+                         reason: :persistence_failed
+                       }}
+
+      refute_received {@request_event, ^request_ref, _, %{tenant: ^tenant_id}}
+    end
+
+    test "a result after the ack timeout sends no reply and records nothing more", %{
+      topic: topic,
+      tenant: tenant,
+      db_conn: db_conn
+    } do
+      tenant_id = tenant.external_id
+      request_ref = :telemetry_test.attach_event_handlers(self(), [@request_event])
+
+      socket =
+        socket_fixture(tenant, topic,
+          ack_broadcast: true,
+          policies: %Policies{broadcast: %BroadcastPolicies{write: true, persist: true}}
+        )
+
+      assert {:deferred, socket} = handle(@persist_payload, db_conn, socket)
+      [ref] = Map.keys(socket.assigns.pending_acks)
+
+      # The timeout comes before the result, as when the write takes longer than the ack timeout
+      assert {:noreply, socket} = BroadcastHandler.handle_persisted(ref, {:error, :persistence_timeout}, socket)
+      assert_receive {:ack_reply, %Phoenix.Socket.Reply{status: :error, payload: %{error: :persistence_timeout}}}
+
+      assert_received {@request_event, ^request_ref, _,
+                       %{
+                         tenant: ^tenant_id,
+                         request: :broadcast,
+                         outcome: :upstream_failure,
+                         reason: :persistence_timeout
+                       }}
+
+      assert_receive {{:persisted, ^ref}, {:ok, _id} = result}, 1_000
+      assert {:noreply, socket} = BroadcastHandler.handle_persisted(ref, result, socket)
+
+      assert socket.assigns.pending_acks == %{}
+      refute_received {:ack_reply, _}
+      refute_received {@request_event, ^request_ref, _, %{tenant: ^tenant_id}}
     end
 
     test "broadcast without a persistence policy is sent, not stored, and acks the error", %{
@@ -994,8 +847,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
           }
         )
 
-      assert {:reply, {:error, %{error: :persistence_unauthorized}}, _socket} =
-               handle(@persist_payload, db_conn, socket)
+      assert {:error, {:error, :persistence_unauthorized}, _socket} = handle(@persist_payload, db_conn, socket)
 
       assert_receive {:socket_push, _encoding, _data}
       assert {:ok, []} = Repo.all(db_conn, messages_for(topic), Message)
@@ -1014,7 +866,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
           }
         )
 
-      assert {{:noreply, _socket}, :success} = BroadcastHandler.handle(@persist_payload, db_conn, socket)
+      assert {:ok, _socket} = handle(@persist_payload, db_conn, socket)
 
       assert_receive {:socket_push, _encoding, _data}
       assert {:ok, []} = Repo.all(db_conn, messages_for(topic), Message)
@@ -1023,8 +875,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
     test "a socket over its cap acks persistence_rate_limit", %{topic: topic, tenant: tenant, db_conn: db_conn} do
       socket = over_cap_socket(tenant, topic)
 
-      assert {{:reply, {:error, %{error: :persistence_rate_limit}}, _socket}, {:rejected, :persistence_rate_limit}} =
-               BroadcastHandler.handle(@persist_payload, db_conn, socket)
+      assert {:error, {:error, :persistence_rate_limit}, _socket} = handle(@persist_payload, db_conn, socket)
     end
 
     test "a socket over its cap still delivers the broadcast", %{topic: topic, tenant: tenant, db_conn: db_conn} do
@@ -1063,8 +914,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
 
       assert {:ok, %{id: _}, _socket} = handle_ack(@persist_payload, db_conn, first)
 
-      assert {:reply, {:error, %{error: :persistence_rate_limit}}, _socket} =
-               handle(@persist_payload, db_conn, second)
+      assert {:error, {:error, :persistence_rate_limit}, _socket} = handle(@persist_payload, db_conn, second)
     end
 
     test "a socket over its cap does not limit another socket", %{tenant: tenant, db_conn: db_conn} do
@@ -1072,8 +922,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
       over_cap = over_cap_socket(tenant, random_string())
       other = socket_fixture(tenant, random_string(), policies: policies)
 
-      assert {:reply, {:error, %{error: :persistence_rate_limit}}, _socket} =
-               handle(@persist_payload, db_conn, over_cap)
+      assert {:error, {:error, :persistence_rate_limit}, _socket} = handle(@persist_payload, db_conn, over_cap)
 
       assert {:ok, %{id: _}, _socket} = handle_ack(@persist_payload, db_conn, other)
     end
@@ -1086,7 +935,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
       socket =
         for _ <- 1..2, reduce: over_cap_socket(tenant, topic, ack_broadcast: false) do
           socket ->
-            assert {:noreply, socket} = handle(@persist_payload, db_conn, socket)
+            assert {:error, {:error, :persistence_rate_limit}, socket} = handle(@persist_payload, db_conn, socket)
             socket
         end
 
@@ -1107,8 +956,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
           persist_bucket: bucket
         )
 
-      assert {:reply, {:error, %{error: :persistence_unauthorized}}, _socket} =
-               handle(@persist_payload, db_conn, denied)
+      assert {:error, {:error, :persistence_unauthorized}, _socket} = handle(@persist_payload, db_conn, denied)
 
       allowed =
         socket_fixture(tenant, topic,
@@ -1116,11 +964,11 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
           persist_bucket: bucket
         )
 
-      assert {:reply, :ok, allowed} = handle({"test", :json, ~s({"a":"b"}), %{}}, db_conn, allowed)
+      assert {:ok, allowed} = handle({"test", :json, ~s({"a":"b"}), %{}}, db_conn, allowed)
       assert {:ok, %{id: _}, _socket} = handle_ack(@persist_payload, db_conn, allowed)
     end
 
-    test "broadcast with an invalid ttl is refused, not sent, not stored, and logged", %{
+    test "broadcast with an invalid ttl is refused, not sent, and not stored", %{
       topic: topic,
       tenant: tenant,
       db_conn: db_conn
@@ -1134,14 +982,9 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
 
       payload = {"test", :json, ~s({"a":"b"}), %{"persist" => %{"ttl" => 0}}}
 
-      log =
-        capture_log(fn ->
-          assert {{:reply, {:error, %{error: :persistence_invalid_ttl}}, _socket},
-                  {:rejected, :persistence_invalid_ttl}} = BroadcastHandler.handle(payload, db_conn, socket)
-        end)
+      assert {:error, {:error, :persistence_invalid_ttl}, _socket} = handle(payload, db_conn, socket)
 
       refute_receive {:socket_push, _encoding, _data}
-      assert log =~ "PersistenceInvalidTtl"
       assert {:ok, []} = Repo.all(db_conn, messages_for(topic), Message)
     end
 
@@ -1152,8 +995,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
     } do
       socket = socket_fixture(tenant, topic, policies: %Policies{broadcast: %BroadcastPolicies{write: false}})
 
-      assert {:reply, {:error, %{error: :unauthorized}}, _socket} =
-               handle(@persist_payload, db_conn, socket)
+      assert {:error, {:error, :unauthorized, _}, _socket} = handle(@persist_payload, db_conn, socket)
 
       assert {:ok, []} = Repo.all(db_conn, messages_for(topic), Message)
     end
@@ -1165,7 +1007,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
     } do
       socket = socket_fixture(tenant, topic, private?: false, policies: nil)
 
-      assert {:reply, :ok, _socket} = handle(@payload, nil, socket)
+      assert {:ok, _socket} = handle(@payload, nil, socket)
 
       assert {:ok, []} = Repo.all(db_conn, messages_for(topic), Message)
     end
@@ -1176,7 +1018,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
     } do
       socket = socket_fixture(tenant, topic, private?: false, policies: nil)
 
-      assert {:reply, :ok, _socket} = handle(@payload, nil, socket)
+      assert {:ok, _socket} = handle(@payload, nil, socket)
     end
   end
 
@@ -1195,7 +1037,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
         )
 
       assert {:ok, %{id: id}, socket} = handle_ack(@persist_payload, db_conn, socket)
-      assert {:reply, :ok, _socket} = handle(@persist_off, db_conn, socket)
+      assert {:ok, _socket} = handle(@persist_off, db_conn, socket)
 
       assert {:ok, [%Message{id: ^id}]} = Repo.all(db_conn, messages_for(topic), Message)
     end
@@ -1211,7 +1053,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
           policies: %Policies{broadcast: %BroadcastPolicies{write: true, persist: true}}
         )
 
-      assert {:reply, :ok, socket} = handle(@persist_off, db_conn, socket)
+      assert {:ok, socket} = handle(@persist_off, db_conn, socket)
       assert {:ok, %{id: id}, _socket} = handle_ack(@persist_payload, db_conn, socket)
 
       assert {:ok, [%Message{id: ^id}]} = Repo.all(db_conn, messages_for(topic), Message)
@@ -1228,8 +1070,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
           policies: %Policies{broadcast: %BroadcastPolicies{write: true, persist: false}}
         )
 
-      assert {:reply, {:error, %{error: :persistence_unauthorized}}, _socket} =
-               handle(@persist_payload, db_conn, socket)
+      assert {:error, {:error, :persistence_unauthorized}, _socket} = handle(@persist_payload, db_conn, socket)
 
       assert {:ok, []} = Repo.all(db_conn, messages_for(topic), Message)
     end
@@ -1289,10 +1130,6 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
     end
   end
 
-  defp match_reply?({:reply, :ok, _}, {:reply, :ok}), do: true
-  defp match_reply?({:noreply, _}, :noreply), do: true
-  defp match_reply?(_result, _expected), do: false
-
   defp initiate_tenant(context) do
     tenant = TestTenantDb.checkout_tenant(run_migrations: true)
 
@@ -1304,8 +1141,8 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
 
     topic = random_string()
     # Simulate fastlane
-    fastlane =
-      RealtimeWeb.RealtimeChannel.MessageDispatcher.fastlane_metadata(
+    sender =
+      RealtimeWeb.RealtimeChannel.FastlaneSender.sender(
         self(),
         context.serializer,
         "realtime:#{topic}",
@@ -1313,7 +1150,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
         "tenant_id"
       )
 
-    Endpoint.subscribe("realtime:#{topic}", metadata: fastlane)
+    Endpoint.subscribe("realtime:#{topic}", sender: sender)
 
     if policies = context[:policies] do
       sub = context[:sub]
@@ -1344,7 +1181,8 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
         claims: claims,
         headers: [{"header-1", "value-1"}],
         role: claims.role,
-        sub: claims.sub
+        sub: claims.sub,
+        tenant_region: Realtime.Telemetry.tenant_region(tenant)
       })
 
     tenant_topic = "realtime:#{topic}"
@@ -1364,7 +1202,8 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
         policies: policies,
         authorization_context: authorization_context,
         private?: private?,
-        tenant: tenant.external_id
+        tenant: tenant.external_id,
+        tenant_region: Realtime.Telemetry.tenant_region(tenant)
       },
       private: %{persist_bucket: Keyword.get_lazy(opts, :persist_bucket, fn -> TokenBucket.per_second(500, 50) end)}
     }

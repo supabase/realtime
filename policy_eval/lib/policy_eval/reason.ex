@@ -9,12 +9,14 @@ defmodule PolicyEval.Reason do
 
     * the role, and the table with its policies as a whole (see `PolicyEval.PolicySet`)
       * `:role`: the role isn't one the profile decides for (`PolicyEval.Profile`)
-      * `:setup`: RLS is off or forced; the role lacks a grant or isn't in the snapshot, or the
+      * `:setup`: the caller reported a setup that isn't modelled (`unmodelled_setup` of the
+        snapshot); RLS is off or forced; the role lacks a grant or isn't in the snapshot, or the
         snapshot doesn't say whether it bypasses RLS; or a policy names a role other than `public` and the profile's policy roles, or
         lacks the expression to evaluate
     * the input
       * `:raises`: Postgres raises on it too, like a sub that isn't a uuid
-      * `:input`: something about it the evaluator can't model, like non-ASCII text in a regex
+      * `:input`: something about it the evaluator can't model, like non-ASCII text in a regex, or
+        text that isn't valid UTF-8 or contains a NUL byte, which Postgres rejects as input
     * a construct in a policy that the evaluator doesn't model (see `PolicyEval.Resolver`)
       * `:function`: a function in a platform schema of the profile that the evaluator doesn't
         know or whose definition isn't a known one, a Postgres built-in, or one that the policy
@@ -64,6 +66,7 @@ defmodule PolicyEval.Reason do
   @doc "The category of the `reason` in a `{:fallback, reason}`."
   @spec category(term()) :: category
   def category({:role, _role}), do: :role
+  def category({:unmodelled_setup, _kind}), do: :setup
   def category(:rls_disabled), do: :setup
   def category(:rls_forced), do: :setup
   def category({:role_not_in_snapshot, _role}), do: :setup

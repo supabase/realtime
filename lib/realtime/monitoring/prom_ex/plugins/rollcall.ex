@@ -25,19 +25,29 @@ defmodule Realtime.PromEx.Plugins.Rollcall do
       a tracker spends to apply a message from a peer, by `kind` of the message: `snapshot`, `diff` or
       `request`. It does not include the publish.
     * `realtime_rollcall_publish_duration` - a distribution, in microseconds, of one call to publish
-      the changes of a partition, by `source`: `local`, `peer` or `purge`. It depends on the
-      subscribers of the partition, so it is apart from the apply duration.
+      the changes of a partition. It depends on the subscribers of the partition, so it is apart
+      from the apply duration.
+    * `realtime_rollcall_publish_longest_wait` - a distribution, in microseconds, of the time from
+      when the tracker sent the oldest change in a publish to the start of the publish. It includes
+      the time in the mailbox of the publisher and the time that the publisher held the change.
     * `realtime_rollcall_heartbeat_send_entries` - a distribution of the entries in each heartbeat
       that a tracker sends, by `kind`. A snapshot holds all the local entries of the tracker. A diff
       holds its joins and its leaves.
-    * `realtime_rollcall_publish_entries` - the joins and the leaves that trackers publish, by
-      `source`. It is the churn of the entries.
+    * `realtime_rollcall_changes_entries` - the joins and the leaves of the changes that the
+      publishers get from their trackers, by `source`: `local`, `peer` or `purge`. It is the churn
+      of the entries.
+    * `realtime_rollcall_publish_size` - a distribution of the joins and the leaves in each publish
+      of a partition. A publisher merges the changes that it holds in one window, so the size shows
+      how many changes one publish carries.
     * `realtime_rollcall_tracker_entries` - a distribution of the entries in the view of a tracker:
       the local entries plus the entries of the peers. The tracker takes one observation at each tick.
     * `realtime_rollcall_tracker_process_bytes` - a distribution of the memory of a tracker process,
       in bytes. A value above 100 MB counts in the `+Inf` bucket only.
     * `realtime_rollcall_tracker_ets_bytes` - a distribution of the memory of the view table of a
       tracker, in bytes. A value above 100 MB counts in the `+Inf` bucket only.
+    * `realtime_rollcall_tracker_publisher_bytes` - a distribution of the memory of the publisher
+      process of a tracker, in bytes, with the changes that wait in its mailbox. A value above
+      100 MB counts in the `+Inf` bucket only.
     * `realtime_rollcall_tracker_reductions` - a distribution of the reductions that a tracker process
       used since its previous tick.
     * `realtime_rollcall_request_sent` - requests for a snapshot that trackers sent to a peer that was
@@ -74,6 +84,15 @@ defmodule Realtime.PromEx.Plugins.Rollcall do
     # Microseconds. A send calls the PubSub and can take milliseconds. A publish depends on the number
     # of subscribers of the partition.
     use Peep.Buckets.Custom, buckets: [10, 25, 50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 25_000, 100_000]
+  end
+
+  defmodule Wait.Buckets do
+    @moduledoc false
+    # Microseconds. A change that the publisher sends at once waits less than a millisecond. A held
+    # change waits up to the window of the publisher, which is a tenth of the heartbeat period: 150
+    # ms by default. A wait above the window is a publisher that is behind its tracker.
+    use Peep.Buckets.Custom,
+      buckets: [1_000, 5_000, 10_000, 25_000, 50_000, 100_000, 150_000, 200_000, 300_000, 500_000, 1_000_000, 2_500_000]
   end
 
   defmodule Entries.Buckets do
@@ -184,9 +203,17 @@ defmodule Realtime.PromEx.Plugins.Rollcall do
         measurement: :duration,
         unit: {:native, :microsecond},
         description:
-          "Time of one call that publishes the changes of a Rollcall partition, in microseconds, tagged by source (local, peer or purge). It depends on the subscribers of the partition.",
-        tags: [:source],
+          "Time of one call that publishes the changes of a Rollcall partition, in microseconds. It depends on the subscribers of the partition.",
         reporter_options: [peep_bucket_calculator: Duration.Buckets]
+      ),
+      distribution(
+        [:realtime, :rollcall, :publish, :longest_wait],
+        event_name: Rollcall.Metrics.tracker_publish(),
+        measurement: :longest_wait,
+        unit: {:native, :microsecond},
+        description:
+          "Time from when a Rollcall tracker sent the oldest change in a publish to the start of the publish, in microseconds. It includes the time in the mailbox of the publisher and the time that the publisher held the change.",
+        reporter_options: [peep_bucket_calculator: Wait.Buckets]
       ),
       distribution(
         [:realtime, :rollcall, :heartbeat, :send, :entries],
@@ -198,12 +225,20 @@ defmodule Realtime.PromEx.Plugins.Rollcall do
         reporter_options: [peep_bucket_calculator: Entries.Buckets]
       ),
       sum(
-        [:realtime, :rollcall, :publish, :entries],
+        [:realtime, :rollcall, :changes, :entries],
+        event_name: Rollcall.Metrics.tracker_changes(),
+        measurement: :entries,
+        description:
+          "The joins and the leaves of the changes that Rollcall publishers get from their trackers, tagged by source: local (clients), peer (a message from a peer) or purge (a peer that was purged).",
+        tags: [:source]
+      ),
+      distribution(
+        [:realtime, :rollcall, :publish, :size],
         event_name: Rollcall.Metrics.tracker_publish(),
         measurement: :entries,
         description:
-          "The joins and the leaves that Rollcall trackers publish, tagged by source: local (clients), peer (a message from a peer) or purge (a peer that was purged).",
-        tags: [:source]
+          "The joins and the leaves in each publish of a Rollcall partition. A publisher merges the changes that it holds in one window, and publishes at once when it holds 1000 entries.",
+        reporter_options: [peep_bucket_calculator: Entries.Buckets]
       ),
       distribution(
         [:realtime, :rollcall, :tracker, :entries],
@@ -226,6 +261,14 @@ defmodule Realtime.PromEx.Plugins.Rollcall do
         event_name: Rollcall.Metrics.tracker_usage(),
         measurement: :ets_bytes,
         description: "The memory of the view table of a Rollcall tracker, in bytes, counted at each tick.",
+        reporter_options: [peep_bucket_calculator: Bytes.Buckets]
+      ),
+      distribution(
+        [:realtime, :rollcall, :tracker, :publisher, :bytes],
+        event_name: Rollcall.Metrics.tracker_usage(),
+        measurement: :publisher_bytes,
+        description:
+          "The memory of the publisher process of a Rollcall tracker, in bytes, counted at each tick. It includes the changes that wait in its mailbox.",
         reporter_options: [peep_bucket_calculator: Bytes.Buckets]
       ),
       distribution(

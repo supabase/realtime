@@ -45,8 +45,10 @@
 # another number of nodes, or on another machine, has another number of schedulers on each node.
 # Compare only runs with the same number.
 #
-# The reductions and the memory cover only the Phoenix shards and the Rollcall trackers. The
-# clients call the presence functions directly, with no WebSocket. The CPU seconds cover the whole
+# The reductions cover only the Phoenix shards and the Rollcall trackers. The memory also covers
+# the publisher of each Rollcall tracker, because each tracker runs one. The publisher does the
+# fan-out of the diffs, and the reductions leave it out, as they leave out the fan-out of Phoenix.
+# The clients call the presence functions directly, with no WebSocket. The CPU seconds cover the whole
 # node, so they include the clients and the rest of the app. That share is about the same for both
 # backends.
 #

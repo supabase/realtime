@@ -46,7 +46,7 @@ The `node_join_budget` feature flag turns the budget on for a tenant. While the 
 
 | Metric | Endpoint | Labels |
 | --- | --- | --- |
-| `realtime_channel_error` | `/tenant-metrics` | `code`, `tenant` |
+| `realtime_channel_error` | `/tenant-metrics` | `code`, `tenant`, `tenant_region` |
 | `realtime_channel_global_error` | `/metrics` | `code` |
 
 ### 2. What a channel carries
@@ -61,9 +61,9 @@ The `node_join_budget` feature flag turns the budget on for a tenant. While the 
 
 `RealtimeWeb.UserSocket.connect/3` gives each socket a `Realtime.TokenBucket` for the broadcasts its clients send. The bucket holds `CLIENT_BROADCASTS_BURST` (default 1,000) broadcasts and refills at `CLIENT_BROADCASTS_PER_SECOND` (default 100). All channels of the socket share it. While the `socket_broadcast_limit` feature flag is on, each broadcast takes a token.
 
-The limit delays a broadcast. If the bucket is empty, the channel logs a `MessagePerSecondRateLimitReached` error, and the error increments `realtime_channel_error`. Then the channel sleeps until the bucket has a token, and it sends the broadcast.
+The limit delays a broadcast. If the bucket is empty, the channel sleeps until the bucket has a token, and then it sends the broadcast. A delay logs nothing and does not increment `realtime_channel_error`.
 
-A sleeping channel still receives the client's messages, and they queue until the channel wakes. If the bucket is empty and more than twice the burst is queued, the channel stops instead of sleeping. It logs a `MessagePerSecondRateLimitReached` error and pushes a `system` error message to the client. The cap counts messages, not bytes.
+A sleeping channel still receives the client's messages, and they queue until the channel wakes. If the bucket is empty and more than twice the burst is queued, the channel stops instead of sleeping. It logs a `MessagePerSecondRateLimitReached` error, which increments `realtime_channel_error`, and it pushes a `system` error message to the client. The cap counts messages, not bytes.
 
 #### Broadcast persistence
 
@@ -86,7 +86,7 @@ With `ack`, the client gets the message id or one of the [Broadcast Persistence 
 
 `Realtime.PubSub` reaches other nodes through `Realtime.GenRpcPubSub`, an adapter built on [`gen_rpc`](https://github.com/emqx/gen_rpc) (wrapped locally by `Realtime.GenRpc`) instead of Erlang distribution, so nodes can have more than one TCP connection between them for more bandwidth. How it picks which nodes to send to is the subject of [Broadcast fan-out](#broadcast-fan-out). Erlang distribution is still used for other types of communications including being Muster & [`:syn`](https://github.com/ostinelli/syn) transport layer.
 
-On each receiving node the local PubSub registry calls `MessageDispatcher.dispatch/3` with the topic's subscribers.
+On each receiving node the default `Phoenix.PubSub` dispatcher delivers to the topic's subscribers. Channels subscribe with `RealtimeWeb.RealtimeChannel.FastlaneSender` as their sender, so it encodes each message once per Registry partition and sends it to the socket.
 
 ### The two per-tenant singletons
 

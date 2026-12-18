@@ -372,14 +372,14 @@ defmodule Extensions.PostgresCdcRlsTest do
         :telemetry,
         [:realtime, :tenants, :payload, :size],
         %{size: _},
-        %{tenant: ^external_id, message_type: :postgres_changes}
+        %{tenant: ^external_id, tenant_region: "us-east-1", message_type: :postgres_changes}
       }
     end
 
     # Flaky on OrioleDB: decoding the slot can PANIC Postgres, which kills this test.
     # Decided not to skip for now, as we recover from flakies and then we can't forget to turn it back on.
     # See https://github.com/orioledb/orioledb/issues/1589
-    test "db events rate limit works", %{tenant: tenant, conn: conn} do
+    test "db events are delivered and counted", %{tenant: tenant, conn: conn} do
       on_exit(fn -> PostgresCdcRls.handle_stop(tenant.external_id, 10_000) end)
 
       %Tenant{extensions: extensions, external_id: external_id} = tenant
@@ -392,7 +392,7 @@ defmodule Extensions.PostgresCdcRlsTest do
       PostgresCdcRls.handle_connect(args)
       # Wait for it to start
       assert_receive %{event: "ready"}, 1000
-      {:ok, response} = PostgresCdcRls.handle_connect(args)
+      {:ok, response = {manager_pid, _}} = PostgresCdcRls.handle_connect(args)
 
       # Now subscribe to the Postgres Changes
       Postgrex.query!(conn, "delete from realtime.subscription", [])
@@ -400,30 +400,28 @@ defmodule Extensions.PostgresCdcRlsTest do
       assert %Postgrex.Result{rows: [[n]]} = Postgrex.query!(conn, "select count(*) from realtime.subscription", [])
       assert n >= 1
 
+      :sys.get_state(manager_pid)
+      [{poller_pid, _}] = Registry.lookup(ReplicationPoller.Registry, external_id)
+      wait_for_poller_oids(poller_pid)
+
       rate = Realtime.Tenants.db_events_per_second_rate(tenant)
 
-      log =
-        capture_log(fn ->
-          # increment artifically the counter to  reach the limit
-          tenant.external_id
-          |> Realtime.Tenants.db_events_per_second_key()
-          |> Realtime.GenCounter.add(100_000_000)
-
-          RateCounterHelper.tick!(rate)
-        end)
-
-      assert log =~ "MessagePerSecondRateLimitReached: Too many postgres changes messages per second"
-
       # Insert a record
-      %{rows: [[_id]]} = Postgrex.query!(conn, "insert into test (details) values ('test') returning id", [])
+      %{rows: [[id]]} = Postgrex.query!(conn, "insert into test (details) values ('test') returning id", [])
 
-      refute_receive {:socket_push, :text, _}, 5000
+      assert_receive {:socket_push, :text, data}, 5000
 
-      assert {:ok, %RateCounter{id: {:channel, :db_events, ^external_id}, bucket: bucket, limit: %{triggered: true}}} =
+      assert %{
+               "event" => "postgres_changes",
+               "payload" => %{"data" => %{"type" => "INSERT", "record" => %{"id" => ^id}}}
+             } =
+               Jason.decode!(data)
+
+      assert {:ok, %RateCounter{id: {:channel, :db_events, ^external_id}, bucket: bucket}} =
                RateCounterHelper.tick!(rate)
 
-      # Nothing has changed
-      assert Enum.sum(bucket) == 100_000_000
+      # The delivered change is counted
+      assert Enum.sum(bucket) >= 1
     end
   end
 

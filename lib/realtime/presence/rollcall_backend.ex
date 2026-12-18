@@ -28,7 +28,7 @@ defmodule Realtime.Presence.RollcallBackend do
   Pass `ref: ref` to use a ref that the caller made, such as a Phoenix ref. Pass `timeout: ms` to
   limit the wait for the tracker. The call exits with `{:timeout, _}` at the limit.
   """
-  @spec track(pid(), tenant(), topic(), key(), map(), ref: String.t(), timeout: timeout()) ::
+  @spec track(pid(), tenant(), topic(), key(), map(), link: boolean(), ref: String.t(), timeout: timeout()) ::
           {:ok, :track, String.t()} | {:error, :track, term()}
   def track(pid, tenant, topic, key, meta, opts \\ []) do
     case Rollcall.track(pid, tenant, topic, key, meta, opts) do

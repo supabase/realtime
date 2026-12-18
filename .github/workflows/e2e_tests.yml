@@ -39,8 +39,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Every tenant database the unit tests run on (.github/db-images.json) but pg14, whose
-        # broadcast changes UPDATE and DELETE fail in realtime.broadcast_changes().
+        # Every tenant database the unit tests run on (.github/db-images.json)
         db: [pg15, pg15_latest, pg17, orioledb17, multigres]
     steps:
       - uses: actions/checkout@v6.0.2
