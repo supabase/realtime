@@ -1,7 +1,7 @@
 import { createClient } from "@supabase/supabase-js";
 import kleur from "kleur";
-import { SQL } from "bun";
-import { EMAIL_DOMAIN, DB_URL, DB_SSL, PROJECT_URL, ANON_KEY, SERVICE_KEY } from "./context.ts";
+import { EMAIL_DOMAIN, PROJECT_URL, ANON_KEY, SERVICE_KEY } from "./context.ts";
+import { connectDb } from "./db.ts";
 import { log } from "./runner.ts";
 import type { TestSession } from "./helpers.ts";
 
@@ -20,7 +20,7 @@ export async function setup(): Promise<{ userId: string; testUser: { email: stri
   const password = crypto.randomUUID();
 
   log("setup: connecting to database");
-  const sql = new SQL(DB_URL, { tls: DB_SSL || undefined });
+  const sql = connectDb();
   let userId: string;
   let session: TestSession | undefined;
   try {
@@ -110,6 +110,18 @@ export async function setup(): Promise<{ userId: string; testUser: { email: stri
               FOR SELECT TO authenticated USING (realtime.topic() like 'read-only:%');
           END IF;
         END $$`);
+    await runSql("policy 'authenticated receive on no-persist topic'", sql`DO $$ BEGIN
+          IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE policyname = 'authenticated receive on no-persist topic' AND tablename = 'messages' AND schemaname = 'realtime') THEN
+            CREATE POLICY "authenticated receive on no-persist topic" ON "realtime"."messages" AS PERMISSIVE
+              FOR SELECT TO authenticated USING (realtime.topic() like 'no-persist:%');
+          END IF;
+        END $$`);
+    await runSql("policy 'authenticated broadcast without persistence on no-persist topic'", sql`DO $$ BEGIN
+          IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE policyname = 'authenticated broadcast without persistence on no-persist topic' AND tablename = 'messages' AND schemaname = 'realtime') THEN
+            CREATE POLICY "authenticated broadcast without persistence on no-persist topic" ON "realtime"."messages" AS PERMISSIVE
+              FOR INSERT TO authenticated WITH CHECK (realtime.topic() like 'no-persist:%' and realtime.messages.extension = 'broadcast');
+          END IF;
+        END $$`);
     await runSql("policy 'allow authenticated users all access'", sql`DO $$ BEGIN
           IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE policyname = 'allow authenticated users all access' AND tablename = 'pg_changes' AND schemaname = 'public') THEN
             CREATE POLICY "allow authenticated users all access" ON "public"."pg_changes" AS PERMISSIVE
@@ -196,7 +208,7 @@ export async function setup(): Promise<{ userId: string; testUser: { email: stri
 
     log(kleur.dim(`setup: done (${(performance.now() - start).toFixed(0)}ms)`));
   } finally {
-    await sql.close().catch(() => {});
+    await sql.end().catch(() => {});
   }
 
   return { userId: userId!, testUser: { email, password }, session: session! };
@@ -204,13 +216,13 @@ export async function setup(): Promise<{ userId: string; testUser: { email: stri
 
 export async function cleanup(userId: string) {
   log("cleanup: deleting test user");
-  const sql = new SQL(DB_URL, { tls: DB_SSL || undefined });
+  const sql = connectDb();
   try {
     await sql`DELETE FROM auth.users WHERE id = ${userId}`;
     log(kleur.dim("cleanup: done"));
   } catch (_e) {
     log(kleur.yellow("Warning: failed to clean up test user"));
   } finally {
-    await sql.close().catch(() => {});
+    await sql.end().catch(() => {});
   }
 }

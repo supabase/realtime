@@ -8,11 +8,15 @@ defmodule Realtime.NodesTest do
   alias Realtime.Nodes
   alias Realtime.Tenants
 
-  defp spawn_fake_node(region, node) do
+  defp spawn_fake_node(region, node), do: spawn_fake_member(RegionNodes, region, node)
+
+  defp spawn_fake_draining_node(region, node), do: spawn_fake_member(DrainingNodes, region, node)
+
+  defp spawn_fake_member(scope, region, node) do
     parent = self()
 
     fun = fn ->
-      :syn.join(RegionNodes, region, self(), node: node)
+      :syn.join(scope, region, self(), node: node)
       send(parent, :joined)
 
       receive do
@@ -20,7 +24,7 @@ defmodule Realtime.NodesTest do
       end
     end
 
-    {:ok, _pid} = start_supervised({Task, fun}, id: {region, node})
+    {:ok, _pid} = start_supervised({Task, fun}, id: {scope, region, node})
     assert_receive :joined
   end
 
@@ -58,6 +62,26 @@ defmodule Realtime.NodesTest do
 
     test "on non-existing region, returns empty list" do
       assert Nodes.region_nodes("non-existing-region") == []
+    end
+  end
+
+  describe "mark_draining/1 and draining_nodes/1" do
+    test "nil region has no draining nodes" do
+      assert Nodes.draining_nodes(nil) == MapSet.new()
+    end
+
+    test "marks this node as draining while the pid lives, and keeps it in the region nodes" do
+      region = Nodes.region()
+      {:ok, pid} = start_supervised({Task, fn -> Process.sleep(:infinity) end})
+
+      assert :ok = Nodes.mark_draining(pid)
+
+      assert Nodes.draining_nodes(region) == MapSet.new([node()])
+      assert node() in Nodes.region_nodes(region)
+
+      :ok = stop_supervised(Task)
+
+      assert_eventually Nodes.draining_nodes(region) == MapSet.new()
     end
   end
 
@@ -107,6 +131,8 @@ defmodule Realtime.NodesTest do
         ]
       end)
 
+      expect(:syn, :members, fn DrainingNodes, ^region -> [] end)
+
       expected_region = Tenants.region(tenant)
 
       assert {:ok, node, region} = Nodes.get_node_for_tenant(tenant)
@@ -139,6 +165,14 @@ defmodule Realtime.NodesTest do
     end
   end
 
+  describe "launch_region/1" do
+    test "translates the tenant's region to the closest Realtime region" do
+      tenant = %Realtime.Api.Tenant{extensions: [%{settings: %{"region" => "eu-west-3"}}]}
+
+      assert Nodes.launch_region(tenant) == "eu-west-2"
+    end
+  end
+
   describe "platform_region_translator/1" do
     test "returns nil for nil input" do
       assert Nodes.platform_region_translator(nil) == nil
@@ -150,8 +184,9 @@ defmodule Realtime.NodesTest do
 
       Application.put_env(:realtime, :region_mapping, nil)
 
-      assert Nodes.platform_region_translator("eu-north-1") == "eu-west-2"
-      assert Nodes.platform_region_translator("us-west-2") == "us-west-1"
+      assert Nodes.platform_region_translator("eu-north-1") == "eu-north-1"
+      assert Nodes.platform_region_translator("us-west-2") == "us-west-2"
+      assert Nodes.platform_region_translator("eu-west-3") == "eu-west-2"
       assert Nodes.platform_region_translator("unknown-region") == nil
     end
 
@@ -313,6 +348,56 @@ defmodule Realtime.NodesTest do
     end
   end
 
+  describe "launch_node/3 with draining nodes" do
+    test "leaves draining nodes out" do
+      region = "partly-draining-region"
+      spawn_fake_node(region, :node_a)
+      spawn_fake_node(region, :node_b)
+      spawn_fake_node(region, :node_c)
+      spawn_fake_draining_node(region, :node_c)
+
+      results = for i <- 1..30, do: Nodes.launch_node(region, node(), "tenant-#{i}")
+
+      assert results |> Enum.uniq() |> Enum.sort() == [:node_a, :node_b]
+    end
+
+    test "picks the only node that is not draining" do
+      region = "mostly-draining-region"
+      spawn_fake_node(region, :node_a)
+      spawn_fake_node(region, :node_b)
+      spawn_fake_node(region, :node_c)
+      spawn_fake_draining_node(region, :node_b)
+      spawn_fake_draining_node(region, :node_c)
+
+      results = for i <- 1..30, do: Nodes.launch_node(region, node(), "tenant-#{i}")
+
+      assert Enum.uniq(results) == [:node_a]
+    end
+
+    test "uses every region node when all of them are draining" do
+      region = "fully-draining-region"
+      spawn_fake_node(region, :node_a)
+      spawn_fake_node(region, :node_b)
+      spawn_fake_draining_node(region, :node_a)
+      spawn_fake_draining_node(region, :node_b)
+
+      results = for i <- 1..30, do: Nodes.launch_node(region, node(), "tenant-#{i}")
+
+      assert results |> Enum.uniq() |> Enum.sort() == [:node_a, :node_b]
+    end
+
+    test "ignores draining nodes of other regions" do
+      region = "steady-region"
+      spawn_fake_node(region, :node_a)
+      spawn_fake_node(region, :node_b)
+      spawn_fake_draining_node("other-region", :node_a)
+
+      results = for i <- 1..30, do: Nodes.launch_node(region, node(), "tenant-#{i}")
+
+      assert results |> Enum.uniq() |> Enum.sort() == [:node_a, :node_b]
+    end
+  end
+
   describe "launch_node/3 with load-aware node picking enabled" do
     setup do
       Application.put_env(:realtime, :node_balance_uptime_threshold_in_ms, 0)
@@ -361,7 +446,7 @@ defmodule Realtime.NodesTest do
   end
 
   describe "short_node_id_from_name/1" do
-    test "extracts short ID from fly.io-style IPv6 node name" do
+    test "extracts short ID from IPv6 node name" do
       assert Nodes.short_node_id_from_name(:"realtime-prod@fdaa:0:cc:a7b:b385:83c3:cfe3:2") ==
                "83c3cfe3"
     end

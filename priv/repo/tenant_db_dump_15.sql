@@ -5,7 +5,8 @@
 --
 -- Beyond priv/repo/tenant_schema it also:
 --   - creates the supabase_realtime_admin role
---   - creates realtime.schema_migrations and records every applied version
+--   - creates realtime.schema_migrations, records every applied version and revokes every role
+--     but its owner from it
 --   - sets ALTER DEFAULT PRIVILEGES and the dashboard_user/postgres grants
 --
 -- See dev/scripts/export-tenant-db-dump.sh
@@ -28,8 +29,8 @@ END $$;
 --
 
 
--- Dumped from database version 15.19
--- Dumped by pg_dump version 15.19
+-- Dumped from database version 15.20
+-- Dumped by pg_dump version 15.20
 
 SET statement_timeout = 0;
 SET lock_timeout = 0;
@@ -170,9 +171,8 @@ declare
     working_role regrole;
     working_selected_columns text[];
     claimed_role regrole;
-    claims jsonb;
 
-    subscription_id uuid;
+    sub realtime.subscription;
     subscription_has_access bool;
     visible_to_subscription_ids uuid[] = '{}';
 
@@ -180,6 +180,14 @@ declare
     columns realtime.wal_column[];
     -- previous identity values for update/delete
     old_columns realtime.wal_column[];
+
+    -- the same values as wal2json sent them, which is what filters compare against
+    raw_columns realtime.wal_column[] =
+        array_agg((x->>'name', x->>'type', x->>'typeoid', x->'value', null, null)::realtime.wal_column)
+        from jsonb_array_elements(wal -> 'columns') x;
+    raw_old_columns realtime.wal_column[] =
+        array_agg((x->>'name', x->>'type', x->>'typeoid', x->'value', null, null)::realtime.wal_column)
+        from jsonb_array_elements(wal -> 'identity') x;
 
     error_record_exceeds_max_size boolean = octet_length(wal::text) > max_record_bytes;
 
@@ -190,8 +198,8 @@ declare
     role_record record;
     -- Loop record for iterating unique selected_columns within a role (inner loop)
     cols_record record;
-    -- Subscription ids visible at the role level (before fanning out by selected_columns)
-    visible_role_sub_ids uuid[] = '{}';
+    -- Subscriptions visible at the role level (before fanning out by selected_columns)
+    visible_role_subs realtime.subscription[] = '{}';
 
 begin
     perform set_config('role', null, true);
@@ -326,36 +334,35 @@ begin
                 execute realtime.build_prepared_statement_sql('walrus_rls_stmt', entity_, columns);
             end if;
 
-            -- Collect all visible subscription IDs for this role (filter check + RLS check)
-            visible_role_sub_ids = '{}';
+            -- Collect all visible subscriptions for this role (filter check + RLS check)
+            visible_role_subs = '{}';
 
-            for subscription_id, claims in (
+            for sub in (
                     select
-                        subs.subscription_id,
-                        subs.claims
+                        subs.*
                     from
                         unnest(subscriptions) subs
                     where
                         subs.entity = entity_
                         and subs.claims_role = working_role
                         and (
-                            realtime.is_visible_through_filters(columns, subs.filters)
+                            realtime.is_visible_through_filters(raw_columns, subs.filters)
                             or (
                               action = 'DELETE'
-                              and realtime.is_visible_through_filters(old_columns, subs.filters)
+                              and realtime.is_visible_through_filters(raw_old_columns, subs.filters)
                             )
                         )
             ) loop
 
                 if not is_rls_enabled or action = 'DELETE' then
-                    visible_role_sub_ids = visible_role_sub_ids || subscription_id;
+                    visible_role_subs = visible_role_subs || sub;
                 else
                     -- Check if RLS allows the role to see the record
                     perform
                         -- Trim leading and trailing quotes from working_role because set_config
                         -- doesn't recognize the role as valid if they are included
                         set_config('role', trim(both '"' from working_role::text), true),
-                        set_config('request.jwt.claims', claims::text, true);
+                        set_config('request.jwt.claims', sub.claims::text, true);
 
                     execute 'execute walrus_rls_stmt' into subscription_has_access;
 
@@ -372,7 +379,7 @@ begin
                     perform set_config('role', null, true);
 
                     if subscription_has_access then
-                        visible_role_sub_ids = visible_role_sub_ids || subscription_id;
+                        visible_role_subs = visible_role_subs || sub;
                     end if;
                 end if;
             end loop;
@@ -477,14 +484,12 @@ begin
                     else '{}'::jsonb
                 end;
 
-                -- Filter visible_role_sub_ids to those matching the current selected_columns group
+                -- Visible subscriptions of the current selected_columns group
                 visible_to_subscription_ids = coalesce(
                     (
                         select array_agg(s.subscription_id)
-                        from unnest(subscriptions) s
-                        where s.claims_role = working_role
-                          and (s.selected_columns is not distinct from working_selected_columns)
-                          and s.subscription_id = any(visible_role_sub_ids)
+                        from unnest(visible_role_subs) s
+                        where s.selected_columns is not distinct from working_selected_columns
                     ),
                     '{}'::uuid[]
                 );
@@ -519,6 +524,8 @@ CREATE FUNCTION realtime.authorize(role_name text, topic_name text, claims text,
     AS $$
 declare
   probe_ids uuid[];
+  probe_inserted_at timestamp := now() at time zone 'utc';
+  visible_ids uuid[];
   ext text;
   allowed boolean;
 begin
@@ -532,7 +539,7 @@ begin
     probe_ids := array(select gen_random_uuid() from unnest(read_extensions));
 
     insert into realtime.messages (id, topic, extension, inserted_at, updated_at)
-    select p.id, topic_name, p.extension, now() at time zone 'utc', now() at time zone 'utc'
+    select p.id, topic_name, p.extension, probe_inserted_at, probe_inserted_at
     from unnest(probe_ids, read_extensions) as p(id, extension);
 
     perform set_config('role', role_name, true),
@@ -542,8 +549,18 @@ begin
             set_config('request.jwt.claim.role', role_name, true),
             set_config('request.headers', headers, true);
 
+    -- One lookup for every probe, by the full primary key. Skipped without probes, so the
+    -- SELECT policies are not planned for a write.
+    if cardinality(probe_ids) > 0 then
+      visible_ids := array(
+        select m.id
+        from realtime.messages m
+        where m.inserted_at = probe_inserted_at
+          and m.id = any(probe_ids));
+    end if;
+
     read_allowed := array(
-      select exists(select 1 from realtime.messages m where m.id = p.id)
+      select p.id = any(visible_ids)
       from unnest(probe_ids) with ordinality as p(id, n)
       order by p.n);
 
@@ -651,7 +668,7 @@ begin
   if type_::text = 'bytea' then
     return to_jsonb(val);
   end if;
-  execute format('select to_jsonb(%L::'|| type_::text || ')', val) into res;
+  execute format('select to_jsonb(%L::'|| pg_catalog.format_type(type_, -1) || ')', val) into res;
   return res;
 end
 $$;
@@ -670,6 +687,7 @@ CREATE FUNCTION realtime.check_equality_op(op realtime.equality_op, type_ regtyp
 Casts *val_1* and *val_2* as type *type_* and check the *op* condition for truthiness
 */
 declare
+    type_name text = pg_catalog.format_type(type_, -1);
     op_symbol text = (
         case
             when op = 'eq' then '='
@@ -685,12 +703,12 @@ declare
     res boolean;
 begin
     execute format(
-        'select %L::'|| type_::text || ' ' || op_symbol
+        'select %L::'|| type_name || ' ' || op_symbol
         || ' ( %L::'
         || (
             case
-                when op = 'in' then type_::text || '[]'
-                else type_::text end
+                when op = 'in' then type_name || '[]'
+                else type_name end
         )
         || ')', val_1, val_2) into res;
     return res;
@@ -708,6 +726,7 @@ CREATE FUNCTION realtime.check_equality_op(op realtime.equality_op, type_ regtyp
     LANGUAGE plpgsql STABLE
     AS $$
 declare
+    type_name text = pg_catalog.format_type(type_, -1);
     op_symbol text;
     res boolean;
 begin
@@ -716,10 +735,10 @@ begin
         execute format(
             'select %L::%s %s %L::%s',
             val_1,
-            type_::text,
+            type_name,
             case when negate then 'IS NOT DISTINCT FROM' else 'IS DISTINCT FROM' end,
             val_2,
-            type_::text
+            type_name
         ) into res;
         return res;
     end if;
@@ -732,7 +751,7 @@ begin
         execute format(
             'select %L::%s %s %s',
             val_1,
-            type_::text,
+            type_name,
             case when negate then 'IS NOT' else 'IS' end,
             upper(val_2)
         ) into res;
@@ -761,10 +780,10 @@ begin
     execute format(
         'select %L::%s %s (%L::%s)',
         val_1,
-        type_::text,
+        type_name,
         op_symbol,
         val_2,
-        case when op = 'in' then type_::text || '[]' else type_::text end
+        case when op = 'in' then type_name || '[]' else type_name end
     ) into res;
 
     return case when negate then not res else res end;
@@ -773,6 +792,20 @@ $$;
 
 
 ALTER FUNCTION realtime.check_equality_op(op realtime.equality_op, type_ regtype, val_1 text, val_2 text, negate boolean) OWNER TO supabase_realtime_admin;
+
+--
+-- Name: filters_hash(realtime.user_defined_filter[]); Type: FUNCTION; Schema: realtime; Owner: supabase_realtime_admin
+--
+
+CREATE FUNCTION realtime.filters_hash(filters realtime.user_defined_filter[]) RETURNS bytea
+    LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
+    AS $$
+  select pg_catalog.int8send(pg_catalog.hash_array_extended(filters, 0))
+      || pg_catalog.int8send(pg_catalog.hash_array_extended(filters, 1))
+$$;
+
+
+ALTER FUNCTION realtime.filters_hash(filters realtime.user_defined_filter[]) OWNER TO supabase_realtime_admin;
 
 --
 -- Name: is_visible_through_filters(realtime.wal_column[], realtime.user_defined_filter[]); Type: FUNCTION; Schema: realtime; Owner: supabase_realtime_admin
@@ -824,7 +857,9 @@ CREATE FUNCTION realtime.list_changes(publication name, slot_name name, max_chan
       ) AS w2j_actions,
       coalesce(
         string_agg(
-          realtime.quote_wal2json(format('%I.%I', schemaname, tablename)::regclass),
+          realtime.wal2json_escape_identifier(schemaname::text)
+          || '.'
+          || realtime.wal2json_escape_identifier(tablename::text),
           ','
         ) filter (WHERE ppt.tablename IS NOT NULL),
         ''
@@ -896,7 +931,9 @@ CREATE FUNCTION realtime.list_changes_sync(publication name, slot_name name, max
       ) AS w2j_actions,
       coalesce(
         string_agg(
-          realtime.quote_wal2json(format('%I.%I', schemaname, tablename)::regclass),
+          realtime.wal2json_escape_identifier(schemaname::text)
+          || '.'
+          || realtime.wal2json_escape_identifier(tablename::text),
           ','
         ) filter (WHERE ppt.tablename IS NOT NULL),
         ''
@@ -983,8 +1020,8 @@ BEGIN
   BEGIN
     generated_id := gen_random_uuid();
 
-    -- Check if payload has an 'id' key, if not, add the generated UUID
-    IF payload ? 'id' THEN
+    -- Add the generated UUID as 'id' to object payloads that don't have one
+    IF jsonb_typeof(payload) <> 'object' OR payload ? 'id' THEN
       final_payload := payload;
     ELSE
       final_payload := jsonb_set(payload, '{id}', to_jsonb(generated_id));
@@ -1306,11 +1343,12 @@ CREATE TABLE realtime.messages (
     payload jsonb,
     event text,
     private boolean DEFAULT false,
-    updated_at timestamp without time zone DEFAULT now() NOT NULL,
-    inserted_at timestamp without time zone DEFAULT now() NOT NULL,
+    updated_at timestamp without time zone DEFAULT timezone('utc'::text, clock_timestamp()) NOT NULL,
+    inserted_at timestamp without time zone DEFAULT timezone('utc'::text, clock_timestamp()) NOT NULL,
     id uuid DEFAULT gen_random_uuid() NOT NULL,
     binary_payload bytea,
-    skip_broadcast boolean DEFAULT false NOT NULL
+    skip_broadcast boolean DEFAULT false NOT NULL,
+    expires_at timestamp without time zone
 )
 PARTITION BY RANGE (inserted_at);
 
@@ -1405,17 +1443,17 @@ CREATE INDEX ix_realtime_subscription_entity ON realtime.subscription USING btre
 
 
 --
--- Name: messages_inserted_at_topic_index; Type: INDEX; Schema: realtime; Owner: supabase_realtime_admin
+-- Name: messages_replay_index; Type: INDEX; Schema: realtime; Owner: supabase_realtime_admin
 --
 
-CREATE INDEX messages_inserted_at_topic_index ON ONLY realtime.messages USING btree (inserted_at DESC, topic) WHERE ((extension = 'broadcast'::text) AND (private IS TRUE));
+CREATE INDEX messages_replay_index ON ONLY realtime.messages USING btree (topic, inserted_at DESC, COALESCE(expires_at, 'infinity'::timestamp without time zone)) WHERE ((extension = 'broadcast'::text) AND (private = true));
 
 
 --
--- Name: subscription_subscription_id_entity_filters_action_filter_selec; Type: INDEX; Schema: realtime; Owner: supabase_realtime_admin
+-- Name: subscription_subscription_id_entity_filters_hash_key; Type: INDEX; Schema: realtime; Owner: supabase_realtime_admin
 --
 
-CREATE UNIQUE INDEX subscription_subscription_id_entity_filters_action_filter_selec ON realtime.subscription USING btree (subscription_id, entity, filters, action_filter, COALESCE(selected_columns, '{}'::text[]));
+CREATE UNIQUE INDEX subscription_subscription_id_entity_filters_hash_key ON realtime.subscription USING btree (subscription_id, entity, realtime.filters_hash(filters), action_filter, COALESCE(selected_columns, '{}'::text[]));
 
 
 --
@@ -1511,6 +1549,17 @@ GRANT ALL ON FUNCTION realtime.check_equality_op(op realtime.equality_op, type_ 
 GRANT ALL ON FUNCTION realtime.check_equality_op(op realtime.equality_op, type_ regtype, val_1 text, val_2 text, negate boolean) TO anon;
 GRANT ALL ON FUNCTION realtime.check_equality_op(op realtime.equality_op, type_ regtype, val_1 text, val_2 text, negate boolean) TO authenticated;
 GRANT ALL ON FUNCTION realtime.check_equality_op(op realtime.equality_op, type_ regtype, val_1 text, val_2 text, negate boolean) TO service_role;
+
+
+--
+-- Name: FUNCTION filters_hash(filters realtime.user_defined_filter[]); Type: ACL; Schema: realtime; Owner: supabase_realtime_admin
+--
+
+GRANT ALL ON FUNCTION realtime.filters_hash(filters realtime.user_defined_filter[]) TO postgres;
+GRANT ALL ON FUNCTION realtime.filters_hash(filters realtime.user_defined_filter[]) TO dashboard_user;
+GRANT ALL ON FUNCTION realtime.filters_hash(filters realtime.user_defined_filter[]) TO anon;
+GRANT ALL ON FUNCTION realtime.filters_hash(filters realtime.user_defined_filter[]) TO authenticated;
+GRANT ALL ON FUNCTION realtime.filters_hash(filters realtime.user_defined_filter[]) TO service_role;
 
 
 --
@@ -1767,3 +1816,16 @@ INSERT INTO realtime."schema_migrations" (version) VALUES (20260922120000);
 INSERT INTO realtime."schema_migrations" (version) VALUES (20260925120000);
 INSERT INTO realtime."schema_migrations" (version) VALUES (20260928120000);
 INSERT INTO realtime."schema_migrations" (version) VALUES (20261002120000);
+INSERT INTO realtime."schema_migrations" (version) VALUES (20261007120000);
+INSERT INTO realtime."schema_migrations" (version) VALUES (20261008120000);
+INSERT INTO realtime."schema_migrations" (version) VALUES (20261009120000);
+INSERT INTO realtime."schema_migrations" (version) VALUES (20261022120000);
+INSERT INTO realtime."schema_migrations" (version) VALUES (20261027120000);
+INSERT INTO realtime."schema_migrations" (version) VALUES (20261029120000);
+INSERT INTO realtime."schema_migrations" (version) VALUES (20261103130000);
+INSERT INTO realtime."schema_migrations" (version) VALUES (20261107120000);
+INSERT INTO realtime."schema_migrations" (version) VALUES (20261111120000);
+INSERT INTO realtime."schema_migrations" (version) VALUES (20261203120000);
+INSERT INTO realtime."schema_migrations" (version) VALUES (20261207120000);
+INSERT INTO realtime."schema_migrations" (version) VALUES (20261208120000);
+REVOKE ALL ON realtime.schema_migrations FROM postgres, dashboard_user, anon, authenticated, service_role, supabase_realtime_admin;

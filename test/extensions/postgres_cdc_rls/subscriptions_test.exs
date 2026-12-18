@@ -8,6 +8,8 @@ defmodule Extensions.PostgresCdcRls.SubscriptionsTest do
   alias Extensions.PostgresCdcRls.Subscriptions
   alias Realtime.Database
 
+  @publication Integrations.publication()
+
   setup :maybe_checkout_tenant
 
   # Pure-parse and dead-connection tests build their own pid (or none) and never touch the
@@ -393,10 +395,13 @@ defmodule Extensions.PostgresCdcRls.SubscriptionsTest do
           "filter" => "details=like.hel%"
         })
 
-      params_list = [%{claims: %{"role" => "anon"}, id: UUID.uuid1(), subscription_params: subscription_params}]
+      id = UUID.uuid1()
+      params_list = [%{claims: %{"role" => "anon"}, id: id, subscription_params: subscription_params}]
 
       assert {:ok, [%Postgrex.Result{}]} =
-               Subscriptions.create(conn, "supabase_realtime_test", params_list, self(), self())
+               Subscriptions.create(conn, @publication, params_list, self(), self())
+
+      assert_received {:subscribed, {_, ^id}}
 
       assert %Postgrex.Result{rows: [[[{"details", "like", "hel%", false}]]]} =
                Postgrex.query!(conn, "select filters from realtime.subscription", [])
@@ -413,7 +418,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionsTest do
       params_list = [%{claims: %{"role" => "anon"}, id: UUID.uuid1(), subscription_params: subscription_params}]
 
       assert {:ok, [%Postgrex.Result{}]} =
-               Subscriptions.create(conn, "supabase_realtime_test", params_list, self(), self())
+               Subscriptions.create(conn, @publication, params_list, self(), self())
 
       assert %Postgrex.Result{
                rows: [
@@ -446,7 +451,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionsTest do
       ]
 
       assert {:ok, [%Postgrex.Result{}]} =
-               Subscriptions.create(conn, "supabase_realtime_test", params_list, self(), self())
+               Subscriptions.create(conn, @publication, params_list, self(), self())
 
       assert %Postgrex.Result{rows: [[filters]]} =
                Postgrex.query!(conn, "select filters from realtime.subscription", [])
@@ -469,7 +474,40 @@ defmodule Extensions.PostgresCdcRls.SubscriptionsTest do
       assert {:error,
               {:subscription_insert_failed,
                "Unable to subscribe to changes with given parameters. An exception happened so please check your connect parameters: [event: *, schema: public, table: test, filters: [{\"subject\", \"eq\", \"hey\", false}], select: nil]. Exception: ERROR P0001 (raise_exception) invalid column for filter subject"}} =
-               Subscriptions.create(conn, "supabase_realtime_test", subscription_list, self(), self())
+               Subscriptions.create(conn, @publication, subscription_list, self(), self())
+
+      %Postgrex.Result{rows: [[0]]} =
+        Postgrex.query!(conn, "select count(*) from realtime.subscription", [])
+    end
+
+    test "a later failure does not record subscriptions the rollback removed", %{conn: conn} do
+      {:ok, kept} =
+        Subscriptions.parse_subscription_params(%{
+          "schema" => "public",
+          "table" => "test",
+          "filter" => "details=like.hel%"
+        })
+
+      {:ok, rejected} =
+        Subscriptions.parse_subscription_params(%{
+          "schema" => "public",
+          "table" => "test",
+          "filter" => "subject=eq.hey"
+        })
+
+      kept_id = UUID.uuid1()
+
+      subscription_list = [
+        %{claims: %{"role" => "anon"}, id: kept_id, subscription_params: kept},
+        %{claims: %{"role" => "anon"}, id: UUID.uuid1(), subscription_params: rejected}
+      ]
+
+      assert {:error, {:subscription_insert_failed, _}} =
+               Subscriptions.create(conn, @publication, subscription_list, self(), self())
+
+      # The insert of the first subscription is rolled back with the transaction, so the
+      # manager must not be told it is subscribed.
+      refute_received {:subscribed, {_, ^kept_id}}
 
       %Postgrex.Result{rows: [[0]]} =
         Postgrex.query!(conn, "select count(*) from realtime.subscription", [])
@@ -490,10 +528,48 @@ defmodule Extensions.PostgresCdcRls.SubscriptionsTest do
       assert {:error,
               {:subscription_insert_failed,
                "Unable to subscribe to changes with given parameters. An exception happened so please check your connect parameters: [event: *, schema: public, table: test, filters: [{\"id\", \"eq\", \"hey\", false}], select: nil]. Exception: ERROR 22P02 (invalid_text_representation) invalid input syntax for type integer: \"hey\""}} =
-               Subscriptions.create(conn, "supabase_realtime_test", subscription_list, self(), self())
+               Subscriptions.create(conn, @publication, subscription_list, self(), self())
 
       %Postgrex.Result{rows: [[0]]} =
         Postgrex.query!(conn, "select count(*) from realtime.subscription", [])
+    end
+
+    test "an in filter holding the documented maximum of 100 values is accepted", %{conn: conn} do
+      {:ok, subscription_params} =
+        Subscriptions.parse_subscription_params(%{
+          "schema" => "public",
+          "table" => "test",
+          "filter" => "details=in.(#{uuid_list(100)})"
+        })
+
+      params_list = [%{claims: %{"role" => "anon"}, id: UUID.uuid1(), subscription_params: subscription_params}]
+
+      assert {:ok, [%Postgrex.Result{}]} =
+               Subscriptions.create(conn, @publication, params_list, self(), self())
+
+      assert %Postgrex.Result{rows: [[1]]} =
+               Postgrex.query!(conn, "select count(*) from realtime.subscription", [])
+    end
+
+    test "resubscribing with a large in filter updates the row instead of duplicating it", %{conn: conn} do
+      {:ok, subscription_params} =
+        Subscriptions.parse_subscription_params(%{
+          "schema" => "public",
+          "table" => "test",
+          "filter" => "details=in.(#{uuid_list(100)})"
+        })
+
+      id = UUID.uuid1()
+
+      for role <- ["anon", "authenticated"] do
+        params_list = [%{claims: %{"role" => role}, id: id, subscription_params: subscription_params}]
+
+        assert {:ok, [%Postgrex.Result{}]} =
+                 Subscriptions.create(conn, @publication, params_list, self(), self())
+      end
+
+      assert %Postgrex.Result{rows: [[1, "authenticated"]]} =
+               Postgrex.query!(conn, "select count(*), max(claims_role::text) from realtime.subscription", [])
     end
   end
 
@@ -514,7 +590,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionsTest do
         params_list = [%{claims: %{"role" => "anon"}, id: id, subscription_params: subscription_params}]
 
         assert {:ok, [%Postgrex.Result{}]} =
-                 Subscriptions.create(conn, "supabase_realtime_test", params_list, self(), self())
+                 Subscriptions.create(conn, @publication, params_list, self(), self())
       end
 
       create_replication_slot(conn, slot_name, plugin: "wal2json")
@@ -526,7 +602,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionsTest do
           Postgrex.query!(
             conn,
             "select wal, subscription_ids from realtime.list_changes($1, $2, 100, 1048576)",
-            ["supabase_realtime_test", slot_name]
+            [@publication, slot_name]
           )
 
         all_sub_ids = rows |> Enum.flat_map(fn [_wal, sub_ids] -> sub_ids || [] end)
@@ -563,7 +639,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionsTest do
         params_list = [%{claims: %{"role" => "anon"}, id: id, subscription_params: subscription_params}]
 
         assert {:ok, [%Postgrex.Result{}]} =
-                 Subscriptions.create(conn, "supabase_realtime_test", params_list, self(), self())
+                 Subscriptions.create(conn, @publication, params_list, self(), self())
       end
 
       create_replication_slot(conn, slot_name, plugin: "wal2json")
@@ -575,7 +651,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionsTest do
           Postgrex.query!(
             conn,
             "select wal, subscription_ids from realtime.list_changes($1, $2, 100, 1048576)",
-            ["supabase_realtime_test", slot_name]
+            [@publication, slot_name]
           )
 
         all_sub_ids = rows |> Enum.flat_map(fn [_wal, sub_ids] -> sub_ids || [] end)
@@ -613,7 +689,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionsTest do
         params_list = [%{claims: %{"role" => "anon"}, id: id, subscription_params: subscription_params}]
 
         assert {:ok, [%Postgrex.Result{}]} =
-                 Subscriptions.create(conn, "supabase_realtime_test", params_list, self(), self())
+                 Subscriptions.create(conn, @publication, params_list, self(), self())
       end
 
       create_replication_slot(conn, slot_name, plugin: "wal2json")
@@ -626,7 +702,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionsTest do
           Postgrex.query!(
             conn,
             "select wal, subscription_ids from realtime.list_changes($1, $2, 100, 1048576)",
-            ["supabase_realtime_test", slot_name]
+            [@publication, slot_name]
           )
 
         all_sub_ids = rows |> Enum.flat_map(fn [_wal, sub_ids] -> sub_ids || [] end)
@@ -651,7 +727,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionsTest do
       ]
 
       assert {:ok, [%Postgrex.Result{}]} =
-               Subscriptions.create(conn, "supabase_realtime_test", params_list, self(), self())
+               Subscriptions.create(conn, @publication, params_list, self(), self())
 
       assert %Postgrex.Result{rows: rows} =
                Postgrex.query!(conn, "select filters, action_filter from realtime.subscription", [])
@@ -685,7 +761,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionsTest do
       params_list = [%{claims: %{"role" => "anon"}, id: UUID.uuid1(), subscription_params: subscription_params}]
 
       assert {:ok, [%Postgrex.Result{}]} =
-               Subscriptions.create(conn, "supabase_realtime_test", params_list, self(), self())
+               Subscriptions.create(conn, @publication, params_list, self(), self())
     end
 
     test "create succeeds when the connection cached a stale user_defined_filter arity", %{conn: conn, tenant: tenant} do
@@ -720,9 +796,13 @@ defmodule Extensions.PostgresCdcRls.SubscriptionsTest do
           SELECT i.indexrelid::regclass::text, pg_get_indexdef(i.indexrelid)
           FROM pg_index i
           WHERE i.indrelid = 'realtime.subscription'::regclass
-            AND EXISTS (
-              SELECT 1 FROM pg_attribute a
-              WHERE a.attrelid = i.indrelid AND a.attname = 'filters' AND a.attnum = ANY(i.indkey)
+            AND (
+              EXISTS (
+                SELECT 1 FROM pg_attribute a
+                WHERE a.attrelid = i.indrelid AND a.attname = 'filters' AND a.attnum = ANY(i.indkey)
+              )
+              -- filters is indexed through realtime.filters_hash(filters), an expression column
+              OR pg_get_expr(i.indexprs, i.indrelid) ~ '\\mfilters\\M'
             )
           """,
           []
@@ -764,7 +844,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionsTest do
       params_list = [%{claims: %{"role" => "anon"}, id: UUID.uuid1(), subscription_params: subscription_params}]
 
       assert {:ok, [%Postgrex.Result{}]} =
-               Subscriptions.create(stale_conn, "supabase_realtime_test", params_list, self(), self())
+               Subscriptions.create(stale_conn, @publication, params_list, self(), self())
 
       # Read filters back as text: the shared Postgrex type cache still holds the stale 3-field
       # composite decoder, so casting to text avoids decoding through it while still proving the
@@ -786,7 +866,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionsTest do
         params_list = [%{claims: %{"role" => "anon"}, id: UUID.uuid1(), subscription_params: subscription_params}]
 
         assert {:ok, [%Postgrex.Result{}]} =
-                 Subscriptions.create(conn, "supabase_realtime_test", params_list, self(), self())
+                 Subscriptions.create(conn, @publication, params_list, self(), self())
       end
 
       # pg_prepared_statements is session-scoped and this pool has a single connection, so this
@@ -811,7 +891,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionsTest do
       ]
 
       assert {:ok, [%Postgrex.Result{}]} =
-               Subscriptions.create(conn, "supabase_realtime_test", params_list, self(), self())
+               Subscriptions.create(conn, @publication, params_list, self(), self())
 
       assert %Postgrex.Result{rows: rows} =
                Postgrex.query!(conn, "select filters, action_filter from realtime.subscription", [])
@@ -829,7 +909,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionsTest do
       ]
 
       assert {:ok, [%Postgrex.Result{}]} =
-               Subscriptions.create(conn, "supabase_realtime_test", subscription_list, self(), self())
+               Subscriptions.create(conn, @publication, subscription_list, self(), self())
 
       %Postgrex.Result{rows: [[1]]} =
         Postgrex.query!(conn, "select count(*) from realtime.subscription", [])
@@ -856,7 +936,111 @@ defmodule Extensions.PostgresCdcRls.SubscriptionsTest do
       ]
 
       assert {:ok, [%Postgrex.Result{num_rows: 1}]} =
-               Subscriptions.create(conn, "supabase_realtime_test", subscription_list, self(), self())
+               Subscriptions.create(conn, @publication, subscription_list, self(), self())
+    end
+
+    test "create subscribes only to the named table, not to tables that match it as a LIKE pattern", %{
+      conn: conn,
+      tenant: tenant
+    } do
+      on_exit(fn ->
+        {:ok, db_settings} = Database.from_tenant(tenant, "realtime_rls")
+
+        {:ok, cleanup_conn} =
+          db_settings |> Map.from_struct() |> Keyword.new() |> Postgrex.start_link()
+
+        Postgrex.query!(cleanup_conn, "DROP TABLE IF EXISTS public.item_1, public.items1, public.\"it%\"", [])
+      end)
+
+      # `_` and `%` are LIKE wildcards: `item_1` also matches `items1`, and `it%` matches both.
+      for table <- [~s|item_1|, ~s|items1|, ~s|"it%"|] do
+        Postgrex.query!(conn, "CREATE TABLE IF NOT EXISTS public.#{table} (id int)", [])
+        Postgrex.query!(conn, "GRANT ALL ON public.#{table} TO anon", [])
+      end
+
+      for table <- ["item_1", "it%"] do
+        {:ok, subscription_params} =
+          Subscriptions.parse_subscription_params(%{"schema" => "public", "table" => table})
+
+        subscription_list = [
+          %{claims: %{"role" => "anon"}, id: UUID.uuid1(), subscription_params: subscription_params}
+        ]
+
+        assert {:ok, [%Postgrex.Result{num_rows: 1}]} =
+                 Subscriptions.create(conn, @publication, subscription_list, self(), self())
+      end
+
+      assert %Postgrex.Result{rows: rows} =
+               Postgrex.query!(conn, "select entity::text from realtime.subscription order by 1", [])
+
+      assert rows == [[~s|"it%"|], ["item_1"]]
+    end
+
+    test "create keeps `_` and `%` as wildcards when no published table has that exact name", %{
+      conn: conn,
+      tenant: tenant
+    } do
+      create_published_tables!(conn, tenant, ["public.orders_2025", "public.orders_2026", "public.order_items"])
+
+      assert subscribed_entities(conn, %{"schema" => "public", "table" => "orders_%"}) == [
+               "orders_2025",
+               "orders_2026"
+             ]
+
+      assert subscribed_entities(conn, %{"schema" => "public", "table" => "orders_202_"}) == [
+               "orders_2025",
+               "orders_2026"
+             ]
+    end
+
+    test "create with a wildcard schema matches the table name exactly", %{conn: conn, tenant: tenant} do
+      create_published_tables!(conn, tenant, ["public.item_1", "public.items1"])
+
+      assert subscribed_entities(conn, %{"schema" => "*", "table" => "item_1"}) == ["item_1"]
+    end
+
+    test "create with a filter on a column only the named table has succeeds", %{conn: conn, tenant: tenant} do
+      create_published_tables!(conn, tenant, ["public.item_1", "public.items1"])
+      Postgrex.query!(conn, "ALTER TABLE public.item_1 ADD COLUMN owner text", [])
+
+      {:ok, subscription_params} =
+        Subscriptions.parse_subscription_params(%{
+          "schema" => "public",
+          "table" => "item_1",
+          "filter" => "owner=eq.bob"
+        })
+
+      subscription_list = [
+        %{claims: %{"role" => "anon"}, id: UUID.uuid1(), subscription_params: subscription_params}
+      ]
+
+      assert {:ok, [%Postgrex.Result{num_rows: 1}]} =
+               Subscriptions.create(conn, @publication, subscription_list, self(), self())
+    end
+
+    test "create matches a schema exactly when a published schema has that name, and as a pattern otherwise", %{
+      conn: conn,
+      tenant: tenant
+    } do
+      on_exit(fn ->
+        {:ok, db_settings} = Database.from_tenant(tenant, "realtime_rls")
+
+        {:ok, cleanup_conn} =
+          db_settings |> Map.from_struct() |> Keyword.new() |> Postgrex.start_link()
+
+        Postgrex.query!(cleanup_conn, "DROP SCHEMA IF EXISTS app_1, apps1 CASCADE", [])
+      end)
+
+      for schema <- ["app_1", "apps1"] do
+        Postgrex.query!(conn, "CREATE SCHEMA IF NOT EXISTS #{schema}", [])
+        Postgrex.query!(conn, "GRANT USAGE ON SCHEMA #{schema} TO anon", [])
+      end
+
+      create_published_tables!(conn, tenant, ["app_1.users", "app_1.posts", "apps1.users"])
+
+      assert subscribed_entities(conn, %{"schema" => "app_1", "table" => "users"}) == ["app_1.users"]
+      assert subscribed_entities(conn, %{"schema" => "app_1"}) == ["app_1.posts", "app_1.users"]
+      assert subscribed_entities(conn, %{"schema" => "app%", "table" => "users"}) == ["app_1.users", "apps1.users"]
     end
 
     test "user gets an error when Realtime is not enabled for the publication", %{conn: conn} do
@@ -867,12 +1051,12 @@ defmodule Extensions.PostgresCdcRls.SubscriptionsTest do
         %{claims: %{"role" => "anon"}, id: UUID.uuid1(), subscription_params: subscription_params}
       ]
 
-      Postgrex.query!(conn, "drop publication if exists supabase_realtime_test", [])
+      Postgrex.query!(conn, "drop publication if exists #{@publication}", [])
 
       assert {:error,
               {:subscription_insert_failed,
                "Unable to subscribe to changes with given parameters. Please check Realtime is enabled for the given connect parameters: [event: *, schema: public, table: test, filters: [], select: nil]"}} =
-               Subscriptions.create(conn, "supabase_realtime_test", subscription_list, self(), self())
+               Subscriptions.create(conn, @publication, subscription_list, self(), self())
 
       %Postgrex.Result{rows: [[0]]} =
         Postgrex.query!(conn, "select count(*) from realtime.subscription", [])
@@ -892,7 +1076,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionsTest do
       assert {:error,
               {:subscription_insert_failed,
                "Unable to subscribe to changes with given parameters. Please check Realtime is enabled for the given connect parameters: [event: *, schema: public, table: doesnotexist, filters: [], select: nil]"}} =
-               Subscriptions.create(conn, "supabase_realtime_test", subscription_list, self(), self())
+               Subscriptions.create(conn, @publication, subscription_list, self(), self())
 
       %Postgrex.Result{rows: [[0]]} =
         Postgrex.query!(conn, "select count(*) from realtime.subscription", [])
@@ -910,7 +1094,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionsTest do
       conn = spawn(fn -> :ok end)
 
       assert {:error, {:exit, _}} =
-               Subscriptions.create(conn, "supabase_realtime_test", subscription_list, self(), self())
+               Subscriptions.create(conn, @publication, subscription_list, self(), self())
     end
 
     @tag pool_queue: [queue_target: 50, queue_interval: 100]
@@ -928,7 +1112,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionsTest do
       ]
 
       assert {:error, %DBConnection.ConnectionError{reason: :queue_timeout}} =
-               Subscriptions.create(conn, "supabase_realtime_test", subscription_list, self(), self())
+               Subscriptions.create(conn, @publication, subscription_list, self(), self())
     end
 
     @tag without_db: true
@@ -965,7 +1149,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionsTest do
       params_list = [%{claims: %{"role" => "anon"}, id: UUID.uuid1(), subscription_params: subscription_params}]
 
       assert {:error, {:database_timeout, %Postgrex.Error{postgres: %{code: :query_canceled}}}} =
-               Subscriptions.create(conn, "supabase_realtime_test", params_list, self(), self())
+               Subscriptions.create(conn, @publication, params_list, self(), self())
     end
 
     defp install_slow_insert_trigger(conn) do
@@ -1075,7 +1259,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionsTest do
         })
 
       subscription_list = [%{claims: %{"role" => "anon"}, id: id, subscription_params: subscription_params}]
-      Subscriptions.create(conn, "supabase_realtime_test", subscription_list, self(), self())
+      Subscriptions.create(conn, @publication, subscription_list, self(), self())
 
       assert {:ok, %Postgrex.Result{}} = Subscriptions.delete(conn, bin_id)
       assert %Postgrex.Result{rows: [[0]]} = Postgrex.query!(conn, "select count(*) from realtime.subscription", [])
@@ -1111,7 +1295,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionsTest do
         %{claims: %{"role" => "anon"}, id: id2, subscription_params: subscription_params}
       ]
 
-      assert {:ok, _} = Subscriptions.create(conn, "supabase_realtime_test", subscription_list, self(), self())
+      assert {:ok, _} = Subscriptions.create(conn, @publication, subscription_list, self(), self())
 
       assert %Postgrex.Result{rows: [[2]]} = Postgrex.query!(conn, "select count(*) from realtime.subscription", [])
       assert {:ok, %Postgrex.Result{}} = Subscriptions.delete_multi(conn, [bin_id1, bin_id2])
@@ -1180,7 +1364,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionsTest do
 
   describe "fetch_publication_tables/2" do
     test "returns {:ok, tables} for an existing publication", %{conn: conn} do
-      assert {:ok, tables} = Subscriptions.fetch_publication_tables(conn, "supabase_realtime_test")
+      assert {:ok, tables} = Subscriptions.fetch_publication_tables(conn, @publication)
       assert tables[{"*"}] != nil
     end
 
@@ -1190,7 +1374,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionsTest do
 
     test "returns {:error, _} when the query fails", %{conn: conn} do
       GenServer.stop(conn)
-      assert {:error, _reason} = Subscriptions.fetch_publication_tables(conn, "supabase_realtime_test")
+      assert {:error, _reason} = Subscriptions.fetch_publication_tables(conn, @publication)
     end
   end
 
@@ -1225,7 +1409,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionsTest do
       ]
 
       assert {:ok, [%Postgrex.Result{}]} =
-               Subscriptions.create(conn, "supabase_realtime_test", params_list, self(), self())
+               Subscriptions.create(conn, @publication, params_list, self(), self())
 
       assert %Postgrex.Result{rows: [[nil]]} =
                Postgrex.query!(conn, "select selected_columns from realtime.subscription", [])
@@ -1252,7 +1436,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionsTest do
           Postgrex.query!(
             conn,
             "select wal, subscription_ids from realtime.list_changes($1, $2, 100, 1048576)",
-            ["supabase_realtime_test", slot_name]
+            [@publication, slot_name]
           )
 
         # apply_rls stores subscription_ids as binary UUIDs
@@ -1276,7 +1460,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionsTest do
       ]
 
       assert {:ok, [%Postgrex.Result{}]} =
-               Subscriptions.create(conn, "supabase_realtime_test", params_list, self(), self())
+               Subscriptions.create(conn, @publication, params_list, self(), self())
 
       # '{}' is preserved rather than collapsed to NULL, so it stays distinct from
       # "no select" (all columns)
@@ -1303,7 +1487,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionsTest do
       ]
 
       assert {:ok, [%Postgrex.Result{}, %Postgrex.Result{}]} =
-               Subscriptions.create(conn, "supabase_realtime_test", params_list, self(), self())
+               Subscriptions.create(conn, @publication, params_list, self(), self())
 
       # Two distinct rows survive: NULL (all columns) and '{}' (primary keys only).
       assert %Postgrex.Result{rows: [[nil], [[]]]} =
@@ -1333,7 +1517,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionsTest do
           Postgrex.query!(
             conn,
             "select wal, subscription_ids from realtime.list_changes($1, $2, 100, 1048576)",
-            ["supabase_realtime_test", slot_name]
+            [@publication, slot_name]
           )
 
         bin_sub_id = UUID.string_to_binary!(sub_id)
@@ -1440,7 +1624,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionsTest do
       ]
 
       assert {:ok, [%Postgrex.Result{}]} =
-               Subscriptions.create(conn, "supabase_realtime_test", params_list, self(), self())
+               Subscriptions.create(conn, @publication, params_list, self(), self())
 
       assert %Postgrex.Result{rows: [[selected_columns]]} =
                Postgrex.query!(conn, "select selected_columns from realtime.subscription", [])
@@ -1472,7 +1656,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionsTest do
       ]
 
       assert {:ok, [%Postgrex.Result{}, %Postgrex.Result{}]} =
-               Subscriptions.create(conn, "supabase_realtime_test", params_list, self(), self())
+               Subscriptions.create(conn, @publication, params_list, self(), self())
 
       assert %Postgrex.Result{rows: [[2]]} =
                Postgrex.query!(conn, "select count(*) from realtime.subscription", [])
@@ -1491,7 +1675,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionsTest do
       ]
 
       assert {:error, {:subscription_insert_failed, msg}} =
-               Subscriptions.create(conn, "supabase_realtime_test", params_list, self(), self())
+               Subscriptions.create(conn, @publication, params_list, self(), self())
 
       assert msg =~ "invalid column for select nonexistent_column"
     end
@@ -1512,7 +1696,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionsTest do
       ]
 
       assert {:error, {:subscription_insert_failed, msg}} =
-               Subscriptions.create(conn, "supabase_realtime_test", params_list, self(), self())
+               Subscriptions.create(conn, @publication, params_list, self(), self())
 
       assert msg =~ "invalid column for select details"
 
@@ -1574,7 +1758,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionsTest do
                Postgrex.query(
                  conn,
                  "select wal, subscription_ids from realtime.list_changes($1, $2, 100, 1048576)",
-                 ["supabase_realtime_test", slot_name]
+                 [@publication, slot_name]
                )
 
       sub_ids = rows |> Enum.flat_map(fn [_wal, sub_ids] -> sub_ids end)
@@ -1583,6 +1767,10 @@ defmodule Extensions.PostgresCdcRls.SubscriptionsTest do
       drop_replication_slot(conn, slot_name)
     end
   end
+
+  # Values long enough that the filter array passes the btree tuple limit an
+  # index over `filters` would impose - a uuid column is the shape users hit.
+  defp uuid_list(count), do: Enum.map_join(1..count, ",", fn _ -> UUID.uuid4() end)
 
   defp create_subscriptions(conn, num, opts \\ []) do
     role = Keyword.get(opts, :role, "anon")
@@ -1606,6 +1794,41 @@ defmodule Extensions.PostgresCdcRls.SubscriptionsTest do
         ]
       end)
 
-    Subscriptions.create(conn, "supabase_realtime_test", params_list, self(), self())
+    Subscriptions.create(conn, @publication, params_list, self(), self())
+  end
+
+  defp create_published_tables!(conn, tenant, tables) do
+    on_exit(fn ->
+      {:ok, db_settings} = Database.from_tenant(tenant, "realtime_rls")
+
+      {:ok, cleanup_conn} =
+        db_settings |> Map.from_struct() |> Keyword.new() |> Postgrex.start_link()
+
+      Postgrex.query!(cleanup_conn, "DROP TABLE IF EXISTS #{Enum.join(tables, ", ")}", [])
+    end)
+
+    for table <- tables do
+      Postgrex.query!(conn, "CREATE TABLE IF NOT EXISTS #{table} (id int)", [])
+      Postgrex.query!(conn, "GRANT ALL ON #{table} TO anon", [])
+    end
+  end
+
+  defp subscribed_entities(conn, params) do
+    {:ok, subscription_params} = Subscriptions.parse_subscription_params(params)
+    id = UUID.uuid1()
+
+    subscription_list = [%{claims: %{"role" => "anon"}, id: id, subscription_params: subscription_params}]
+
+    assert {:ok, [%Postgrex.Result{}]} =
+             Subscriptions.create(conn, @publication, subscription_list, self(), self())
+
+    %Postgrex.Result{rows: rows} =
+      Postgrex.query!(
+        conn,
+        "select entity::text from realtime.subscription where subscription_id = $1::text::uuid",
+        [id]
+      )
+
+    rows |> List.flatten() |> Enum.sort()
   end
 end

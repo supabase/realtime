@@ -17,6 +17,7 @@ defmodule Realtime.ApiTest do
   alias Realtime.RateCounter
   alias Realtime.Tenants.Connect
   alias Extensions.PostgresCdcRls
+  alias RealtimeWeb.UserSocket
 
   @db_conf Application.compile_env(:realtime, Realtime.Repo)
 
@@ -132,6 +133,26 @@ defmodule Realtime.ApiTest do
       reject(&Realtime.Tenants.Cache.global_cache_update/1)
       assert {:error, %Ecto.Changeset{}} = Api.create_tenant(%{external_id: nil, jwt_secret: nil, name: nil})
     end
+
+    test "external_id ending in -private returns error changeset" do
+      reject(&Realtime.Tenants.Cache.global_cache_update/1)
+      external_id = random_string() <> "-private"
+
+      assert {:error, %Ecto.Changeset{}} =
+               Api.create_tenant(%{external_id: external_id, jwt_secret: "secret", name: external_id})
+
+      refute Api.get_tenant_by_external_id(external_id, use_replica?: false)
+    end
+
+    test "external_id containing a colon returns error changeset" do
+      reject(&Realtime.Tenants.Cache.global_cache_update/1)
+      external_id = random_string() <> ":topic"
+
+      assert {:error, %Ecto.Changeset{}} =
+               Api.create_tenant(%{external_id: external_id, jwt_secret: "secret", name: external_id})
+
+      refute Api.get_tenant_by_external_id(external_id, use_replica?: false)
+    end
   end
 
   describe "get_tenant_by_external_id/2" do
@@ -188,11 +209,29 @@ defmodule Realtime.ApiTest do
                Api.update_tenant_by_external_id(tenant.external_id, %{external_id: nil, jwt_secret: nil, name: nil})
     end
 
+    test "renaming to an external_id ending in -private returns error changeset", %{tenants: [tenant | _]} do
+      private_id = tenant.external_id <> "-private"
+
+      assert {:error, %Ecto.Changeset{}} =
+               Api.update_tenant_by_external_id(tenant.external_id, %{external_id: private_id})
+
+      refute Api.get_tenant_by_external_id(private_id, use_replica?: false)
+    end
+
+    test "renaming to an external_id containing a colon returns error changeset", %{tenants: [tenant | _]} do
+      colon_id = tenant.external_id <> ":topic"
+
+      assert {:error, %Ecto.Changeset{}} =
+               Api.update_tenant_by_external_id(tenant.external_id, %{external_id: colon_id})
+
+      refute Api.get_tenant_by_external_id(colon_id, use_replica?: false)
+    end
+
     test "valid data and jwks change will send disconnect event", %{tenants: [tenant | _]} do
       :ok = Phoenix.PubSub.subscribe(Realtime.PubSub, "realtime:operations:" <> tenant.external_id)
       assert {:ok, %Tenant{}} = Api.update_tenant_by_external_id(tenant.external_id, %{jwt_jwks: %{keys: ["test"]}})
 
-      assert %Phoenix.Socket.Broadcast{
+      assert_receive %Phoenix.Socket.Broadcast{
         payload: %{message: "Server requested disconnect", status: "ok", extension: "system"},
         event: "system",
         topic: nil
@@ -203,7 +242,7 @@ defmodule Realtime.ApiTest do
       :ok = Phoenix.PubSub.subscribe(Realtime.PubSub, "realtime:operations:" <> tenant.external_id)
       assert {:ok, %Tenant{}} = Api.update_tenant_by_external_id(tenant.external_id, %{jwt_secret: "potato"})
 
-      assert %Phoenix.Socket.Broadcast{
+      assert_receive %Phoenix.Socket.Broadcast{
         payload: %{message: "Server requested disconnect", status: "ok", extension: "system"},
         event: "system",
         topic: nil
@@ -214,11 +253,37 @@ defmodule Realtime.ApiTest do
       :ok = Phoenix.PubSub.subscribe(Realtime.PubSub, "realtime:operations:" <> tenant.external_id)
       assert {:ok, %Tenant{}} = Api.update_tenant_by_external_id(tenant.external_id, %{suspend: true})
 
-      assert %Phoenix.Socket.Broadcast{
+      assert_receive %Phoenix.Socket.Broadcast{
         payload: %{message: "Server requested disconnect", status: "ok", extension: "system"},
         event: "system",
         topic: nil
       }
+    end
+
+    test "valid data and suspend change will disconnect and kill remaining sockets", %{tenants: [tenant | _]} do
+      reject(&UserSocket.disconnect/1)
+
+      expect(UserSocket, :disconnect_and_kill, fn external_id ->
+        assert external_id == tenant.external_id
+        :ok
+      end)
+
+      assert {:ok, %Tenant{}} = Api.update_tenant_by_external_id(tenant.external_id, %{suspend: true})
+    end
+
+    test "valid data and unsuspend change won't kill sockets", %{tenants: [tenant | _]} do
+      assert {:ok, %Tenant{suspend: true}} = Api.update_tenant_by_external_id(tenant.external_id, %{suspend: true})
+      reject(&UserSocket.disconnect_and_kill/1)
+      expect(UserSocket, :disconnect, fn _ -> :ok end)
+
+      assert {:ok, %Tenant{suspend: false}} = Api.update_tenant_by_external_id(tenant.external_id, %{suspend: false})
+    end
+
+    test "valid data and jwt_secret change won't kill sockets", %{tenants: [tenant | _]} do
+      reject(&UserSocket.disconnect_and_kill/1)
+      expect(UserSocket, :disconnect, fn _ -> :ok end)
+
+      assert {:ok, %Tenant{}} = Api.update_tenant_by_external_id(tenant.external_id, %{jwt_secret: "potato"})
     end
 
     test "valid data but not updating jwt_secret or jwt_jwks won't send event", %{tenants: [tenant | _]} do
@@ -282,7 +347,7 @@ defmodule Realtime.ApiTest do
             "poll_max_changes" => 100,
             "poll_max_record_bytes" => 1_048_576,
             "region" => "us-east-1",
-            "publication" => "supabase_realtime_test",
+            "publication" => Integrations.publication(),
             "ssl_enforced" => false
           }
         }
@@ -347,39 +412,16 @@ defmodule Realtime.ApiTest do
       assert {:ok, %Tenant{}} = Api.update_tenant_by_external_id(tenant.external_id, %{name: tenant.name})
     end
 
-    test "change to max_events_per_second publishes update to respective rate counters", %{tenants: [tenant | _]} do
-      expect(RateCounter, :publish_update, fn key ->
-        assert key == Realtime.Tenants.events_per_second_key(tenant.external_id)
-      end)
-
-      expect(RateCounter, :publish_update, fn key ->
-        assert key == Realtime.Tenants.db_events_per_second_key(tenant.external_id)
-      end)
-
-      reject(&RateCounter.publish_update/1)
-
-      assert {:ok, %Tenant{}} = Api.update_tenant_by_external_id(tenant.external_id, %{max_events_per_second: 123})
-    end
-
-    test "change to max_joins_per_second publishes update to rate counters", %{tenants: [tenant | _]} do
-      expect(RateCounter, :publish_update, fn key ->
-        assert key == Realtime.Tenants.joins_per_second_key(tenant.external_id)
-      end)
-
-      reject(&RateCounter.publish_update/1)
-
-      assert {:ok, %Tenant{}} = Api.update_tenant_by_external_id(tenant.external_id, %{max_joins_per_second: 123})
-    end
-
-    test "change to max_presence_events_per_second publishes update to rate counters", %{tenants: [tenant | _]} do
-      expect(RateCounter, :publish_update, fn key ->
-        assert key == Realtime.Tenants.presence_events_per_second_key(tenant.external_id)
-      end)
-
+    test "change to max_events_per_second or max_presence_events_per_second does not restart rate counters", %{
+      tenants: [tenant | _]
+    } do
       reject(&RateCounter.publish_update/1)
 
       assert {:ok, %Tenant{}} =
-               Api.update_tenant_by_external_id(tenant.external_id, %{max_presence_events_per_second: 123})
+               Api.update_tenant_by_external_id(tenant.external_id, %{
+                 max_events_per_second: 123,
+                 max_presence_events_per_second: 123
+               })
     end
 
     test "change to extensions publishes update to rate counters", %{tenants: [tenant | _]} do
@@ -396,7 +438,7 @@ defmodule Realtime.ApiTest do
             "poll_max_changes" => 100,
             "poll_max_record_bytes" => 1_048_576,
             "region" => "us-east-1",
-            "publication" => "supabase_realtime_test",
+            "publication" => Integrations.publication(),
             "ssl_enforced" => false
           }
         }

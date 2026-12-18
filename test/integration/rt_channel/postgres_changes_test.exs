@@ -145,6 +145,7 @@ defmodule Realtime.Integration.RtChannel.PostgresChangesTest do
                      2000
     end
 
+    @tag :client_contract
     test "join is rejected when the subscription params are malformed", %{tenant: tenant, serializer: serializer} do
       {socket, _} = get_connection(tenant, serializer)
       topic = "realtime:any"
@@ -896,7 +897,7 @@ defmodule Realtime.Integration.RtChannel.PostgresChangesTest do
 
       {:ok, _} =
         Database.transaction(conn, fn db_conn ->
-          Postgrex.query!(db_conn, "drop publication if exists supabase_realtime_test")
+          Postgrex.query!(db_conn, "drop publication if exists #{Integrations.publication()}")
         end)
 
       {socket, _} = get_connection(tenant, serializer)

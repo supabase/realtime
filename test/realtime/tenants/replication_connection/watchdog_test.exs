@@ -63,6 +63,13 @@ defmodule Realtime.Tenants.ReplicationConnection.WatchdogTest do
     def set_no_respond(pid), do: :gen_statem.call(pid, :set_no_respond)
   end
 
+  test "is labeled with the tenant" do
+    fake_pid = start_link_supervised!(FakeReplicationConnection)
+    watchdog_pid = start_supervised!({Watchdog, parent_pid: fake_pid, tenant_id: "test-tenant"})
+
+    assert :proc_lib.get_label(watchdog_pid) == {Watchdog, "test-tenant"}
+  end
+
   test "performs periodic health checks successfully" do
     fake_pid = start_link_supervised!(FakeReplicationConnection)
 

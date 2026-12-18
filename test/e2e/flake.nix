@@ -30,7 +30,7 @@
           installPhase = "cp -r node_modules $out";
           outputHashMode = "recursive";
           outputHashAlgo = "sha256";
-          outputHash = "sha256-NTjMG3fnDhdLXmx1qeikCVEb6+XmLSfWznT5gURd3iQ=";
+          outputHash = "sha256-MWNGEPa837Jg/Phoo4ZgfApXyujeqbxPShFEpIFUwdY=";
         };
       in {
         packages.default = pkgs.stdenv.mkDerivation {
