@@ -16,11 +16,12 @@ defmodule Realtime.Tenants.PolicyEvalShadow do
       like `service_role` by name, `:other` for a role the tenant made, `:none` without a role. A
       `:mismatch` also logs a warning immediately. `:exception` is the same, for the rare case deciding itself raises.
 
-      A mismatch on a cached snapshot may only mean the tenant changed its policies within the cache's
-      TTL. So it reloads the snapshot once (`PolicyEvalCache.reload/3`) and decides again: if the fresh
-      snapshot doesn't mismatch, the outcome is `:stale_snapshot`; if it does, `:mismatch`. A mismatch
-      on a snapshot that was itself reloaded for a mismatch is a `:mismatch` right away, so a real bug
-      costs one extra load per tenant and TTL, not one per decision. So does a reload that fails.
+      A mismatch on a cached snapshot may only mean the tenant changed its policies since it was
+      loaded, which the cache can serve for up to its `max_age`. So it reloads the snapshot once
+      (`PolicyEvalCache.reload/3`) and decides again: if the fresh snapshot doesn't mismatch, the
+      outcome is `:stale_snapshot`; if it does, `:mismatch`. A mismatch on a snapshot that was itself
+      reloaded for a mismatch is a `:mismatch` right away, so a real bug costs one extra load per
+      tenant and cached snapshot, not one per decision. So does a reload that fails.
 
       `real` is a boolean, or `{:error, sqlstate}` when Postgres raised evaluating the policies for
       this input, like a sub that isn't a uuid. That is Postgres's answer too, so a decided

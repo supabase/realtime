@@ -51,7 +51,8 @@ defmodule Realtime.PromEx.Plugins.PolicyEvalTest do
     )
   end
 
-  defp cached(snapshot, load_reason \\ :ttl), do: PolicyEvalCache.Entry.new(snapshot, load_reason)
+  defp cached(snapshot, load_reason \\ :ttl),
+    do: PolicyEvalCache.Entry.new(snapshot, load_reason, PolicyEvalCache.Entry.now())
 
   defp metric_value(metric, expected_tags \\ nil) do
     MetricsHelper.search(PromEx.get_metrics(MetricsTest), metric, expected_tags) || 0
@@ -124,5 +125,37 @@ defmodule Realtime.PromEx.Plugins.PolicyEvalTest do
     assert :ok = PolicyEvalShadow.write(:fake_conn, context(tenant_id), [:broadcast], {:ok, %Policies{}})
 
     assert_eventually metric_value(unavailable) == before + 1
+  end
+
+  test "counts snapshot refreshes by result, without a tenant tag" do
+    tenant_id = random_string()
+    refreshes = "realtime_tenants_policy_eval_snapshot_refresh_total"
+    ok_before = metric_value(refreshes, result: "ok")
+    error_before = metric_value(refreshes, result: "error")
+
+    :telemetry.execute([:realtime, :tenants, :policy_eval, :snapshot_refresh], %{count: 1}, %{
+      tenant: tenant_id,
+      result: :ok
+    })
+
+    :telemetry.execute([:realtime, :tenants, :policy_eval, :snapshot_refresh], %{count: 1}, %{
+      tenant: tenant_id,
+      result: :error
+    })
+
+    assert_eventually metric_value(refreshes, result: "ok") == ok_before + 1
+    assert_eventually metric_value(refreshes, result: "error") == error_before + 1
+    refute PromEx.get_metrics(MetricsTest) |> IO.iodata_to_binary() =~ tenant_id
+  end
+
+  test "records snapshot load latency, without a tenant tag" do
+    tenant_id = random_string()
+    loads = "realtime_tenants_policy_eval_snapshot_load_count"
+    before = metric_value(loads)
+
+    :telemetry.execute([:realtime, :tenants, :policy_eval_snapshot_load], %{latency: 12}, %{tenant: tenant_id})
+
+    assert_eventually metric_value(loads) == before + 1
+    refute PromEx.get_metrics(MetricsTest) |> IO.iodata_to_binary() =~ tenant_id
   end
 end
