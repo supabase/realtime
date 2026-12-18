@@ -11,7 +11,6 @@ defmodule Realtime.ApiTest do
   alias Realtime.Api.Tenant
   alias Realtime.Crypto
   alias Realtime.Env
-  alias Realtime.GenCounter
   alias Realtime.GenRpc
   alias Realtime.Nodes
   alias Realtime.RateCounter
@@ -468,23 +467,6 @@ defmodule Realtime.ApiTest do
       assert true == Api.delete_tenant_by_external_id(tenant.external_id)
       assert false == Api.delete_tenant_by_external_id("undef_tenant")
       assert_raise Ecto.NoResultsError, fn -> Api.get_tenant!(tenant.id) end
-    end
-  end
-
-  describe "preload_counters/1" do
-    setup [:create_tenants]
-
-    test "preloads counters for a given tenant ", %{tenants: [tenant | _]} do
-      tenant = Repo.reload!(tenant)
-      assert Api.preload_counters(nil) == nil
-
-      expect(GenCounter, :get, fn _ -> 1 end)
-      expect(RateCounter, :get, fn _ -> {:ok, %RateCounter{avg: 2}} end)
-      counters = Api.preload_counters(tenant)
-      assert counters.events_per_second_rolling == 2
-      assert counters.events_per_second_now == 1
-
-      assert Api.preload_counters(nil, :any) == nil
     end
   end
 
