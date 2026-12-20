@@ -14,12 +14,13 @@ defmodule Realtime.Integration.RtChannel.AuthorizationTest do
 
   @moduletag :capture_log
 
-  setup [:checkout_tenant_and_connect]
+  setup [:checkout_tenant]
 
   describe "private only channels" do
     setup [:rls_context]
 
     @tag policies: [:authenticated_read_broadcast_and_presence, :authenticated_write_broadcast_and_presence]
+    @tag :client_contract
     test "user with only private channels enabled will not be able to join public channels", %{
       tenant: tenant,
       topic: topic,
@@ -30,18 +31,23 @@ defmodule Realtime.Integration.RtChannel.AuthorizationTest do
       config = %{broadcast: %{self: true}, private: false}
       topic = "realtime:#{topic}"
 
-      WebsocketClient.join(socket, topic, %{config: config})
+      log =
+        capture_log(fn ->
+          WebsocketClient.join(socket, topic, %{config: config})
 
-      assert_receive %Message{
-                       event: "phx_reply",
-                       payload: %{
-                         "response" => %{
-                           "reason" => "PrivateOnly: This project only allows private channels"
+          assert_receive %Message{
+                           event: "phx_reply",
+                           payload: %{
+                             "response" => %{
+                               "reason" => "PrivateOnly: This project only allows private channels"
+                             },
+                             "status" => "error"
+                           }
                          },
-                         "status" => "error"
-                       }
-                     },
-                     500
+                         500
+        end)
+
+      assert log =~ "PrivateOnly: This project only allows private channels"
     end
 
     @tag policies: [:authenticated_read_broadcast_and_presence, :authenticated_write_broadcast_and_presence]
@@ -135,27 +141,26 @@ defmodule Realtime.Integration.RtChannel.AuthorizationTest do
         end)
 
       assert log =~ "RlsPolicyError"
+      assert log =~ "Unauthorized: You do not have permissions to read from this Channel topic: #{topic}"
     end
   end
 
   describe "topic validation" do
+    @tag :client_contract
     test "handle empty topic by closing the socket", %{tenant: tenant, serializer: serializer} do
       {socket, _} = get_connection(tenant, serializer, role: "authenticated")
       config = %{broadcast: %{self: true}, private: false}
       realtime_topic = "realtime:"
 
-      WebsocketClient.join(socket, realtime_topic, %{config: config})
+      log =
+        capture_log(fn ->
+          WebsocketClient.join(socket, realtime_topic, %{config: config})
 
-      assert_receive %Message{
-                       event: "phx_reply",
-                       payload: %{
-                         "response" => %{
-                           "reason" => "TopicNameRequired: You must provide a topic name"
-                         },
-                         "status" => "error"
-                       }
-                     },
-                     500
+          assert_receive %Message{event: "phx_reply", payload: %{"response" => response, "status" => "error"}}, 500
+          assert response == %{"reason" => "TopicNameRequired: You must provide a topic name"}
+        end)
+
+      assert log =~ "TopicNameRequired: You must provide a topic name"
 
       refute_receive %Message{event: "phx_reply"}
       refute_receive %Message{event: "presence_state"}

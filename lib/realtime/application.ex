@@ -70,10 +70,11 @@ defmodule Realtime.Application do
     set_persist_storage(RealtimeWeb.UserSocket, :realtime, :websocket_max_heap_size)
     set_persist_storage(RealtimeWeb.UserSocket, :realtime, :measure_traffic_interval_in_ms)
     set_persist_storage(RealtimeWeb.UserSocket, :realtime, :connect_error_backoff_ms)
+    set_persist_storage(RealtimeWeb.UserSocket, :realtime, :no_channel_timeout_in_ms)
     set_persist_storage(RealtimeWeb.RealtimeChannel, :realtime, :channel_error_backoff_ms)
 
     :syn.set_event_handler(Realtime.SynHandler)
-    :ok = :syn.add_node_to_scopes([RegionNodes, Realtime.Tenants.Connect])
+    :ok = :syn.add_node_to_scopes([RegionNodes, DrainingNodes, Realtime.Tenants.Connect])
 
     region = Realtime.Nodes.region()
     broadcast_pool_size = Application.get_env(:realtime, :broadcast_pool_size, 10)
@@ -82,7 +83,6 @@ defmodule Realtime.Application do
     presence_permdown_period = Application.get_env(:realtime, :presence_permdown_period, 1_200_000)
     migration_partition_slots = Application.get_env(:realtime, :migration_partition_slots)
     connect_partition_slots = Application.get_env(:realtime, :connect_partition_slots)
-    no_channel_timeout_in_ms = Application.get_env(:realtime, :no_channel_timeout_in_ms)
     master_region = Application.get_env(:realtime, :master_region) || region
     user_scope_shards = Application.fetch_env!(:realtime, :users_scope_shards)
     user_scope_broadast_interval_in_ms = Application.get_env(:realtime, :users_scope_broadcast_interval_in_ms, 10_000)
@@ -114,6 +114,7 @@ defmodule Realtime.Application do
       [
         Realtime.ErlSysMon,
         Realtime.GenCounter,
+        Realtime.Tenants.NodeJoinBudget,
         Realtime.GenRpcMetrics,
         # Before Realtime.PromEx: its presence usage poller depends on this, and
         # :telemetry_poller's first tick fires near-instantly (init_delay defaults to 0), not
@@ -148,8 +149,13 @@ defmodule Realtime.Application do
         # the Muster coordinator terminates. See Realtime.MusterDrainer.
         {Realtime.MusterDrainer,
          scope: muster_scope, drain_opts: Application.get_env(:realtime, :muster_drain_opts, [])},
+        # FastlaneSender delivery depends on the Phoenix.PubSub dispatcher, because it calls the subscription senders.
         {Phoenix.PubSub,
-         name: Realtime.PubSub, pool_size: 10, adapter: pubsub_adapter(), broadcast_pool_size: broadcast_pool_size},
+         name: Realtime.PubSub,
+         pool_size: 10,
+         adapter: pubsub_adapter(),
+         broadcast_pool_size: broadcast_pool_size,
+         dispatcher: Phoenix.PubSub},
         {Forum.Census,
          [
            :users,
@@ -172,10 +178,9 @@ defmodule Realtime.Application do
           id: Realtime.LogThrottle
         ),
         Realtime.Tenants.Cache,
+        Realtime.Tenants.PolicyEvalCache,
         Realtime.FeatureFlags.Cache,
         Realtime.RateCounter.DynamicSupervisor,
-        Realtime.Latency,
-        {Registry, keys: :duplicate, name: Realtime.Registry},
         {Registry, keys: :unique, name: Realtime.Registry.Unique},
         {Registry, keys: :unique, name: Realtime.Tenants.Connect.Registry},
         {Registry, keys: :unique, name: Extensions.PostgresCdcRls.ReplicationPoller.Registry},
@@ -195,15 +200,24 @@ defmodule Realtime.Application do
          strategy: :one_for_one,
          name: Connect.DynamicSupervisor,
          partitions: connect_partition_slots},
+        {PartitionSupervisor,
+         child_spec: DynamicSupervisor,
+         strategy: :one_for_one,
+         name: Realtime.Messages.Producer.DynamicSupervisor,
+         partitions: connect_partition_slots},
+        {Realtime.Messages.Router, pool_size: broadcast_pool_size},
         Realtime.Tenants.Reconnector,
-        {RealtimeWeb.RealtimeChannel.Tracker, check_interval_in_ms: no_channel_timeout_in_ms},
         RealtimeWeb.Endpoint,
         {RealtimeWeb.Presence,
          log_level: :info,
          pool_size: presence_pool_size,
          broadcast_period: presence_broadcast_period,
-         permdown_period: presence_permdown_period}
-      ] ++ extensions_supervisors() ++ janitor_tasks() ++ Realtime.MetricsPusher.child_specs() ++ zta_children
+         permdown_period: presence_permdown_period},
+        {Realtime.Presence.Rollcall, Application.get_env(:realtime, :rollcall, [])},
+        Realtime.Presence.Comparison.Scheduler
+      ] ++
+        extensions_supervisors() ++
+        janitor_tasks() ++ latency_pinger() ++ Realtime.MetricsPusher.child_specs() ++ zta_children
 
     database_connections = if master_region == region, do: [Realtime.Repo], else: [Replica.replica()]
 
@@ -213,6 +227,24 @@ defmodule Realtime.Application do
     # for other strategies and supported options
     opts = [strategy: :one_for_one, name: Realtime.Supervisor]
     Supervisor.start_link(children, opts)
+  end
+
+  # OTP calls prep_stop/1 before it stops the supervision tree, in the same process that ran
+  # start/2. That process lives until the tree is gone, so the draining mark stays up for the
+  # whole shutdown. The sleep gives the mark time to reach every node before this node stops
+  # the tenant processes that other nodes would then restart.
+  def prep_stop(state) do
+    case Realtime.Nodes.mark_draining(self()) do
+      :ok ->
+        settle_ms = Application.fetch_env!(:realtime, :node_drain_settle_ms)
+        Logger.info("Marked node as draining, waiting #{settle_ms}ms before shutdown continues")
+        Process.sleep(settle_ms)
+
+      {:error, reason} ->
+        Logger.error("Unable to mark node as draining: #{inspect(reason)}")
+    end
+
+    state
   end
 
   defp extensions_supervisors do
@@ -229,6 +261,10 @@ defmodule Realtime.Application do
       _, acc ->
         acc
     end)
+  end
+
+  defp latency_pinger do
+    if Application.fetch_env!(:realtime, :run_latency_pinger), do: [Realtime.Latency], else: []
   end
 
   defp janitor_tasks do

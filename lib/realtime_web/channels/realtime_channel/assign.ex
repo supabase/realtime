@@ -5,6 +5,7 @@ defmodule RealtimeWeb.RealtimeChannel.Assigns do
 
   defstruct [
     :tenant,
+    :tenant_region,
     :log_level,
     :limits,
     :tenant_topic,
@@ -18,11 +19,13 @@ defmodule RealtimeWeb.RealtimeChannel.Assigns do
     :access_token,
     :postgres_cdc_module,
     :channel_name,
-    :headers
+    :headers,
+    channels_count: 0
   ]
 
   @type t :: %__MODULE__{
           tenant: String.t(),
+          tenant_region: String.t(),
           log_level: Logger.level(),
           limits: %{
             max_events_per_second: integer(),
@@ -40,6 +43,7 @@ defmodule RealtimeWeb.RealtimeChannel.Assigns do
           jwt_jwks: map(),
           tenant_token: String.t(),
           access_token: String.t(),
-          channel_name: String.t()
+          channel_name: String.t(),
+          channels_count: non_neg_integer()
         }
 end

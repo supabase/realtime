@@ -84,19 +84,6 @@ defmodule TestTenantDb do
     {:noreply, state}
   end
 
-  @doc "Return a port for a pooled tenant DB that can be used"
-  def checkout() do
-    case acquire_tenant_db() do
-      {:ok, port, checkin} ->
-        # Automatically checkin at the end of the test
-        ExUnit.Callbacks.on_exit(fn -> checkin.() end)
-        {:ok, port}
-
-      :error ->
-        {:error, "failed to checkout a tenant database"}
-    end
-  end
-
   def checkout_tenant(opts \\ []), do: do_checkout_tenant(opts, :sandbox)
   def checkout_tenant_unboxed(opts \\ []), do: do_checkout_tenant(opts, :unboxed)
 
@@ -163,32 +150,34 @@ defmodule TestTenantDb do
 
   # Acquire a tenant database for one test — a pooled supabase/postgres
   # container, or (in external mode) one of the pre-configured external DBs.
-  # Either way it's a real pool checkout, released via the returned checkin
-  # function once the caller is done.
+  # Either way it's a real pool checkout, released by an on_exit callback. ExUnit
+  # runs those in reverse, so cleanup registered after the checkout runs first.
   #
   # A worker whose database fails the probe is discarded rather than handed on:
   # its resource is destroyed and the worker killed, which makes poolboy start a
   # replacement that claims a fresh one.
-  defp acquire_tenant_db(attempts \\ @checkout_attempts, failures \\ [])
+  @doc "Return a port for a pooled tenant DB that can be used"
+  def checkout(attempts \\ @checkout_attempts, failures \\ [])
 
-  defp acquire_tenant_db(0, failures) do
+  def checkout(0, failures) do
     raise UnhealthyDatabaseError,
       message:
         "no healthy tenant database after #{@checkout_attempts} checkout attempts.\n\n" <>
           Enum.join(Enum.reverse(failures), "\n\n")
   end
 
-  defp acquire_tenant_db(attempts, failures) do
-    case checkout_worker() do
+  def checkout(attempts, failures) do
+    case hold_worker() do
       {:ok, worker} ->
         port = Backend.current().worker_port(worker)
 
         case probe(port) do
           :ok ->
-            {:ok, port, fn -> :poolboy.checkin(TestTenantDb.Pool, worker) end}
+            report_if_killed(worker, port)
+            {:ok, port}
 
           {:error, reason} ->
-            acquire_tenant_db(attempts - 1, [discard_worker(worker, port, reason) | failures])
+            checkout(attempts - 1, [discard_worker(worker, port, reason) | failures])
         end
 
       :full ->
@@ -200,10 +189,32 @@ defmodule TestTenantDb do
   # `GenServer.call` time out and re-raises, which reaches the test as a bare
   # `** (EXIT) time out` naming nothing. Translated here so pool exhaustion raises
   # like every other failure in this module.
-  defp checkout_worker do
-    {:ok, :poolboy.checkout(TestTenantDb.Pool, true, @worker_checkout_timeout_ms)}
-  catch
-    :exit, {:timeout, _} -> :full
+  defp hold_worker do
+    caller = self()
+
+    {holder, ref} =
+      spawn_monitor(fn ->
+        worker = :poolboy.checkout(TestTenantDb.Pool, true, @worker_checkout_timeout_ms)
+        send(caller, {:checked_out, self(), worker})
+
+        receive do
+          :release -> :ok
+        end
+      end)
+
+    ExUnit.Callbacks.on_exit(fn -> send(holder, :release) end)
+
+    receive do
+      {:checked_out, ^holder, worker} ->
+        Process.demonitor(ref, [:flush])
+        {:ok, worker}
+
+      {:DOWN, ^ref, :process, ^holder, {:timeout, _}} ->
+        :full
+
+      {:DOWN, ^ref, :process, ^holder, reason} ->
+        exit(reason)
+    end
   end
 
   # Poolboy gave up waiting for a free worker. If this checkout already condemned
@@ -246,6 +257,43 @@ defmodule TestTenantDb do
     report
   end
 
+  # A test whose database connection dies is killed, not failed: Postgrex pools started with
+  # `backoff_type: :stop` give up, `DBConnection.Watcher` kills the pool and the `:killed`
+  # travels the link to the test process. ExUnit then reports a bare
+  # `** (EXIT from #PID<...>) killed`, and the captured log dies with the test process.
+  #
+  # So capture the database's side of the story while the container still exists. The on_exit
+  # is registered after the one releasing the worker, so it runs first.
+  defp report_if_killed(worker, port) do
+    test_pid = self()
+
+    watcher =
+      spawn(fn ->
+        ref = Process.monitor(test_pid)
+
+        receive do
+          {:DOWN, ^ref, :process, ^test_pid, :killed} -> report_killed(test_pid, worker, port)
+          {:DOWN, ^ref, :process, ^test_pid, _reason} -> :ok
+        end
+      end)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      ref = Process.monitor(watcher)
+      receive do: ({:DOWN, ^ref, :process, ^watcher, _reason} -> :ok)
+    end)
+  end
+
+  defp report_killed(test_pid, worker, port) do
+    {label, details} = Backend.current().diagnose(worker)
+    at = DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()
+
+    IO.puts(:stderr, """
+    [TestTenantDb] test process #{inspect(test_pid)} was killed at #{at} while holding tenant database #{label} (port #{port}).
+    If it was not an ExUnit timeout, a database pool linked to it most likely lost its connection.
+    #{details}
+    """)
+  end
+
   defp probe(port, attempts \\ @probe_attempts) do
     case Probe.check_port(port) do
       :ok ->
@@ -269,7 +317,7 @@ defmodule TestTenantDb do
   end
 
   defp do_checkout_tenant(opts, mode) do
-    with {:ok, port, checkin} <- acquire_tenant_db() do
+    with {:ok, port} <- checkout() do
       tenant = repo_run(mode, fn -> Generators.tenant_fixture(%{port: port, migrations_ran: 0}) end)
 
       run_migrations? = Keyword.get(opts, :run_migrations, false)
@@ -300,30 +348,32 @@ defmodule TestTenantDb do
           if mode == :unboxed do
             repo_run(:unboxed, fn -> Realtime.Api.delete_tenant_by_external_id(tenant.external_id) end)
           end
-
-          checkin.()
         end)
 
-        if run_migrations? do
-          case run_migrations(tenant) do
-            {:ok, count} ->
-              :ok = Realtime.Tenants.create_messages_partitions(conn)
+        tenant =
+          if run_migrations? do
+            case run_migrations(tenant) do
+              {:ok, count} ->
+                :ok = Realtime.Tenants.create_messages_partitions(conn)
 
-              {:ok, tenant} =
-                repo_run(mode, fn ->
-                  Realtime.Api.update_tenant_by_external_id(tenant.external_id, %{migrations_ran: count})
-                end)
+                {:ok, tenant} =
+                  repo_run(mode, fn ->
+                    Realtime.Api.update_tenant_by_external_id(tenant.external_id, %{migrations_ran: count})
+                  end)
 
-              if mode == :sandbox, do: Realtime.Tenants.Cache.invalidate_tenant_cache(tenant.external_id)
+                tenant
 
-              tenant
-
-            error ->
-              raise "Failed to run migrations: #{inspect(error)}"
+              error ->
+                raise "Failed to run migrations: #{inspect(error)}"
+            end
+          else
+            tenant
           end
-        else
-          tenant
-        end
+
+        # In async tests only the test process can read the sandboxed tenant row, so sockets, channels
+        # and Connect rely on this entry. Api's own cache updates are casts that can land late.
+        Realtime.Tenants.Cache.update_cache(tenant)
+        tenant
       after
         GenServer.stop(conn)
       end

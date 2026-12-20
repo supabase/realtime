@@ -47,12 +47,14 @@ Postgrex.query!(pg_conn, "SELECT 1 AS #{probe_marker}", [])
     ["%#{probe_marker}%"]
   )
 
-# `realtime.broadcast_changes(..., NEW record, OLD record, ...)` (introduced in commit 2922658c) called from a trigger via `PERFORM` fails on PG <= 14.5
-requires_pg_140006 = if pg_version_num < 140_006, do: :requires_pg_140006
+# On the 15.1 image (supabase/postgres:15.1.0.1) the pg_net 0.6 worker never accepts the
+# ProcSignalBarrier that DROP DATABASE waits on, so pg-delta's shadow database cleanup hangs.
+# The stuck DROP holds an xid, which blocks logical replication slot creation for every later
+# test that draws the same pooled tenant database.
+requires_pgdelta_shadow_cleanup = if pg_version_num == 150_001, do: :requires_pgdelta_shadow_cleanup
 
-requires_pg_150000 = if pg_version_num < 150_000, do: :requires_pg_150000
-
-# Restriction assertions on the postgres role only when supautils.policy_grants includes realtime.messages and realtime.subscription (supabase/postgres >= 15.14.1.018)
+# Restriction assertions on the postgres role only when supautils.policy_grants includes
+# realtime.messages and realtime.subscription (supabase/postgres >= 15.14.1.018)
 requires_supautils_policy_grants = if !has_supautils_realtime_grants, do: :requires_supautils_policy_grants
 requires_no_supautils_policy_grants = if has_supautils_realtime_grants, do: :requires_no_supautils_policy_grants
 
@@ -73,8 +75,12 @@ exclude =
   Enum.reject(
     [
       :failing,
-      requires_pg_140006,
-      requires_pg_150000,
+      # Phoenix.PubSubTest (shared adapter suite) asserts the PG2 worker names in :persistent_term.
+      # Realtime.GenRpcPubSub names its workers differently. Realtime.GenRpcPubSubTest has its own
+      # copies of these two tests with our names.
+      {:test, "test PubSub pool size can be configured separately from the Registry partitions"},
+      {:test, "test Registry partitions are configured with the same pool size as PubSub if not specified"},
+      requires_pgdelta_shadow_cleanup,
       requires_supautils_policy_grants,
       requires_no_supautils_policy_grants,
       skip_orioledb,
@@ -187,6 +193,32 @@ end
 
 for tenant <- Api.list_tenants(), do: Api.delete_tenant_by_external_id(tenant.external_id)
 
+# A tenant override of a flag counts only when the flag exists. The presence mode tests set the
+# mode of a tenant with an override, so the flags exist and stay off for every other tenant.
+#
+# The flag cache refills an expired entry in a process of its own, which cannot read the database of
+# an async test. The refill fails, the flag reads as off, and a test in the Rollcall mode falls back
+# to Phoenix in the middle of the test. An entry with no expiry is never refilled, so the flags are
+# in the cache with no expiry. The insert does not use `Api.upsert_feature_flag/1`, because that
+# function updates the cache with a cast that lands later and gives the entry an expiry again.
+for {name, enabled} <- [
+      {"presence_rollcall_primary", false},
+      {"presence_rollcall_shadow", false},
+      {"broadcast_persistence", true}
+    ] do
+  {:ok, flag} =
+    %Realtime.Api.FeatureFlag{}
+    |> Realtime.Api.FeatureFlag.changeset(%{name: name, enabled: enabled})
+    |> Realtime.Repo.insert(
+      on_conflict: {:replace, [:enabled, :rollout_percentage, :bucket_key, :updated_at]},
+      conflict_target: :name,
+      returning: true
+    )
+
+  {:ok, true} = Realtime.FeatureFlags.Cache.update_cache(flag)
+  {:ok, true} = Cachex.persist(Realtime.FeatureFlags.Cache, {:get_flag, name})
+end
+
 Ecto.Adapters.SQL.Sandbox.mode(Realtime.Repo, :manual)
 
 Mimic.copy(:syn)
@@ -196,12 +228,18 @@ Mimic.copy(Extensions.PostgresCdcRls)
 Mimic.copy(Extensions.PostgresCdcRls.Replications)
 Mimic.copy(Extensions.PostgresCdcRls.Subscriptions)
 Mimic.copy(Forum.Muster)
+Mimic.copy(LogflareApiClient)
 Mimic.copy(Realtime.Database)
 Mimic.copy(Realtime.Messages)
 Mimic.copy(Realtime.FeatureFlags)
 Mimic.copy(Realtime.GenCounter)
 Mimic.copy(Realtime.GenRpc)
 Mimic.copy(Realtime.Nodes)
+Mimic.copy(Realtime.Presence)
+Mimic.copy(Realtime.Presence.Comparison)
+Mimic.copy(Realtime.Presence.PhoenixBackend)
+Mimic.copy(Realtime.Presence.Rollcall)
+Mimic.copy(Realtime.Presence.RollcallBackend)
 Mimic.copy(Realtime.Repo)
 Mimic.copy(Realtime.Repo.Replica)
 Mimic.copy(Realtime.RateCounter)
@@ -212,11 +250,18 @@ Mimic.copy(Realtime.Tenants.Connect)
 Mimic.copy(Realtime.Tenants.Migrations)
 Mimic.copy(Realtime.Tenants.Rebalancer)
 Mimic.copy(Realtime.Tenants.ReplicationConnection)
+Mimic.copy(Realtime.Tenants.PolicyEvalCache)
+Mimic.copy(Realtime.Tenants.PolicyEvalEnv)
+Mimic.copy(Realtime.Tenants.PolicyEvalLoader)
 Mimic.copy(Realtime.UsersCounter)
 Mimic.copy(RealtimeWeb.ChannelsAuthorization)
+Mimic.copy(RealtimeWeb.ErrorCatalog)
+Mimic.copy(RealtimeWeb.Presence)
 Mimic.copy(RealtimeWeb.Endpoint)
 Mimic.copy(RealtimeWeb.JwtVerification)
+Mimic.copy(RealtimeWeb.JwtVerification.Config)
 Mimic.copy(RealtimeWeb.TenantBroadcaster)
+Mimic.copy(RealtimeWeb.UserSocket)
 Mimic.copy(NimbleZTA.Cloudflare)
 
 self_node = TestEnv.node_name()

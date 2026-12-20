@@ -5,6 +5,9 @@ defmodule Realtime.MetricsPusherTest do
   alias Plug.Conn
   alias Realtime.MetricsPusher
 
+  # The first push may be slow and even slower on a busy CI, we saw timeouts at `1_000`
+  @push_timeout 5_000
+
   setup {Req.Test, :verify_on_exit!}
 
   describe "start_link/1" do
@@ -49,8 +52,8 @@ defmodule Realtime.MetricsPusherTest do
       {:ok, _pid} = start_and_allow_pusher(opts)
 
       # Receive both request bodies
-      assert_receive {:req_called, body1}, 1000
-      assert_receive {:req_called, body2}, 1000
+      assert_receive {:req_called, body1}, @push_timeout
+      assert_receive {:req_called, body2}, @push_timeout
 
       global_metric = ~r/beam_stats_run_queue_count/
       tenant_metric = ~r/realtime_channel_input_bytes/
@@ -77,8 +80,8 @@ defmodule Realtime.MetricsPusherTest do
       end)
 
       {:ok, _pid} = start_and_allow_pusher(opts)
-      assert_receive :req_called, 1000
-      assert_receive :req_called, 1000
+      assert_receive :req_called, @push_timeout
+      assert_receive :req_called, @push_timeout
     end
 
     test "sends request body untouched when compress=false" do
@@ -101,8 +104,8 @@ defmodule Realtime.MetricsPusherTest do
       end)
 
       {:ok, _pid} = start_and_allow_pusher(opts)
-      assert_receive :req_called, 1000
-      assert_receive :req_called, 1000
+      assert_receive :req_called, @push_timeout
+      assert_receive :req_called, @push_timeout
     end
 
     test "when request receives non 2XX response" do
@@ -123,8 +126,8 @@ defmodule Realtime.MetricsPusherTest do
           end)
 
           {:ok, pid} = start_and_allow_pusher(opts)
-          assert_receive :req_called, 1000
-          assert_receive :req_called, 1000
+          assert_receive :req_called, @push_timeout
+          assert_receive :req_called, @push_timeout
           assert Process.alive?(pid)
           # Wait enough for the log to be captured
           :sys.get_state(pid)
@@ -151,8 +154,8 @@ defmodule Realtime.MetricsPusherTest do
           end)
 
           {:ok, pid} = start_and_allow_pusher(opts)
-          assert_receive :req_called, 1000
-          assert_receive :req_called, 1000
+          assert_receive :req_called, @push_timeout
+          assert_receive :req_called, @push_timeout
           assert Process.alive?(pid)
           # Wait enough for the log to be captured
           :sys.get_state(pid)
@@ -179,8 +182,8 @@ defmodule Realtime.MetricsPusherTest do
       end)
 
       {:ok, _pid} = start_and_allow_pusher(opts)
-      assert_receive {:req_called, query_string}, 1000
-      assert_receive {:req_called, _}, 1000
+      assert_receive {:req_called, query_string}, @push_timeout
+      assert_receive {:req_called, _}, @push_timeout
 
       decoded_params = query_string |> String.split("&") |> Enum.map(&URI.decode_www_form/1)
       assert "extra_label=region=us-east-1" in decoded_params
@@ -201,8 +204,8 @@ defmodule Realtime.MetricsPusherTest do
           timeout: 5000
         )
 
-      assert_receive :push_happened, 1000
-      assert_receive :push_happened, 1000
+      assert_receive :push_happened, @push_timeout
+      assert_receive :push_happened, @push_timeout
 
       log =
         capture_log(fn ->
@@ -233,7 +236,7 @@ defmodule Realtime.MetricsPusherTest do
       {:ok, _pid} =
         start_and_allow_pusher(scope: :global, url: "http://localhost:8428/api/v1/import/prometheus", compress: false)
 
-      assert_receive {:req_called, body}, 1000
+      assert_receive {:req_called, body}, @push_timeout
       assert body =~ @global_metric
       refute body =~ @tenant_metric
       refute_receive {:req_called, _}, 100
@@ -251,7 +254,7 @@ defmodule Realtime.MetricsPusherTest do
       {:ok, _pid} =
         start_and_allow_pusher(scope: :tenant, url: "http://localhost:8429/api/v1/import/prometheus", compress: false)
 
-      assert_receive {:req_called, body}, 1000
+      assert_receive {:req_called, body}, @push_timeout
       assert body =~ @tenant_metric
       refute body =~ @global_metric
       refute_receive {:req_called, _}, 100
@@ -284,7 +287,7 @@ defmodule Realtime.MetricsPusherTest do
 
       bodies =
         for _ <- 1..2, into: %{} do
-          assert_receive {:req_called, host, body}, 1000
+          assert_receive {:req_called, host, body}, @push_timeout
           {host, body}
         end
 

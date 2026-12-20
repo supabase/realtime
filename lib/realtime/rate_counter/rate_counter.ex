@@ -98,9 +98,13 @@ defmodule Realtime.RateCounter do
   @spec publish_update(term()) :: :ok
   def publish_update(id), do: Phoenix.PubSub.broadcast(Realtime.PubSub, update_topic(id), :update)
 
-  @doc "Publish an update to the RateCounter with the given id on the local node"
-  @spec publish_local_update(term()) :: :ok
-  def publish_local_update(id), do: Phoenix.PubSub.local_broadcast(Realtime.PubSub, update_topic(id), :update)
+  @doc "Publish an update only on the node that has refreshed its tenant cache."
+  @spec publish_update(term(), node()) :: :ok
+  def publish_update(id, target) when target == node(),
+    do: Phoenix.PubSub.local_broadcast(Realtime.PubSub, update_topic(id), :update)
+
+  def publish_update(id, target),
+    do: Phoenix.PubSub.direct_broadcast(target, Realtime.PubSub, update_topic(id), :update)
 
   @doc """
   Gets the state of the RateCounter.
@@ -143,6 +147,7 @@ defmodule Realtime.RateCounter do
   @impl true
   def init(args) do
     id = Keyword.fetch!(args, :id)
+    Process.set_label({__MODULE__, id})
     telem_opts = Keyword.get(args, :telemetry)
     every = Keyword.get(args, :tick, @tick)
     max_bucket_len = Keyword.get(args, :max_bucket_len, @max_bucket_len)

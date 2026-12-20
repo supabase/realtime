@@ -85,32 +85,25 @@ defmodule Realtime.Tenants.CacheTest do
     end
   end
 
-  test "restarts only local counters after updating the local tenant snapshot", %{tenant: tenant} do
+  test "an extension change updates each node before restarting its error counter", %{tenant: tenant} do
     {:ok, node} = Clustered.start()
-    tenant = %{tenant | max_events_per_second: 1}
-    updated_tenant = %{tenant | max_events_per_second: 1000}
-    rate = Tenants.events_per_second_rate(tenant)
+    [extension] = tenant.extensions
+    updated_extension = %{extension | settings: Map.put(extension.settings, "db_pool", 10)}
+    updated_tenant = %{tenant | extensions: [updated_extension]}
+    rate = Tenants.authorization_errors_per_second_rate(tenant)
 
-    Cache.update_cache(tenant)
-    Rpc.enhanced_call(node, Cache, :update_cache, [tenant])
+    assert_eventually(Cachex.get(Cache, {:get_tenant_by_external_id, tenant.external_id}) == {:ok, tenant})
+    seed_remote_cache(node, tenant.external_id, tenant)
     local_counter = RateCounterHelper.new!(rate)
     remote_counter = Rpc.enhanced_call(node, RateCounterHelper, :new!, [rate])
     local_monitor = Process.monitor(local_counter)
     remote_monitor = Process.monitor(remote_counter)
 
-    assert {:ok, true} = Cache.update_cache(updated_tenant, [rate.id])
-    assert_receive {:DOWN, ^local_monitor, :process, ^local_counter, :normal}
-    refute_receive {:DOWN, ^remote_monitor, :process, ^remote_counter, _}, 100
-    assert %{max_events_per_second: 1000} = Cache.get_tenant_by_external_id(tenant.external_id)
-
-    assert %{max_events_per_second: 1} =
-             Rpc.enhanced_call(node, Cache, :get_tenant_by_external_id, [tenant.external_id])
-
-    assert {:ok, true} = Rpc.enhanced_call(node, Cache, :update_cache, [updated_tenant, [rate.id]])
-    assert_receive {:DOWN, ^remote_monitor, :process, ^remote_counter, :normal}
-
-    assert %{max_events_per_second: 1000} =
-             Rpc.enhanced_call(node, Cache, :get_tenant_by_external_id, [tenant.external_id])
+    assert :ok = Cache.global_cache_update(updated_tenant, [rate.id])
+    assert_receive {:DOWN, ^local_monitor, :process, ^local_counter, :normal}, 2_000
+    assert Cache.get_tenant_by_external_id(tenant.external_id) == updated_tenant
+    assert_receive {:DOWN, ^remote_monitor, :process, ^remote_counter, :normal}, 2_000
+    assert Rpc.enhanced_call(node, Cache, :get_tenant_by_external_id, [tenant.external_id]) == updated_tenant
   end
 
   describe "distributed_invalidate_tenant_cache/1" do

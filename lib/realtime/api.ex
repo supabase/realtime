@@ -369,36 +369,15 @@ defmodule Realtime.Api do
     |> Map.put(:events_per_second_now, current)
   end
 
-  @field_to_rate_counter_key %{
-    max_events_per_second: [
-      &Tenants.events_per_second_key/1,
-      &Tenants.db_events_per_second_key/1
-    ],
-    max_joins_per_second: [
-      &Tenants.joins_per_second_key/1
-    ],
-    max_presence_events_per_second: [
-      &Tenants.presence_events_per_second_key/1
-    ],
-    extensions: [
-      &Tenants.connect_errors_per_second_key/1,
-      &Tenants.subscription_errors_per_second_key/1,
-      &Tenants.authorization_errors_per_second_key/1
-    ]
-  }
-
-  defp rate_counter_keys(changeset) do
-    tenant_id = Changeset.fetch_field!(changeset, :external_id)
-
-    Enum.flat_map(@field_to_rate_counter_key, fn {field, key_fns} ->
-      if Changeset.changed?(changeset, field), do: Enum.map(key_fns, & &1.(tenant_id)), else: []
-    end)
-  end
-
   defp maybe_update_cache(tenant, %Changeset{changes: changes, valid?: true} = changeset) when changes != %{} do
-    case rate_counter_keys(changeset) do
-      [] -> Tenants.Cache.global_cache_update(tenant)
-      keys -> Tenants.Cache.global_cache_update(tenant, keys)
+    if Changeset.changed?(changeset, :extensions) do
+      Cache.global_cache_update(tenant, [
+        Tenants.connect_errors_per_second_key(tenant.external_id),
+        Tenants.subscription_errors_per_second_key(tenant.external_id),
+        Tenants.authorization_errors_per_second_key(tenant.external_id)
+      ])
+    else
+      Cache.global_cache_update(tenant)
     end
   end
 
@@ -406,7 +385,10 @@ defmodule Realtime.Api do
 
   defp maybe_trigger_disconnect(%Changeset{data: %{external_id: external_id}} = changeset)
        when requires_disconnect(changeset) do
-    UserSocket.disconnect(external_id)
+    # A plain disconnect is best-effort, so make sure no socket outlives a suspension
+    if Changeset.get_change(changeset, :suspend),
+      do: UserSocket.disconnect_and_kill(external_id),
+      else: UserSocket.disconnect(external_id)
   end
 
   defp maybe_trigger_disconnect(_changeset), do: nil

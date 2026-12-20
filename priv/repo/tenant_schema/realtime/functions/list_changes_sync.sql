@@ -24,7 +24,9 @@ create or replace function realtime.list_changes_sync (
       ) AS w2j_actions,
       coalesce(
         string_agg(
-          realtime.quote_wal2json(format('%I.%I', schemaname, tablename)::regclass),
+          realtime.wal2json_escape_identifier(schemaname::text)
+          || '.'
+          || realtime.wal2json_escape_identifier(tablename::text),
           ','
         ) filter (WHERE ppt.tablename IS NOT NULL),
         ''

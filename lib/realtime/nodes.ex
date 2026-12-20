@@ -13,12 +13,20 @@ defmodule Realtime.Nodes do
   def get_node_for_tenant(nil), do: {:error, :tenant_not_found}
 
   def get_node_for_tenant(%Tenant{} = tenant) do
-    with region <- Tenants.region(tenant),
-         tenant_region <- platform_region_translator(region),
+    with tenant_region <- launch_region(tenant),
          node <- launch_node(tenant_region, node(), tenant.external_id) do
       {:ok, node, tenant_region}
     end
   end
+
+  @doc """
+  The region the Postgres connection for a tenant should run in
+
+  The tenant's region translated to the closest Realtime region.
+  Unlike `get_node_for_tenant/1` this doesn't pick a node.
+  """
+  @spec launch_region(Tenant.t()) :: binary() | nil
+  def launch_region(%Tenant{} = tenant), do: tenant |> Tenants.region() |> platform_region_translator()
 
   @doc """
   Translates a region from a platform to the closest Supabase tenant region.
@@ -40,23 +48,23 @@ defmodule Realtime.Nodes do
   defp default_region_mapping(tenant_region) do
     case tenant_region do
       "ap-east-1" -> "ap-southeast-1"
-      "ap-northeast-1" -> "ap-southeast-1"
-      "ap-northeast-2" -> "ap-southeast-1"
-      "ap-south-1" -> "ap-southeast-1"
+      "ap-northeast-1" -> "ap-northeast-1"
+      "ap-northeast-2" -> "ap-northeast-2"
+      "ap-south-1" -> "ap-south-1"
       "ap-southeast-1" -> "ap-southeast-1"
       "ap-southeast-2" -> "ap-southeast-2"
       "ca-central-1" -> "us-east-1"
-      "eu-central-1" -> "eu-west-2"
+      "eu-central-1" -> "eu-central-1"
       "eu-central-2" -> "eu-west-2"
-      "eu-north-1" -> "eu-west-2"
-      "eu-west-1" -> "eu-west-2"
+      "eu-north-1" -> "eu-north-1"
+      "eu-west-1" -> "eu-west-1"
       "eu-west-2" -> "eu-west-2"
       "eu-west-3" -> "eu-west-2"
-      "sa-east-1" -> "us-east-1"
+      "sa-east-1" -> "sa-east-1"
       "us-east-1" -> "us-east-1"
-      "us-east-2" -> "us-east-1"
+      "us-east-2" -> "us-east-2"
       "us-west-1" -> "us-west-1"
-      "us-west-2" -> "us-west-1"
+      "us-west-2" -> "us-west-2"
       _ -> nil
     end
   end
@@ -83,6 +91,20 @@ defmodule Realtime.Nodes do
   end
 
   def region_nodes(nil), do: []
+
+  @doc "Marks this node as draining, so `launch_node/3` stops picking it for new tenant processes."
+  @spec mark_draining(pid()) :: :ok | {:error, term()}
+  def mark_draining(pid) when is_pid(pid), do: :syn.join(DrainingNodes, region(), pid, node: node())
+
+  @doc """
+  Lists the nodes of a region that are draining. See `mark_draining/1`.
+  """
+  @spec draining_nodes(String.t() | nil) :: MapSet.t(node())
+  def draining_nodes(region) when is_binary(region) do
+    for {_pid, meta} <- :syn.members(DrainingNodes, region), into: MapSet.new(), do: Keyword.fetch!(meta, :node)
+  end
+
+  def draining_nodes(nil), do: MapSet.new()
 
   @doc """
   Picks a node from a region based on the provided key
@@ -120,8 +142,12 @@ defmodule Realtime.Nodes do
   If the uptime of the node is below the configured threshold for load balancing,
   a consistent node is picked based on hashing the tenant ID.
 
-  If there are not two nodes in a region, the connection is established from
-  the `default` node given.
+  Draining nodes (see `mark_draining/1`) are left out, unless every node in the
+  region is draining. Then the picker uses all of them, so the tenant stays in
+  its region.
+
+  If the region has no nodes, the connection is established from the `default`
+  node given.
   """
   @spec launch_node(String.t() | nil, atom(), String.t()) :: atom()
   def launch_node(region, default, tenant_id) when is_binary(tenant_id) do
@@ -134,7 +160,19 @@ defmodule Realtime.Nodes do
         single_node
 
       nodes ->
-        load_aware_node_picker(nodes, tenant_id)
+        case without_draining_nodes(nodes, region) do
+          [single_node] -> single_node
+          nodes -> load_aware_node_picker(nodes, tenant_id)
+        end
+    end
+  end
+
+  defp without_draining_nodes(nodes, region) do
+    draining = draining_nodes(region)
+
+    case Enum.reject(nodes, &MapSet.member?(draining, &1)) do
+      [] -> nodes
+      not_draining -> not_draining
     end
   end
 

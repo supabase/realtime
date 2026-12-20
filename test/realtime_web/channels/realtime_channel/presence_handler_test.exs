@@ -15,6 +15,7 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
   alias Realtime.Tenants.Authorization.Policies.BroadcastPolicies
   alias Realtime.Tenants.Authorization.Policies.PresencePolicies
   alias Realtime.Tenants.Connect
+  alias Realtime.TokenBucket
   alias RealtimeWeb.Channels.Payloads
   alias RealtimeWeb.Endpoint
   alias RealtimeWeb.RealtimeChannel.PresenceHandler
@@ -154,32 +155,54 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
       assert %{presence_rate_counter: ^expected} = PresenceHandler.join_rate_limits(tenant)
     end
 
-    test "presence_client_rate_limit falls back to env config when the tenant has no override", %{tenant: tenant} do
+    test "presence_client_bucket falls back to env config when the tenant has no override", %{tenant: tenant} do
       config = Application.get_env(:realtime, :client_presence_rate_limit)
 
-      assert %{presence_client_rate_limit: %{max_calls: max_calls, window_ms: window_ms, counter: 0, reset_at: nil}} =
-               PresenceHandler.join_rate_limits(tenant)
-
-      assert max_calls == config[:max_calls]
-      assert window_ms == config[:window_ms]
+      assert %{presence_client_bucket: %TokenBucket{} = bucket} = PresenceHandler.join_rate_limits(tenant)
+      assert bucket_limits(bucket) == window_limits(config[:max_calls], config[:window_ms])
     end
 
-    test "presence_client_rate_limit uses the tenant's max_client_presence_events_per_window override", %{
+    test "presence_client_bucket uses the tenant's max_client_presence_events_per_window override", %{
       tenant: tenant
     } do
+      config = Application.get_env(:realtime, :client_presence_rate_limit)
       tenant = %{tenant | max_client_presence_events_per_window: 3}
 
-      assert %{presence_client_rate_limit: %{max_calls: 3}} = PresenceHandler.join_rate_limits(tenant)
+      assert %{presence_client_bucket: bucket} = PresenceHandler.join_rate_limits(tenant)
+      assert bucket_limits(bucket) == window_limits(3, config[:window_ms])
     end
 
-    test "presence_client_rate_limit uses the tenant's client_presence_window_ms override", %{tenant: tenant} do
+    test "presence_client_bucket uses the tenant's client_presence_window_ms override", %{tenant: tenant} do
+      config = Application.get_env(:realtime, :client_presence_rate_limit)
       tenant = %{tenant | client_presence_window_ms: 5_000}
 
-      assert %{presence_client_rate_limit: %{window_ms: 5_000}} = PresenceHandler.join_rate_limits(tenant)
+      assert %{presence_client_bucket: bucket} = PresenceHandler.join_rate_limits(tenant)
+      assert bucket_limits(bucket) == window_limits(config[:max_calls], 5_000)
+    end
+
+    test "presence_client_bucket ignores overrides below 1", %{tenant: tenant} do
+      config = Application.get_env(:realtime, :client_presence_rate_limit)
+      tenant = %{tenant | max_client_presence_events_per_window: 0, client_presence_window_ms: -1}
+
+      assert %{presence_client_bucket: bucket} = PresenceHandler.join_rate_limits(tenant)
+      assert bucket_limits(bucket) == window_limits(config[:max_calls], config[:window_ms])
     end
   end
 
   describe "handle/2" do
+    test "track restarts a stopped presence rate counter and counts the event", %{tenant: tenant, topic: topic} do
+      socket = socket_fixture(tenant, topic, random_string(), private?: false)
+      rate = socket.assigns.presence_rate_counter
+      RateCounterHelper.stop(tenant.external_id)
+      assert {:error, :not_found} = RateCounter.find(rate.id)
+
+      assert {:ok, _socket, _} = PresenceHandler.handle(%{"event" => "track", "payload" => %{"a" => 1}}, socket)
+
+      assert {:ok, %RateCounter{}} = RateCounter.find(rate.id)
+      assert {:ok, %RateCounter{bucket: bucket}} = RateCounterHelper.tick!(rate)
+      assert Enum.sum(bucket) == 1
+    end
+
     setup %{tenant: tenant} do
       on_exit(fn -> :telemetry.detach(__MODULE__) end)
 
@@ -209,7 +232,7 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
       assert Map.has_key?(joins, key)
 
       assert_receive {:telemetry, [:realtime, :tenants, :payload, :size], %{size: 30},
-                      %{tenant: ^external_id, message_type: :presence}}
+                      %{tenant: ^external_id, tenant_region: "us-east-1", message_type: :presence}}
     end
 
     test "when tracking already existing user, metadata updated", %{tenant: tenant, topic: topic} do
@@ -239,8 +262,60 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
       refute_receive _
     end
 
+    test "records a track and then an update on the presence shard", %{tenant: tenant, topic: topic} do
+      attach_duration()
+      policies = %Policies{presence: %PresencePolicies{read: true, write: true}}
+      socket = socket_fixture(tenant, topic, random_string(), policies: policies)
+
+      assert {:ok, socket, _} = PresenceHandler.handle(%{"event" => "track", "payload" => %{"a" => "b"}}, socket)
+      assert_receive {:duration, %{duration: _}, %{action: :track, result: :ok, reason: :none}}
+
+      assert {:ok, _socket, _} = PresenceHandler.handle(%{"event" => "track", "payload" => %{"a" => "c"}}, socket)
+      assert_receive {:duration, %{duration: _}, %{action: :update, result: :ok, reason: :none}}
+
+      refute_receive {:duration, _, _}
+    end
+
+    test "records a shard timeout and still exits", %{tenant: tenant, topic: topic} do
+      attach_duration()
+      policies = %Policies{presence: %PresencePolicies{read: true, write: true}}
+      socket = socket_fixture(tenant, topic, random_string(), policies: policies)
+      timeout = {:timeout, {GenServer, :call, [:shard, :msg, 5000]}}
+
+      expect(RealtimeWeb.Presence, :track, fn _, _, _, _ -> exit(timeout) end)
+
+      assert catch_exit(PresenceHandler.handle(%{"event" => "track", "payload" => %{"a" => "b"}}, socket)) == timeout
+      assert_receive {:duration, _, %{action: :track, result: :exit, reason: :timeout}}
+    end
+
+    test "does not record a track that is rejected before reaching the shard", %{tenant: tenant, topic: topic} do
+      attach_duration()
+      policies = %Policies{presence: %PresencePolicies{read: true, write: true}}
+      socket = socket_fixture(tenant, topic, random_string(), policies: policies)
+
+      assert {:error, :invalid_presence_payload} =
+               PresenceHandler.handle(%{"event" => "track", "payload" => "nope"}, socket)
+
+      refute_receive {:duration, _, _}
+    end
+
+    test "a track with an update that errors reports unable_to_track_presence", %{tenant: tenant, topic: topic} do
+      attach_duration()
+      policies = %Policies{presence: %PresencePolicies{read: true, write: true}}
+      socket = socket_fixture(tenant, topic, random_string(), policies: policies)
+
+      assert {:ok, socket, _} = PresenceHandler.handle(%{"event" => "track", "payload" => %{"a" => "b"}}, socket)
+      expect(RealtimeWeb.Presence, :update, fn _, _, _, _ -> {:error, :nopresence} end)
+
+      assert {:error, :unable_to_track_presence, :nopresence} =
+               PresenceHandler.handle(%{"event" => "track", "payload" => %{"a" => "c"}}, socket)
+
+      assert_receive {:duration, _, %{action: :track, result: :ok}}
+      assert_receive {:duration, _, %{action: :update, result: :error, reason: :nopresence}}
+    end
+
     test "a sampled track stores the latency envelope in the tracker meta only", %{tenant: tenant, topic: topic} do
-      expect(Realtime.FeatureFlags, :enabled?, fn "presence_latency_metric", _ -> true end)
+      set_presence_sample_rate(1.0)
       key = random_string()
       policies = %Policies{presence: %PresencePolicies{read: true, write: true}}
       socket = socket_fixture(tenant, topic, key, policies: policies)
@@ -259,7 +334,7 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
     end
 
     test "re-tracking the same payload is still a no-op when sampled", %{tenant: tenant, topic: topic} do
-      expect(Realtime.FeatureFlags, :enabled?, 2, fn "presence_latency_metric", _ -> true end)
+      set_presence_sample_rate(1.0)
       key = random_string()
       policies = %Policies{presence: %PresencePolicies{read: true, write: true}}
       socket = socket_fixture(tenant, topic, key, policies: policies)
@@ -273,7 +348,7 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
     end
 
     test "a sampled update stamps the new meta", %{tenant: tenant, topic: topic} do
-      expect(Realtime.FeatureFlags, :enabled?, 2, fn "presence_latency_metric", _ -> true end)
+      set_presence_sample_rate(1.0)
       key = random_string()
       policies = %Policies{presence: %PresencePolicies{read: true, write: true}}
       socket = socket_fixture(tenant, topic, key, policies: policies)
@@ -288,7 +363,7 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
     end
 
     test "an unsampled track stores no envelope", %{tenant: tenant, topic: topic} do
-      expect(Realtime.FeatureFlags, :enabled?, fn "presence_latency_metric", _ -> false end)
+      stub(Realtime.FeatureFlags, :enabled?, fn _flag, _tenant -> false end)
       key = random_string()
       policies = %Policies{presence: %PresencePolicies{read: true, write: true}}
       socket = socket_fixture(tenant, topic, key, policies: policies)
@@ -397,8 +472,8 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
 
       key = random_string()
       # Use high client rate limit to test tenant-level rate limiting
-      client_rate_limit = %{max_calls: 1000, window_ms: 60_000, counter: 0, reset_at: nil}
-      socket = socket_fixture(tenant, topic, key, client_rate_limit: client_rate_limit)
+      client_bucket = TokenBucket.per_window(1000, 60_000, :millisecond)
+      socket = socket_fixture(tenant, topic, key, client_bucket: client_bucket)
       topic = socket.assigns.tenant_topic
 
       for _ <- 1..300, reduce: socket do
@@ -434,23 +509,26 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
              } = socket.assigns.policies
     end
 
-    test "increase_connection_pool from write authorization returns error and does not log UnableToSetPolicies",
+    test "increase_connection_pool from write authorization is returned as it is, not as unable_to_set_policies",
          %{tenant: tenant, topic: topic} do
       stub(Authorization, :get_write_authorizations, fn _, _, _, _ -> {:error, :increase_connection_pool} end)
 
       key = random_string()
       socket = socket_fixture(tenant, topic, key)
 
-      log =
-        capture_log(fn ->
-          assert {:error, :increase_connection_pool} =
-                   PresenceHandler.handle(
-                     %{"event" => "track", "payload" => %{"metadata" => random_string()}},
-                     socket
-                   )
-        end)
+      assert {:error, :increase_connection_pool} =
+               PresenceHandler.handle(%{"event" => "track", "payload" => %{"metadata" => random_string()}}, socket)
+    end
 
-      refute log =~ "UnableToSetPolicies"
+    test "an error from write authorization that Authorization does not expect is returned as unable_to_set_policies",
+         %{tenant: tenant, topic: topic} do
+      stub(Authorization, :get_write_authorizations, fn _, _, _, _ -> {:error, :timeout} end)
+
+      key = random_string()
+      socket = socket_fixture(tenant, topic, key)
+
+      assert {:error, :unable_to_set_policies, :timeout} =
+               PresenceHandler.handle(%{"event" => "track", "payload" => %{"metadata" => random_string()}}, socket)
     end
 
     @tag policies: [:authenticated_read_broadcast_and_presence, :broken_write_presence]
@@ -466,7 +544,7 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
 
       log =
         capture_log(fn ->
-          assert {:error, :rls_policy_error} =
+          assert {:error, :rls_policy_error, _error} =
                    PresenceHandler.handle(
                      %{"event" => "track", "payload" => %{"metadata" => random_string()}},
                      socket
@@ -475,7 +553,8 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
           refute_receive %Broadcast{topic: ^topic, event: "presence_diff"}, 1000
         end)
 
-      assert log =~ "RlsPolicyError"
+      # The channel logs the error, not the handler
+      refute log =~ "RlsPolicyError"
     end
 
     test "does not check write policies once on public channels", %{tenant: tenant, topic: topic} do
@@ -484,10 +563,10 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
       key = random_string()
       policies = %Policies{broadcast: %BroadcastPolicies{read: false}}
       # Use high client rate limit to test tenant-level rate limiting
-      client_rate_limit = %{max_calls: 1000, window_ms: 60_000, counter: 0, reset_at: nil}
+      client_bucket = TokenBucket.per_window(1000, 60_000, :millisecond)
 
       socket =
-        socket_fixture(tenant, topic, key, policies: policies, private?: false, client_rate_limit: client_rate_limit)
+        socket_fixture(tenant, topic, key, policies: policies, private?: false, client_bucket: client_bucket)
 
       topic = socket.assigns.tenant_topic
 
@@ -504,21 +583,22 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
       end
     end
 
-    test "logs out non recognized events" do
+    test "returns non recognized events with the event name" do
       tenant = tenant_fixture()
 
       socket =
         socket_fixture(tenant, "topic", "presence_key",
           private?: false,
-          client_rate_limit: %{max_calls: 1000, window_ms: 60_000, counter: 0, reset_at: nil}
+          client_bucket: TokenBucket.per_window(1000, 60_000, :millisecond)
         )
 
       log =
         capture_log(fn ->
-          assert {:error, :unknown_presence_event} = PresenceHandler.handle(%{"event" => "unknown"}, socket)
+          assert {:error, :unknown_presence_event, "unknown"} = PresenceHandler.handle(%{"event" => "unknown"}, socket)
         end)
 
-      assert log =~ "UnknownPresenceEvent"
+      # The channel logs the error, not the handler
+      refute log =~ "UnknownPresenceEvent"
     end
 
     test "socket with presence enabled false will ignore non-track presence events in public channel", %{
@@ -620,41 +700,19 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
 
       refute socket.assigns.presence_enabled?
 
-      assert {:error, :unknown_presence_event} = PresenceHandler.handle(%{"event" => "unknown"}, socket)
+      assert {:error, :unknown_presence_event, "unknown"} = PresenceHandler.handle(%{"event" => "unknown"}, socket)
     end
 
-    @tag policies: [:authenticated_read_broadcast_and_presence, :authenticated_write_broadcast_and_presence]
-    test "rate limit is checked on private channel", %{tenant: tenant, topic: topic} do
-      key = random_string()
+    test "track on a private channel counts the event", %{tenant: tenant, topic: topic} do
       policies = %Policies{presence: %PresencePolicies{read: true, write: true}}
-      socket = socket_fixture(tenant, topic, key, policies: policies, private?: true)
+      socket = socket_fixture(tenant, topic, random_string(), policies: policies, private?: true)
+      rate = socket.assigns.presence_rate_counter
+      RateCounterHelper.stop(tenant.external_id)
 
-      log =
-        capture_log(fn ->
-          for _ <- 1..1500, do: PresenceHandler.handle(%{"event" => "track"}, socket)
+      assert {:ok, _socket, _} = PresenceHandler.handle(%{"event" => "track", "payload" => %{"a" => 1}}, socket)
 
-          {:ok, _} = RateCounterHelper.tick!(Tenants.presence_events_per_second_rate(tenant))
-
-          assert {:error, :rate_limit_exceeded} = PresenceHandler.handle(%{"event" => "track"}, socket)
-        end)
-
-      assert log =~ "PresenceRateLimitReached"
-    end
-
-    test "rate limit is checked on public channel", %{tenant: tenant, topic: topic} do
-      key = random_string()
-      socket = socket_fixture(tenant, topic, key, private?: false)
-
-      log =
-        capture_log(fn ->
-          for _ <- 1..1500, do: PresenceHandler.handle(%{"event" => "track"}, socket)
-
-          {:ok, _} = RateCounterHelper.tick!(Tenants.presence_events_per_second_rate(tenant))
-
-          assert {:error, :rate_limit_exceeded} = PresenceHandler.handle(%{"event" => "track"}, socket)
-        end)
-
-      assert log =~ "PresenceRateLimitReached"
+      assert {:ok, %RateCounter{bucket: bucket}} = RateCounterHelper.tick!(rate)
+      assert Enum.sum(bucket) == 1
     end
 
     test "returns error when track payload is not a map", %{tenant: tenant, topic: topic} do
@@ -662,7 +720,7 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
       policies = %Policies{presence: %PresencePolicies{read: true, write: true}}
       socket = socket_fixture(tenant, topic, key, policies: policies, private?: false)
 
-      assert {:error, :invalid_payload} =
+      assert {:error, :invalid_presence_payload} =
                PresenceHandler.handle(%{"event" => "track", "payload" => "1111"}, socket)
 
       topic = socket.assigns.tenant_topic
@@ -712,12 +770,25 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
   end
 
   describe "sync/1" do
+    test "restarts a stopped presence rate counter and counts the event", %{tenant: tenant, topic: topic} do
+      socket = socket_fixture(tenant, topic, random_string(), private?: false)
+      rate = socket.assigns.presence_rate_counter
+      RateCounterHelper.stop(tenant.external_id)
+      assert {:error, :not_found} = RateCounter.find(rate.id)
+
+      assert {:ok, _socket} = PresenceHandler.sync(socket)
+
+      assert {:ok, %RateCounter{}} = RateCounter.find(rate.id)
+      assert {:ok, %RateCounter{bucket: bucket}} = RateCounterHelper.tick!(rate)
+      assert Enum.sum(bucket) == 1
+    end
+
     test "syncs presence state for public channels", %{tenant: tenant, topic: topic} do
       key = random_string()
       policies = %Policies{presence: %PresencePolicies{read: false, write: false}}
       socket = socket_fixture(tenant, topic, key, policies: policies, private?: false)
 
-      assert :ok = PresenceHandler.sync(socket)
+      assert {:ok, _socket} = PresenceHandler.sync(socket)
       assert_receive {_, :text, msg}
       msg = Jason.decode!(msg)
       assert msg["event"] == "presence_state"
@@ -728,14 +799,14 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
       policies = %Policies{presence: %PresencePolicies{read: true, write: true}}
       socket = socket_fixture(tenant, topic, key, policies: policies, private?: true)
 
-      assert :ok = PresenceHandler.sync(socket)
+      assert {:ok, _socket} = PresenceHandler.sync(socket)
       assert_receive {_, :text, msg}
       msg = Jason.decode!(msg)
       assert msg["event"] == "presence_state"
     end
 
     test "strips the latency envelope from the presence state it pushes", %{tenant: tenant, topic: topic} do
-      stub(Realtime.FeatureFlags, :enabled?, fn "presence_latency_metric", _ -> true end)
+      set_presence_sample_rate(1.0)
       key = random_string()
       policies = %Policies{presence: %PresencePolicies{read: true, write: true}}
       socket = socket_fixture(tenant, topic, key, policies: policies, private?: true)
@@ -743,7 +814,7 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
       assert {:ok, socket, _} = PresenceHandler.handle(%{"event" => "track", "payload" => %{"a" => "b"}}, socket)
       assert %{^key => %{metas: [%{_rt: _}]}} = RealtimeWeb.Presence.list(socket.assigns.tenant_topic)
 
-      assert :ok = PresenceHandler.sync(socket)
+      assert {:ok, _socket} = PresenceHandler.sync(socket)
       assert_receive {_, :text, msg}
 
       assert %{"event" => "presence_state", "payload" => %{^key => %{"metas" => [meta]}}} = Jason.decode!(msg)
@@ -751,12 +822,78 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
       refute Map.has_key?(meta, "_rt")
     end
 
+    # A socket that reads presence needs a Rollcall tracker on its node, even when it never tracks.
+    # Without one, the node gets no state and no diffs from its peers.
+    @tag without_db: true
+    test "starts the Rollcall tracker of the tenant in Rollcall mode for a public channel", %{
+      tenant: tenant,
+      topic: topic
+    } do
+      stub(Realtime.FeatureFlags, :enabled?, fn flag, _tenant -> flag == "presence_rollcall_primary" end)
+      socket = socket_fixture(tenant, topic, random_string(), private?: false)
+
+      assert {:ok, _socket} = PresenceHandler.sync(socket)
+
+      assert tenant.external_id in Realtime.Presence.Rollcall.scopes()
+    end
+
+    @tag without_db: true
+    test "starts the Rollcall tracker of the tenant in shadow mode for a private channel with read policy true", %{
+      tenant: tenant,
+      topic: topic
+    } do
+      stub(Realtime.FeatureFlags, :enabled?, fn flag, _tenant -> flag == "presence_rollcall_shadow" end)
+      policies = %Policies{presence: %PresencePolicies{read: true, write: true}}
+      socket = socket_fixture(tenant, topic, random_string(), policies: policies, private?: true)
+
+      assert {:ok, _socket} = PresenceHandler.sync(socket)
+
+      assert tenant.external_id in Realtime.Presence.Rollcall.scopes()
+    end
+
+    @tag without_db: true
+    test "starts no Rollcall tracker for a private channel with read policy false", %{tenant: tenant, topic: topic} do
+      stub(Realtime.FeatureFlags, :enabled?, fn flag, _tenant -> flag == "presence_rollcall_primary" end)
+      policies = %Policies{presence: %PresencePolicies{read: false, write: true}}
+      socket = socket_fixture(tenant, topic, random_string(), policies: policies, private?: true)
+
+      assert {:ok, _socket} = PresenceHandler.sync(socket)
+
+      refute tenant.external_id in Realtime.Presence.Rollcall.scopes()
+    end
+
+    @tag without_db: true
+    test "starts no Rollcall tracker when presence is disabled", %{tenant: tenant, topic: topic} do
+      stub(Realtime.FeatureFlags, :enabled?, fn flag, _tenant -> flag == "presence_rollcall_primary" end)
+      socket = socket_fixture(tenant, topic, random_string(), private?: false, enabled?: false)
+
+      assert {:ok, _socket} = PresenceHandler.sync(socket)
+
+      refute tenant.external_id in Realtime.Presence.Rollcall.scopes()
+    end
+
+    # The shadow mode must not change what the client receives, even when Rollcall fails.
+    @tag without_db: true
+    test "pushes the presence state in shadow mode when the Rollcall tracker does not start", %{
+      tenant: tenant,
+      topic: topic
+    } do
+      stub(Realtime.FeatureFlags, :enabled?, fn flag, _tenant -> flag == "presence_rollcall_shadow" end)
+      stub(Realtime.Presence.Rollcall, :ensure_started, fn _tenant -> raise "boom" end)
+      socket = socket_fixture(tenant, topic, random_string(), private?: false)
+
+      assert {:ok, _socket} = PresenceHandler.sync(socket)
+
+      assert_receive {_, :text, msg}
+      assert %{"event" => "presence_state"} = Jason.decode!(msg)
+    end
+
     test "ignores sync for private channels with read policy false", %{tenant: tenant, topic: topic} do
       key = random_string()
       policies = %Policies{presence: %PresencePolicies{read: false, write: true}}
       socket = socket_fixture(tenant, topic, key, policies: policies, private?: true)
 
-      assert :ok = PresenceHandler.sync(socket)
+      assert {:ok, _socket} = PresenceHandler.sync(socket)
       refute_receive {_, :text, _}
     end
 
@@ -765,102 +902,152 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
       policies = %Policies{presence: %PresencePolicies{read: true, write: true}}
       socket = socket_fixture(tenant, topic, key, policies: policies, private?: true, enabled?: false)
 
-      assert :ok = PresenceHandler.sync(socket)
+      assert {:ok, _socket} = PresenceHandler.sync(socket)
       refute_receive {_, :text, _}
     end
 
-    test "respects rate limits on public channels", %{tenant: tenant, topic: topic} do
-      key = random_string()
-      socket = socket_fixture(tenant, topic, key, private?: false)
+    test "sync on a private channel counts the event", %{tenant: tenant, topic: topic} do
+      policies = %Policies{presence: %PresencePolicies{read: true, write: true}}
+      socket = socket_fixture(tenant, topic, random_string(), policies: policies, private?: true)
+      rate = socket.assigns.presence_rate_counter
+      RateCounterHelper.stop(tenant.external_id)
 
-      log =
-        capture_log(fn ->
-          for _ <- 1..1500, do: PresenceHandler.handle(%{"event" => "track"}, socket)
+      assert {:ok, _socket} = PresenceHandler.sync(socket)
 
-          {:ok, _} = RateCounterHelper.tick!(Tenants.presence_events_per_second_rate(tenant))
+      assert {:ok, %RateCounter{bucket: bucket}} = RateCounterHelper.tick!(rate)
+      assert Enum.sum(bucket) == 1
+    end
+  end
 
-          assert {:error, :rate_limit_exceeded} = PresenceHandler.handle(%{"event" => "track"}, socket)
-        end)
+  describe "sync/1 join latency" do
+    setup %{tenant: tenant} do
+      on_exit(fn -> :telemetry.detach(__MODULE__) end)
 
-      assert log =~ "PresenceRateLimitReached"
+      :telemetry.attach(
+        __MODULE__,
+        [:realtime, :presence, :join, :latency],
+        &__MODULE__.handle_telemetry/4,
+        %{pid: self(), tenant: tenant}
+      )
     end
 
-    @tag policies: [:authenticated_read_broadcast_and_presence, :authenticated_write_broadcast_and_presence]
-    test "respects rate limits on private channels", %{tenant: tenant, topic: topic} do
-      key = random_string()
-      socket = socket_fixture(tenant, topic, key, private?: true)
+    test "tags :warm when the topic already has another tracked member", %{tenant: tenant, topic: topic} do
+      external_id = tenant.external_id
+      other_socket = socket_fixture(tenant, topic, random_string(), private?: false)
+      assert {:ok, _socket, _} = PresenceHandler.handle(%{"event" => "track", "payload" => %{}}, other_socket)
 
-      log =
-        capture_log(fn ->
-          for _ <- 1..1500, do: PresenceHandler.handle(%{"event" => "track"}, socket)
+      socket =
+        socket_fixture(tenant, topic, random_string(),
+          private?: false,
+          presence_join_started_at: System.monotonic_time()
+        )
 
-          {:ok, _} = RateCounterHelper.tick!(Tenants.presence_events_per_second_rate(tenant))
+      assert {:ok, _socket} = PresenceHandler.sync(socket)
 
-          assert {:error, :rate_limit_exceeded} = PresenceHandler.handle(%{"event" => "track"}, socket)
-        end)
+      assert_receive {:telemetry, [:realtime, :presence, :join, :latency], %{latency: latency},
+                      %{tenant: ^external_id, state: :warm, implementation: :phoenix}}
 
-      assert log =~ "PresenceRateLimitReached"
+      assert latency >= 0
+    end
+
+    test "tags :cold when the topic has no tracked members", %{tenant: tenant, topic: topic} do
+      external_id = tenant.external_id
+
+      socket =
+        socket_fixture(tenant, topic, random_string(),
+          private?: false,
+          presence_join_started_at: System.monotonic_time()
+        )
+
+      assert {:ok, _socket} = PresenceHandler.sync(socket)
+
+      assert_receive {:telemetry, [:realtime, :presence, :join, :latency], _, %{tenant: ^external_id, state: :cold}}
+    end
+
+    test "records nothing when presence_join_started_at isn't stamped on the socket", %{
+      tenant: tenant,
+      topic: topic
+    } do
+      socket = socket_fixture(tenant, topic, random_string(), private?: false)
+
+      assert {:ok, _socket} = PresenceHandler.sync(socket)
+
+      refute_receive {:telemetry, [:realtime, :presence, :join, :latency], _, _}
+    end
+
+    test "clears the timer after recording, so a later sync on the same socket records nothing", %{
+      tenant: tenant,
+      topic: topic
+    } do
+      socket =
+        socket_fixture(tenant, topic, random_string(),
+          private?: false,
+          presence_join_started_at: System.monotonic_time()
+        )
+
+      assert {:ok, synced_socket} = PresenceHandler.sync(socket)
+      assert_receive {:telemetry, [:realtime, :presence, :join, :latency], _, _}
+
+      assert {:ok, _socket} = PresenceHandler.sync(synced_socket)
+      refute_receive {:telemetry, [:realtime, :presence, :join, :latency], _, _}
     end
   end
 
   describe "per-client rate limiting" do
     @describetag without_db: true
-    test "allows calls under the limit", %{tenant: tenant, topic: topic} do
-      client_rate_limit = %{max_calls: 10, window_ms: 60_000, counter: 0, reset_at: nil}
-      socket = socket_fixture(tenant, topic, random_string(), private?: false, client_rate_limit: client_rate_limit)
+    test "allows max_calls calls at once", %{tenant: tenant, topic: topic} do
+      bucket = TokenBucket.per_window(10, 60_000, :millisecond)
+      socket = socket_fixture(tenant, topic, random_string(), private?: false, client_bucket: bucket)
 
-      # Make 9 calls (under limit of 10)
-      socket =
-        Enum.reduce(1..9, socket, fn _, acc_socket ->
-          {:ok, updated_socket, _} =
-            PresenceHandler.handle(%{"event" => "track", "payload" => %{"call" => random_string()}}, acc_socket)
+      socket = track_times(socket, 10)
 
-          updated_socket
-        end)
+      assert {:error, :presence_rate_limit_exceeded} =
+               PresenceHandler.handle(%{"event" => "track", "payload" => %{"call" => random_string()}}, socket)
+    end
 
-      assert %{counter: 9, max_calls: 10, window_ms: 60000, reset_at: _} = socket.assigns.presence_client_rate_limit
+    test "counts untrack and unknown events too", %{tenant: tenant, topic: topic} do
+      bucket = TokenBucket.per_window(2, 60_000, :millisecond)
+      socket = socket_fixture(tenant, topic, random_string(), private?: false, client_bucket: bucket)
 
-      # 10th call should still work
+      assert {:ok, socket, _} = PresenceHandler.handle(%{"event" => "untrack"}, socket)
+
+      assert {:error, :unknown_presence_event, "unknown"} = PresenceHandler.handle(%{"event" => "unknown"}, socket)
+
+      assert {:error, :presence_rate_limit_exceeded} = PresenceHandler.handle(%{"event" => "untrack"}, socket)
+    end
+
+    test "gives one call back every window_ms / max_calls", %{tenant: tenant, topic: topic} do
+      # 3 calls with one call back every 20 seconds. The 3 calls were spent 20 seconds ago, so one
+      # call is back, and the next one is 20 seconds away.
+      twenty_seconds_ago = System.monotonic_time(:microsecond) - 20_000_000
+      bucket = TokenBucket.per_window(3, 60_000, :millisecond, twenty_seconds_ago)
+      for _ <- 1..3, do: :ok = TokenBucket.take(bucket, twenty_seconds_ago)
+
+      socket = socket_fixture(tenant, topic, random_string(), private?: false, client_bucket: bucket)
+
       assert {:ok, socket, _} =
                PresenceHandler.handle(%{"event" => "track", "payload" => %{"call" => random_string()}}, socket)
 
-      assert %{counter: 10, max_calls: 10, window_ms: 60000, reset_at: _} = socket.assigns.presence_client_rate_limit
-    end
-
-    test "blocks calls over the limit", %{tenant: tenant, topic: topic} do
-      client_rate_limit = %{max_calls: 10, window_ms: 60_000, counter: 0, reset_at: nil}
-      socket = socket_fixture(tenant, topic, random_string(), private?: false, client_rate_limit: client_rate_limit)
-
-      # Make 10 calls (at limit)
-      socket =
-        Enum.reduce(1..10, socket, fn _, acc_socket ->
-          {:ok, updated_socket, _} =
-            PresenceHandler.handle(%{"event" => "track", "payload" => %{"call" => random_string()}}, acc_socket)
-
-          updated_socket
-        end)
-
-      # 11th call should fail
-      assert {:error, :client_rate_limit_exceeded} =
+      assert {:error, :presence_rate_limit_exceeded} =
                PresenceHandler.handle(%{"event" => "track", "payload" => %{"call" => random_string()}}, socket)
-
-      assert %{counter: 10, max_calls: 10, window_ms: 60000, reset_at: _} = socket.assigns.presence_client_rate_limit
     end
 
     test "rate limits work independently per socket", %{tenant: tenant, topic: topic} do
-      client_rate_limit = %{max_calls: 10, window_ms: 60_000, counter: 0, reset_at: nil}
-      socket1 = socket_fixture(tenant, topic, random_string(), private?: false, client_rate_limit: client_rate_limit)
-      socket2 = socket_fixture(tenant, topic, random_string(), private?: false, client_rate_limit: client_rate_limit)
-
       socket1 =
-        Enum.reduce(1..10, socket1, fn _, acc_socket ->
-          {:ok, updated_socket, _} =
-            PresenceHandler.handle(%{"event" => "track", "payload" => %{"call" => random_string()}}, acc_socket)
+        socket_fixture(tenant, topic, random_string(),
+          private?: false,
+          client_bucket: TokenBucket.per_window(10, 60_000, :millisecond)
+        )
 
-          updated_socket
-        end)
+      socket2 =
+        socket_fixture(tenant, topic, random_string(),
+          private?: false,
+          client_bucket: TokenBucket.per_window(10, 60_000, :millisecond)
+        )
 
-      assert {:error, :client_rate_limit_exceeded} =
+      socket1 = track_times(socket1, 10)
+
+      assert {:error, :presence_rate_limit_exceeded} =
                PresenceHandler.handle(%{"event" => "track", "payload" => %{"call" => random_string()}}, socket1)
 
       # socket2 should still work (independent limit)
@@ -876,17 +1063,12 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
 
       socket = socket_fixture(updated_tenant, topic, random_string(), private?: false)
 
-      assert %{max_calls: 3} = socket.assigns.presence_client_rate_limit
+      config = Application.get_env(:realtime, :client_presence_rate_limit)
+      assert bucket_limits(socket.assigns.presence_client_bucket) == window_limits(3, config[:window_ms])
 
-      socket =
-        Enum.reduce(1..3, socket, fn _, acc_socket ->
-          {:ok, updated_socket, _} =
-            PresenceHandler.handle(%{"event" => "track", "payload" => %{"call" => random_string()}}, acc_socket)
+      socket = track_times(socket, 3)
 
-          updated_socket
-        end)
-
-      assert {:error, :client_rate_limit_exceeded} =
+      assert {:error, :presence_rate_limit_exceeded} =
                PresenceHandler.handle(%{"event" => "track", "payload" => %{"call" => random_string()}}, socket)
     end
 
@@ -895,12 +1077,10 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
       assert is_nil(tenant.client_presence_window_ms)
 
       config = Application.get_env(:realtime, :client_presence_rate_limit)
-      expected_max_calls = config[:max_calls]
-      expected_window_ms = config[:window_ms]
       socket = socket_fixture(tenant, topic, random_string(), private?: false)
 
-      assert %{max_calls: ^expected_max_calls, window_ms: ^expected_window_ms} =
-               socket.assigns.presence_client_rate_limit
+      assert bucket_limits(socket.assigns.presence_client_bucket) ==
+               window_limits(config[:max_calls], config[:window_ms])
     end
 
     test "tenant override for client_presence_window_ms is applied", %{tenant: tenant, topic: topic} do
@@ -911,10 +1091,11 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
 
       socket = socket_fixture(updated_tenant, topic, random_string(), private?: false)
 
-      assert %{window_ms: 5_000} = socket.assigns.presence_client_rate_limit
+      config = Application.get_env(:realtime, :client_presence_rate_limit)
+      assert bucket_limits(socket.assigns.presence_client_bucket) == window_limits(config[:max_calls], 5_000)
     end
 
-    test "tenant override for client_presence_window_ms respects the window", %{tenant: tenant, topic: topic} do
+    test "the bucket is full again after client_presence_window_ms", %{tenant: tenant, topic: topic} do
       {:ok, updated_tenant} =
         Realtime.Api.update_tenant_by_external_id(tenant.external_id, %{
           max_client_presence_events_per_window: 3,
@@ -925,60 +1106,35 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
 
       socket = socket_fixture(updated_tenant, topic, random_string(), private?: false)
 
-      assert %{max_calls: 3, window_ms: 100} = socket.assigns.presence_client_rate_limit
+      assert bucket_limits(socket.assigns.presence_client_bucket) == window_limits(3, 100)
 
-      socket =
-        Enum.reduce(1..3, socket, fn _, acc_socket ->
-          {:ok, updated_socket, _} =
-            PresenceHandler.handle(%{"event" => "track", "payload" => %{"call" => random_string()}}, acc_socket)
+      socket = track_times(socket, 3)
 
-          updated_socket
-        end)
-
-      assert {:error, :client_rate_limit_exceeded} =
+      assert {:error, :presence_rate_limit_exceeded} =
                PresenceHandler.handle(%{"event" => "track", "payload" => %{"call" => random_string()}}, socket)
 
       Process.sleep(101)
 
-      assert {:ok, _socket, _} =
-               PresenceHandler.handle(%{"event" => "track", "payload" => %{"call" => random_string()}}, socket)
-    end
+      socket = track_times(socket, 3)
 
-    test "rate limit resets after window expires", %{tenant: tenant, topic: topic} do
-      # Create socket with a very short window (100ms)
-      socket = socket_fixture(tenant, topic, random_string(), private?: false)
-
-      # Override the window to be very short for testing
-      short_window_config = %{
-        max_calls: 3,
-        window_ms: 100,
-        counter: 0,
-        reset_at: nil
-      }
-
-      socket = %{socket | assigns: Map.put(socket.assigns, :presence_client_rate_limit, short_window_config)}
-
-      # Make 3 calls (at limit)
-      socket =
-        Enum.reduce(1..3, socket, fn _, acc_socket ->
-          {:ok, updated_socket, _} =
-            PresenceHandler.handle(%{"event" => "track", "payload" => %{"call" => random_string()}}, acc_socket)
-
-          updated_socket
-        end)
-
-      # 4th call should fail
-      assert {:error, :client_rate_limit_exceeded} =
-               PresenceHandler.handle(%{"event" => "track", "payload" => %{"call" => random_string()}}, socket)
-
-      # Wait for window to expire
-      Process.sleep(101)
-
-      # Should be able to call again after window reset
-      assert {:ok, _socket, _} =
+      assert {:error, :presence_rate_limit_exceeded} =
                PresenceHandler.handle(%{"event" => "track", "payload" => %{"call" => random_string()}}, socket)
     end
   end
+
+  defp track_times(socket, times) do
+    Enum.reduce(1..times, socket, fn _, acc_socket ->
+      assert {:ok, updated_socket, _} =
+               PresenceHandler.handle(%{"event" => "track", "payload" => %{"call" => random_string()}}, acc_socket)
+
+      updated_socket
+    end)
+  end
+
+  defp bucket_limits(%TokenBucket{interval: interval, tolerance: tolerance}), do: {interval, tolerance}
+
+  defp window_limits(max_calls, window_ms),
+    do: bucket_limits(TokenBucket.per_window(max_calls, window_ms, :millisecond))
 
   # Guard-clause and per-client rate-limiting tests only inspect the socket struct, so they
   # need a tenant struct but neither a migrated database nor a live Connect. Skip that setup.
@@ -992,8 +1148,6 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
 
   defp initiate_tenant(context) do
     tenant = TestTenantDb.checkout_tenant(run_migrations: true)
-    # Warm cache to avoid Cachex and Ecto.Sandbox ownership issues
-    Realtime.Tenants.Cache.update_cache(tenant)
 
     {:ok, db_conn} = Connect.lookup_or_start_connection(tenant.external_id)
     assert Connect.ready?(tenant.external_id)
@@ -1014,6 +1168,7 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
     private? = Keyword.get(opts, :private?, true)
     enabled? = Keyword.get(opts, :enabled?, true)
     log_level = Keyword.get(opts, :log_level, :error)
+    presence_join_started_at = Keyword.get(opts, :presence_join_started_at)
 
     claims = %{sub: random_string(), role: "authenticated", exp: Joken.current_time() + 1_000}
     signer = Joken.Signer.create("HS256", "secret")
@@ -1026,7 +1181,8 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
         jwt: jwt,
         claims: claims,
         headers: [{"header-1", "value-1"}],
-        role: claims.role
+        role: claims.role,
+        tenant_region: Realtime.Telemetry.tenant_region(tenant)
       })
 
     tenant_topic = Tenants.tenant_topic(tenant.external_id, topic)
@@ -1036,33 +1192,8 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
 
     RateCounter.new(rate)
 
-    client_rate_limit_override = Keyword.get(opts, :client_rate_limit)
-
-    client_rate_limit =
-      if client_rate_limit_override do
-        client_rate_limit_override
-      else
-        config = Application.get_env(:realtime, :client_presence_rate_limit, max_calls: 10, window_ms: 60_000)
-
-        max_calls =
-          case tenant.max_client_presence_events_per_window do
-            value when is_integer(value) and value > 0 -> value
-            _ -> config[:max_calls]
-          end
-
-        window_ms =
-          case tenant.client_presence_window_ms do
-            value when is_integer(value) and value > 0 -> value
-            _ -> config[:window_ms]
-          end
-
-        %{
-          max_calls: max_calls,
-          window_ms: window_ms,
-          counter: 0,
-          reset_at: nil
-        }
-      end
+    client_bucket =
+      Keyword.get_lazy(opts, :client_bucket, fn -> PresenceHandler.join_rate_limits(tenant).presence_client_bucket end)
 
     %Phoenix.Socket{
       joined: true,
@@ -1075,15 +1206,28 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
         policies: policies,
         authorization_context: authorization_context,
         presence_rate_counter: rate,
-        presence_client_rate_limit: client_rate_limit,
+        presence_client_bucket: client_bucket,
         private?: private?,
         presence_key: presence_key,
         presence_enabled?: enabled?,
+        presence_join_started_at: presence_join_started_at,
         log_level: log_level,
         channel_name: topic,
-        tenant: tenant.external_id
+        tenant: tenant.external_id,
+        tenant_region: Realtime.Telemetry.tenant_region(tenant)
       }
     }
+  end
+
+  defp attach_duration do
+    id = {__MODULE__, make_ref()}
+    :telemetry.attach(id, [:realtime, :presence, :track, :duration], &__MODULE__.handle_duration/4, self())
+    on_exit(fn -> :telemetry.detach(id) end)
+  end
+
+  # Handlers run in the emitting process, so only the test's own calls are forwarded.
+  def handle_duration(_event, measures, metadata, pid) do
+    if self() == pid, do: send(pid, {:duration, measures, metadata})
   end
 
   def handle_telemetry(event, measures, metadata, %{pid: pid, tenant: tenant}) do
