@@ -4,7 +4,7 @@ defmodule Realtime.MixProject do
   def project do
     [
       app: :realtime,
-      version: "2.149.2",
+      version: "2.192.3",
       elixir: "~> 1.19",
       elixirc_paths: elixirc_paths(Mix.env()),
       compilers: [:phoenix_live_view] ++ Mix.compilers(),
@@ -16,9 +16,7 @@ defmodule Realtime.MixProject do
       test_coverage: [tool: ExCoveralls],
       hex: [
         # Can be overridden via `HEX_COOLDOWN=0d` should you want to, see DEVELOPERS.md#dependency-cooldown
-        cooldown: "7d",
-        # These are all cowlib, have no released fixes as of now but also shouldn't impact us.
-        ignore_advisories: ["CVE-2026-43969", "CVE-2026-43966", "CVE-2026-43971"]
+        cooldown: "7d"
       ],
       releases: [
         realtime: [
@@ -28,6 +26,21 @@ defmodule Realtime.MixProject do
             opentelemetry: :temporary
           ]
         ]
+      ]
+    ]
+  end
+
+  def cli do
+    [
+      preferred_envs: [
+        coveralls: :test,
+        "coveralls.detail": :test,
+        "coveralls.post": :test,
+        "coveralls.html": :test,
+        "coveralls.lcov": :test,
+        "coveralls.json": :test,
+        "coveralls.xml": :test,
+        "coveralls.github": :test
       ]
     ]
   end
@@ -80,14 +93,13 @@ defmodule Realtime.MixProject do
       {:telemetry_poller, "~> 1.0"},
       {:gettext, "~> 1.0"},
       {:jason, "~> 1.3"},
+      {:gen_stage, "~> 1.3"},
       {:plug_cowboy, "~> 2.8"},
       {:libcluster, "~> 3.3"},
       {:libcluster_postgres, "~> 0.2"},
       {:uuid, "~> 1.1"},
       {:prom_ex, "~> 1.10"},
-      # `peep` 4.4.0 doesn't seem backwards compatible for us, tests fail not knowing a struct we use:  `Peep.Persistent`
-      # likely, as it's a record now: https://github.com/rkallos/peep/pull/64/changes#diff-e4d3a94d15db756ca760129d7f80f6794e0a0b3b3967591fc42537f348526b6c
-      {:peep, "~> 4.3.1"},
+      {:peep, "~> 6.0", override: true},
       {:joken, "~> 2.6"},
       {:nimble_zta, "~> 0.1"},
       {:ex_json_schema, "~> 0.11"},
@@ -96,7 +108,8 @@ defmodule Realtime.MixProject do
       {:logflare_logger_backend, "~> 0.11"},
       {:syn, "~> 3.3"},
       {:forum, path: "./forum"},
-      {:sql_logex, path: "./sql_logex"},
+      {:policy_eval, path: "./policy_eval"},
+      {:rollcall, path: "./rollcall"},
       {:cachex, "~> 4.0"},
       {:open_api_spex, "~> 3.16"},
       {:corsica, "~> 2.0"},
@@ -107,7 +120,7 @@ defmodule Realtime.MixProject do
       {:opentelemetry_phoenix, "~> 2.0"},
       {:opentelemetry_cowboy, "~> 1.0"},
       {:opentelemetry_ecto, "~> 1.2"},
-      {:gen_rpc, git: "https://github.com/emqx/gen_rpc.git", tag: "3.6.1"},
+      {:gen_rpc, git: "https://github.com/emqx/gen_rpc.git", tag: "4.0.5"},
       # gen_rpc uses a git dependency
       {:snabbkaffe, "~> 1.0", override: true},
       {:req, "~> 0.7.4"},

@@ -12,6 +12,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionManager do
   alias Realtime.Helpers
   alias Realtime.GenRpc
   alias Realtime.Telemetry
+  alias Realtime.Tenants.Connect
 
   alias Rls.Subscriptions
 
@@ -24,11 +25,13 @@ defmodule Extensions.PostgresCdcRls.SubscriptionManager do
   @statement_timeout :timer.seconds(10)
   @subs_pool_statement_timeout :timer.seconds(5)
   @subs_pool_queue_target :timer.seconds(2)
+  @connect_topic_prefix Connect.syn_topic_prefix()
 
   defmodule State do
     @moduledoc false
     defstruct [
       :id,
+      :tenant_metadata,
       :publication,
       :subscribers_pids_table,
       :subscribers_nodes_table,
@@ -44,6 +47,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionManager do
 
     @type t :: %__MODULE__{
             id: String.t(),
+            tenant_metadata: Realtime.Telemetry.tenant_metadata(),
             publication: String.t(),
             subscribers_pids_table: :ets.tid(),
             subscribers_nodes_table: :ets.tid(),
@@ -71,6 +75,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionManager do
   @impl true
   def init(args) do
     %{"id" => id} = args
+    Process.set_label({__MODULE__, id})
     Logger.metadata(external_id: id, project: id)
     {:ok, nil, {:continue, {:connect, args}}}
   end
@@ -114,6 +119,9 @@ defmodule Extensions.PostgresCdcRls.SubscriptionManager do
           readopt_monitors(subscribers_pids_table)
       end
 
+      # Best effort: continue anyway if migrations haven't finished
+      Connect.await_migrations(tenant)
+
       Rls.update_meta(id, self(), conn_pub)
 
       check_region_interval = Map.get(args, :check_region_interval, rebalance_check_interval_in_ms())
@@ -122,6 +130,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionManager do
       state =
         %State{
           id: id,
+          tenant_metadata: Telemetry.tenant_metadata(tenant),
           conn: conn,
           publication: publication,
           subscribers_pids_table: subscribers_pids_table,
@@ -180,7 +189,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionManager do
 
           :ets.delete_all_objects(state.subscribers_pids_table)
           :ets.delete_all_objects(state.subscribers_nodes_table)
-          Phoenix.PubSub.broadcast(Realtime.PubSub, "realtime:postgres:" <> state.id, :postgres_subscribe)
+          Phoenix.PubSub.broadcast(Realtime.PubSub, Realtime.Syn.PostgresCdc.down_topic(state.id), :postgres_subscribe)
 
           new_oids
 
@@ -229,6 +238,13 @@ defmodule Extensions.PostgresCdcRls.SubscriptionManager do
         q
       else
         {ids, q1} = Helpers.queue_take(q, @max_delete_records)
+
+        # A :noconnection :DOWN queues the ids of a subscriber that may still be alive. When its
+        # node reconnects, the channel subscribes again with the same ids, and {:subscribed} puts
+        # them back in the nodes table. Skip those ids, or the delete drops the rows that the
+        # resubscribe just wrote. The nodes table already records the resubscribe, so checking it
+        # here avoids a scan of the queue on every subscribe.
+        ids = Enum.reject(ids, &:ets.member(state.subscribers_nodes_table, &1))
         Logger.debug("delete sub id #{inspect(ids)}")
 
         case Subscriptions.delete_multi(state.conn, ids) do
@@ -255,7 +271,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionManager do
     Realtime.Telemetry.execute(
       [:realtime, :subscriptions, :manager, :subscribers],
       %{count: subscribers},
-      %{tenant: state.id}
+      state.tenant_metadata
     )
 
     ts_new =
@@ -280,6 +296,9 @@ defmodule Extensions.PostgresCdcRls.SubscriptionManager do
 
     case Rebalancer.check(previous_nodes_set, current_nodes_set, state.id) do
       :ok ->
+        {:noreply, state}
+
+      :retry ->
         # Let's check again in the future
         send_region_check_message(state.check_region_interval)
         {:noreply, state}
@@ -293,7 +312,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionManager do
 
   def handle_info(
         :check_active_pids,
-        %State{check_active_pids_ref: ref, delete_queue: delete_queue, id: id} = state
+        %State{check_active_pids_ref: ref, delete_queue: delete_queue} = state
       ) do
     Helpers.cancel_timer(ref)
 
@@ -301,7 +320,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionManager do
       state.subscribers_pids_table
       |> subscribers_by_node()
       |> not_alive_pids_dist()
-      |> pop_not_alive_pids(state.subscribers_pids_table, state.subscribers_nodes_table, id)
+      |> pop_not_alive_pids(state.subscribers_pids_table, state.subscribers_nodes_table, state.tenant_metadata)
 
     new_delete_queue =
       if Enum.empty?(ids) do
@@ -318,6 +337,9 @@ defmodule Extensions.PostgresCdcRls.SubscriptionManager do
 
     {:noreply, %{state | check_active_pids_ref: check_active_pids(), delete_queue: new_delete_queue}}
   end
+
+  # Drop connect:<tenant> broadcasts still in the mailbox after Connect.await_migrations/2 unsubscribes
+  def handle_info(%Phoenix.Socket.Broadcast{topic: @connect_topic_prefix <> _}, state), do: {:noreply, state}
 
   def handle_info(msg, state) do
     log_error("UnhandledProcessMessage", msg)
@@ -350,15 +372,15 @@ defmodule Extensions.PostgresCdcRls.SubscriptionManager do
     end)
   end
 
-  @spec pop_not_alive_pids([pid()], :ets.tid(), :ets.tid(), binary()) :: [Ecto.UUID.t()]
-  def pop_not_alive_pids(pids, subscribers_pids_table, subscribers_nodes_table, tenant_id) do
+  @spec pop_not_alive_pids([pid()], :ets.tid(), :ets.tid(), Telemetry.tenant_metadata()) :: [Ecto.UUID.t()]
+  def pop_not_alive_pids(pids, subscribers_pids_table, subscribers_nodes_table, tenant_metadata) do
     Enum.reduce(pids, [], fn pid, acc ->
       case :ets.lookup(subscribers_pids_table, pid) do
         [] ->
           Telemetry.execute(
             [:realtime, :subscriptions, :manager, :dead_pid],
             %{quantity: 1},
-            %{tenant: tenant_id, reason: :not_found}
+            Map.put(tenant_metadata, :reason, :not_found)
           )
 
           acc
@@ -368,7 +390,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionManager do
             Telemetry.execute(
               [:realtime, :subscriptions, :manager, :dead_pid],
               %{quantity: 1},
-              %{tenant: tenant_id, reason: :phantom}
+              Map.put(tenant_metadata, :reason, :phantom)
             )
 
             :ets.delete(subscribers_pids_table, pid)

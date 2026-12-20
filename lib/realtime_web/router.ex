@@ -3,7 +3,7 @@ defmodule RealtimeWeb.Router do
 
   require Logger
 
-  import RealtimeWeb.ChannelsAuthorization, only: [authorize: 3]
+  alias RealtimeWeb.JwtVerification
 
   pipeline :browser do
     plug(:accepts, ["html"])
@@ -103,6 +103,20 @@ defmodule RealtimeWeb.Router do
     get("/ping", PingController, :ping)
   end
 
+  # Pipelines only run once a route matches, so :open_cors never sees the browser's OPTIONS preflight
+  @preflight [
+    origins: "*",
+    allow_methods: ["POST"],
+    allow_headers: :all,
+    max_age: 600,
+    passthrough_non_cors_requests: true
+  ]
+
+  scope "/api" do
+    options("/broadcast", Corsica, @preflight)
+    options("/broadcast/:topic/events/:event", Corsica, @preflight)
+  end
+
   scope "/api", RealtimeWeb do
     pipe_through([:open_cors, :tenant_api, :secure_tenant_api])
 
@@ -167,7 +181,7 @@ defmodule RealtimeWeb.Router do
 
   defp authorize_any(token, secrets) do
     Enum.find_value(secrets, {:error, :unauthorized}, fn secret ->
-      case authorize(token, secret, nil) do
+      case JwtVerification.verify(token, secret, nil) do
         {:ok, claims} -> {:ok, claims}
         _ -> nil
       end
@@ -178,7 +192,7 @@ defmodule RealtimeWeb.Router do
     case Application.fetch_env!(:realtime, :dashboard_auth) do
       :zta ->
         {conn, user} = NimbleZTA.Cloudflare.authenticate(Realtime.ZTA, conn)
-        if user, do: conn, else: conn |> send_resp(403, "") |> halt()
+        if user && valid_zta_claims?(conn), do: conn, else: conn |> send_resp(403, "") |> halt()
 
       :basic_auth ->
         {user, password} = Application.fetch_env!(:realtime, :dashboard_credentials)
@@ -188,6 +202,20 @@ defmodule RealtimeWeb.Router do
     :exit, reason ->
       Logger.error("ZTA authentication failed: #{inspect(reason)}")
       conn |> send_resp(503, "") |> halt()
+  end
+
+  # NimbleZTA verified this header token but checks only its signature and issuer. Without the audience
+  # check, a token issued for any other Access application of the same team would open the dashboard,
+  # and NimbleZTA does not reject expired tokens either.
+  defp valid_zta_claims?(conn) do
+    audiences = Application.fetch_env!(:realtime, :dashboard_zta_audiences)
+
+    with [token] <- get_req_header(conn, "cf-access-jwt-assertion"),
+         {:ok, %{"aud" => aud, "exp" => exp}} when is_integer(exp) <- Joken.peek_claims(token) do
+      exp > System.os_time(:second) and Enum.any?(List.wrap(aud), &(&1 in audiences))
+    else
+      _ -> false
+    end
   end
 
   defp set_span_request_id(conn, _) do

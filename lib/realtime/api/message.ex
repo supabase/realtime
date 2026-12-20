@@ -13,11 +13,12 @@ defmodule Realtime.Api.Message do
   schema "messages" do
     field(:topic, :string)
     field(:extension, Ecto.Enum, values: [:broadcast, :presence, :persistence])
-    field(:payload, :map)
+    field(:payload, Realtime.Api.JsonPayload)
     field(:binary_payload, :binary)
     field(:event, :string)
     field(:private, :boolean)
     field(:skip_broadcast, :boolean)
+    field(:expires_at, :naive_datetime_usec)
 
     timestamps()
   end
@@ -32,6 +33,7 @@ defmodule Realtime.Api.Message do
       :event,
       :private,
       :skip_broadcast,
+      :expires_at,
       :inserted_at,
       :updated_at
     ])

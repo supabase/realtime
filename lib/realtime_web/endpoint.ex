@@ -41,7 +41,10 @@ defmodule RealtimeWeb.Endpoint do
       ]
     ]
 
-  socket "/live", Phoenix.LiveView.Socket, websocket: [connect_info: [session: @session_options]]
+  # The LiveView socket accepts unauthenticated connections, so keep frames small:
+  # a decoded JSON message can need many times its size in memory (CVE-2026-121807).
+  socket "/live", Phoenix.LiveView.Socket,
+    websocket: [connect_info: [session: @session_options], max_frame_size: 65_536]
 
   # Serve at "/" the static files from "priv/static" directory.
   #
@@ -67,7 +70,9 @@ defmodule RealtimeWeb.Endpoint do
     param_key: "request_logger",
     cookie_key: "request_logger"
 
-  plug BaggageRequestId, baggage_key: BaggageRequestId.baggage_key()
+  # No baggage_key option, because plug options are evaluated when this module compiles, before
+  # config/runtime.exs reads REQUEST_ID_BAGGAGE_KEY. The plug reads the key on each request instead.
+  plug BaggageRequestId
 
   plug Plug.Telemetry,
     event_prefix: [:phoenix, :endpoint],
@@ -88,7 +93,7 @@ defmodule RealtimeWeb.Endpoint do
   def log_level(_), do: :info
 
   plug Plug.Parsers,
-    parsers: [:urlencoded, :multipart, :json, RealtimeWeb.Plugs.Parsers.OctetStream],
+    parsers: [:urlencoded, :multipart, RealtimeWeb.Plugs.Parsers.JSON, RealtimeWeb.Plugs.Parsers.OctetStream],
     pass: ["*/*"],
     json_decoder: Phoenix.json_library()
 
