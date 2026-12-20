@@ -582,6 +582,56 @@ defmodule Extensions.PostgresCdcRlsTest do
       assert {:error, "Too many database timeouts"} =
                PostgresCdcRls.handle_after_connect({pid, pid}, postgres_extension, pg_change_params, external_id)
     end
+
+    test "rpc errors count towards the subscription error rate limit", %{tenant: tenant, node: node} do
+      %Tenant{extensions: extensions, external_id: external_id} = tenant
+      postgres_extension = PostgresCdc.filter_settings("postgres_cdc_rls", extensions)
+
+      pg_change_params = pubsub_subscribe(external_id)
+      pid = :erpc.call(node, :erlang, :self, [])
+
+      expect(Realtime.GenRpc, :call, 6, fn _node, _mod, :create_subscription, _args, _opts ->
+        {:error, :rpc_error, :timeout}
+      end)
+
+      for _ <- 1..6 do
+        assert {:error, :rpc_error, :timeout} =
+                 PostgresCdcRls.handle_after_connect({pid, pid}, postgres_extension, pg_change_params, external_id)
+      end
+
+      rate = Realtime.Tenants.subscription_errors_per_second_rate(external_id, 4)
+
+      assert {:ok, %RateCounter{id: {:channel, :subscription_errors, ^external_id}, sum: 6, limit: %{triggered: true}}} =
+               RateCounterHelper.tick!(rate)
+
+      # It won't even be called now
+      reject(&Realtime.GenRpc.call/5)
+
+      assert {:error, "Too many database timeouts"} =
+               PostgresCdcRls.handle_after_connect({pid, pid}, postgres_extension, pg_change_params, external_id)
+    end
+
+    test "other rpc errors do not count towards the subscription error rate limit", %{tenant: tenant, node: node} do
+      %Tenant{extensions: extensions, external_id: external_id} = tenant
+      postgres_extension = PostgresCdc.filter_settings("postgres_cdc_rls", extensions)
+
+      pg_change_params = pubsub_subscribe(external_id)
+      pid = :erpc.call(node, :erlang, :self, [])
+
+      expect(Realtime.GenRpc, :call, 6, fn _node, _mod, :create_subscription, _args, _opts ->
+        {:error, :rpc_error, :badnode}
+      end)
+
+      for _ <- 1..6 do
+        assert {:error, :rpc_error, :badnode} =
+                 PostgresCdcRls.handle_after_connect({pid, pid}, postgres_extension, pg_change_params, external_id)
+      end
+
+      rate = Realtime.Tenants.subscription_errors_per_second_rate(external_id, 4)
+
+      assert {:ok, %RateCounter{id: {:channel, :subscription_errors, ^external_id}, sum: 0, limit: %{triggered: false}}} =
+               RateCounterHelper.tick!(rate)
+    end
   end
 
   defp integration(_) do

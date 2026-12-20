@@ -71,6 +71,10 @@ defmodule Extensions.PostgresCdcRls do
           GenCounter.add(rate_counter.id)
           {:error, @database_timeout_reason}
 
+        {:error, :rpc_error, :timeout} = error ->
+          GenCounter.add(rate_counter.id)
+          error
+
         response ->
           response
       end
