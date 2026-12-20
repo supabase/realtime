@@ -44,12 +44,13 @@ defmodule Realtime.Monitoring.Prometheus do
   defp format_distribution(name, tags, buckets, cache) do
     has_labels? = not Enum.empty?(tags)
 
-    buckets_as_floats =
-      Map.drop(buckets, [:sum, :infinity])
-      |> Enum.map(fn {bucket_string, count} -> {String.to_float(bucket_string), count} end)
+    # Since peep 6.0.0 the bucket upper bounds are floats, not strings.
+    sorted_buckets =
+      buckets
+      |> Map.drop([:sum, :infinity])
       |> Enum.sort()
 
-    {prefix_sums, count} = prefix_sums(buckets_as_floats)
+    {prefix_sums, count} = prefix_sums(sorted_buckets)
 
     {labels_done, bucket_partial} =
       if has_labels? do

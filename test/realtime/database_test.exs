@@ -87,6 +87,25 @@ defmodule Realtime.DatabaseTest do
     test "counts only the client backends holding a connection slot", %{tenant: tenant} do
       {:ok, conn} = Database.connect(tenant, "realtime_test", :stop)
 
+      # The count of client backends can change between our query and the check's query.
+      # Each attempt counts again.
+      #
+      # The cause is the container healthcheck. It runs pg_isready, which holds one client
+      # backend for about 3 ms. The Docker backend runs it every 2 seconds. A multigres cluster
+      # runs it every 5 seconds, and runs a second pg_isready about every 7 seconds. When a probe
+      # starts or ends between the two counts, the numbers differ by one. Two probes can
+      # overlap, so the difference can be two.
+      #
+      # A loop of this check gave 1 mismatch in 10,922 checks on the Docker backend and 2 in
+      # 22,370 on multigres. The check reported one more available connection each time.
+      # The digest listed this failure only on multigres. The reason is not known.
+      #
+      # A filter on the application name does not remove the probes. A connection has an empty
+      # application name until its startup packet is processed.
+      assert_eventually check_reports_available_connections?(tenant, conn)
+    end
+
+    defp check_reports_available_connections?(tenant, conn) do
       %{rows: [[available_connections]]} =
         Postgrex.query!(
           conn,
@@ -99,9 +118,12 @@ defmodule Realtime.DatabaseTest do
           []
         )
 
-      assert capture_log(fn ->
-               assert {:error, :tenant_db_too_many_connections} = Database.check_tenant_connection(tenant)
-             end) =~ "Only #{available_connections} available connections"
+      log =
+        capture_log(fn ->
+          assert {:error, :tenant_db_too_many_connections} = Database.check_tenant_connection(tenant)
+        end)
+
+      log =~ "Only #{available_connections} available connections"
     end
 
     @tag db_pool: 3
@@ -232,15 +254,35 @@ defmodule Realtime.DatabaseTest do
                      Database.transaction(
                        db_conn,
                        fn conn -> Postgrex.query!(conn, "SELECT pg_sleep(11)", []) end,
-                       [timeout: 15000],
+                       [timeout: 15_000],
                        external_id: "123",
                        project: "123"
                      )
                    end)
-                   |> Task.await(20000)
+                   |> Task.await(20_000)
         end)
 
       assert log =~ "project=123 external_id=123 [error] ErrorExecutingTransaction"
+    end
+
+    @tag db_pool: 1
+    test "queue: false connection errors log at warning, not error", %{db_conn: db_conn} do
+      TestHelpers.hold_connections!(db_conn)
+
+      log =
+        capture_log(fn ->
+          assert {:error, %DBConnection.ConnectionError{}} =
+                   Database.transaction(
+                     db_conn,
+                     fn conn -> Postgrex.query!(conn, "SELECT 1", []) end,
+                     [queue: false],
+                     external_id: "123",
+                     project: "123"
+                   )
+        end)
+
+      assert log =~ "project=123 external_id=123 [warning] ErrorExecutingTransaction"
+      refute log =~ "[error] ErrorExecutingTransaction"
     end
 
     test "handles exit signals in transactions", %{db_conn: db_conn} do
@@ -291,11 +333,11 @@ defmodule Realtime.DatabaseTest do
     test "with telemetry event defined, emits telemetry event with tenant_id", %{db_conn: db_conn} do
       event = [:realtime, :database, :transaction]
       tenant_id = random_string()
-      opts = [telemetry: event, tenant_id: tenant_id]
+      opts = [telemetry: event, tenant_id: tenant_id, tenant_region: "us-east-1"]
 
       Database.transaction(db_conn, fn conn -> Postgrex.query!(conn, "SELECT pg_sleep(0.1)", []) end, opts)
 
-      assert_receive {^event, %{latency: latency}, %{tenant: ^tenant_id}}
+      assert_receive {^event, %{latency: latency}, %{tenant: ^tenant_id, tenant_region: "us-east-1"}}
       assert latency > 100
     end
   end
@@ -328,8 +370,18 @@ defmodule Realtime.DatabaseTest do
       assert {:ok, _} =
                Database.query(db_conn, "SELECT pg_sleep(0.1)", [], telemetry: event, tenant_id: tenant_id)
 
-      assert_receive {^event, %{latency: latency}, %{tenant: ^tenant_id}}
+      assert_receive {^event, %{latency: latency}, %{tenant: ^tenant_id, tenant_region: "unknown"}}
       assert latency >= 100
+    end
+
+    test "with telemetry event defined, emits telemetry event with tenant_region", %{db_conn: db_conn} do
+      event = [:realtime, :database, :transaction]
+      tenant_id = random_string()
+      opts = [telemetry: event, tenant_id: tenant_id, tenant_region: "us-east-1"]
+
+      assert {:ok, _} = Database.query(db_conn, "SELECT 1", [], opts)
+
+      assert_receive {^event, %{latency: _}, %{tenant: ^tenant_id, tenant_region: "us-east-1"}}
     end
 
     test "with telemetry event defined, emits telemetry event without tenant_id", %{db_conn: db_conn} do

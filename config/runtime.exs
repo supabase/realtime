@@ -8,10 +8,23 @@ api_jwt_secret =
 
 api_token_blocklist = Env.get_list("API_TOKEN_BLOCKLIST", [])
 app_name = System.get_env("APP_NAME", "")
+broadcast_persistence_flush_interval_ms = Env.get_integer("BROADCAST_PERSISTENCE_FLUSH_INTERVAL_MS", 10)
 broadcast_pool_size = Env.get_integer("BROADCAST_POOL_SIZE", 10)
+broadcast_replay_max_messages = Env.get_integer("BROADCAST_REPLAY_MAX_MESSAGES", 100)
 channel_error_backoff_ms = Env.get_integer("CHANNEL_ERROR_BACKOFF_MS", to_timeout(second: 5))
+client_broadcasts_burst = Env.get_integer("CLIENT_BROADCASTS_BURST", 1_000)
+client_broadcasts_per_second = Env.get_integer("CLIENT_BROADCASTS_PER_SECOND", 100)
+client_joins_per_second = Env.get_integer("CLIENT_JOINS_PER_SECOND", 1)
+
+client_persisted_broadcasts_burst =
+  Env.get_integer("CLIENT_PERSISTED_BROADCASTS_BURST", max(div(client_broadcasts_burst, 2), 1))
+
+client_persisted_broadcasts_per_second =
+  Env.get_integer("CLIENT_PERSISTED_BROADCASTS_PER_SECOND", max(div(client_broadcasts_per_second, 2), 1))
+
 client_presence_max_calls = Env.get_integer("CLIENT_PRESENCE_MAX_CALLS", 5)
 client_presence_window_ms = Env.get_integer("CLIENT_PRESENCE_WINDOW_MS", 30_000)
+presence_key_max_bytes = Env.get_integer("PRESENCE_KEY_MAX_BYTES", 1024)
 access_token_throttle_ms = Env.get_integer("ACCESS_TOKEN_THROTTLE_MS", to_timeout(second: 10))
 connect_error_backoff_ms = Env.get_integer("CONNECT_ERROR_BACKOFF_MS", to_timeout(second: 2))
 connect_partition_slots = Env.get_integer("CONNECT_PARTITION_SLOTS", System.schedulers_online() * 2)
@@ -37,7 +50,7 @@ db_ssl = Env.get_boolean("DB_SSL", false)
 db_ssl_ca_cert = System.get_env("DB_SSL_CA_CERT")
 db_user = System.get_env("DB_USER", "supabase_admin")
 disable_healthcheck_logging = Env.get_boolean("DISABLE_HEALTHCHECK_LOGGING", false)
-dns_nodes = System.get_env("DNS_NODES")
+dns_nodes = Env.get_non_empty_binary("DNS_NODES")
 gen_rpc_compress = Env.get_integer("GEN_RPC_COMPRESS", 0)
 gen_rpc_compression_threshold_in_bytes = Env.get_integer("GEN_RPC_COMPRESSION_THRESHOLD_IN_BYTES", 1000)
 gen_rpc_connect_timeout_in_ms = Env.get_integer("GEN_RPC_CONNECT_TIMEOUT_IN_MS", 10_000)
@@ -50,6 +63,17 @@ gen_rpc_socket_recbuf = Env.get_integer("GEN_RPC_SOCKET_RECEIVE_BUFFER")
 gen_rpc_socket_sndbuf = Env.get_integer("GEN_RPC_SOCKET_SEND_BUFFER")
 gen_rpc_ssl_client_port = Env.get_integer("GEN_RPC_SSL_CLIENT_PORT", 6369)
 gen_rpc_ssl_server_port = Env.get_integer("GEN_RPC_SSL_SERVER_PORT")
+
+# TLS versions gen_rpc's SSL driver accepts, e.g. "tlsv1.3"; unset leaves OTP's default.
+gen_rpc_ssl_versions =
+  "GEN_RPC_SSL_VERSIONS"
+  |> Env.get_list([])
+  |> Enum.reject(&(&1 == ""))
+  |> Enum.map(fn
+    "tlsv1.3" -> :"tlsv1.3"
+    "tlsv1.2" -> :"tlsv1.2"
+    other -> raise ArgumentError, "env GEN_RPC_SSL_VERSIONS expected tlsv1.2 or tlsv1.3, got #{inspect(other)}"
+  end)
 
 gen_rpc_default_port = 5369
 gen_rpc_dev_port_range = gen_rpc_default_port..(gen_rpc_default_port + 99)
@@ -94,14 +118,29 @@ janitor_run_after_in_ms = Env.get_integer("JANITOR_RUN_AFTER_IN_MS", to_timeout(
 janitor_schedule_randomize = Env.get_boolean("JANITOR_SCHEDULE_RANDOMIZE", true)
 janitor_schedule_timer_in_ms = Env.get_integer("JANITOR_SCHEDULE_TIMER_IN_MS", to_timeout(hour: 4))
 jwt_claim_validators = System.get_env("JWT_CLAIM_VALIDATORS", "{}")
+jwt_supported_algorithms = RealtimeWeb.JwtVerification.supported_algorithms()
+
+jwt_denied_algorithms =
+  "JWT_DENIED_ALGORITHMS"
+  |> Env.get_list([])
+  |> Enum.reject(&(&1 == ""))
+
+log_burst_limit_enable = Env.get_boolean("LOG_BURST_LIMIT_ENABLE", false)
+log_burst_limit_max_count = Env.get_integer("LOG_BURST_LIMIT_MAX_COUNT", 500)
+log_burst_limit_window_time = Env.get_integer("LOG_BURST_LIMIT_WINDOW_TIME", 1_000)
+log_sync_mode_qlen = Env.get_integer("LOG_SYNC_MODE_QLEN", 6_000)
+log_drop_mode_qlen = Env.get_integer("LOG_DROP_MODE_QLEN", 6_000)
+log_flush_qlen = Env.get_integer("LOG_FLUSH_QLEN", 10_000)
 log_level = System.get_env("LOG_LEVEL", "info") |> String.to_existing_atom()
 log_throttle_janitor_interval_in_ms = Env.get_integer("LOG_THROTTLE_JANITOR_INTERVAL_IN_MS", to_timeout(minute: 10))
 logflare_logger_backend_url = System.get_env("LOGFLARE_LOGGER_BACKEND_URL", "https://api.logflare.app")
 logs_engine = System.get_env("LOGS_ENGINE")
+log_format = System.get_env("LOG_FORMAT")
 max_gen_rpc_clients = Env.get_integer("MAX_GEN_RPC_CLIENTS", 5)
 max_gen_rpc_call_clients = Env.get_integer("MAX_GEN_RPC_CALL_CLIENTS", 1)
 measure_traffic_interval_in_ms = Env.get_integer("MEASURE_TRAFFIC_INTERVAL_IN_MS", to_timeout(second: 10))
 metrics_cleaner_schedule_timer_in_ms = Env.get_integer("METRICS_CLEANER_SCHEDULE_TIMER_IN_MS", to_timeout(minute: 30))
+metrics_storage_tables = Env.get_integer("METRICS_STORAGE_TABLES", System.schedulers_online())
 metrics_pusher_auth = System.get_env("METRICS_PUSHER_AUTH")
 metrics_pusher_compress = Env.get_boolean("METRICS_PUSHER_COMPRESS", true)
 metrics_pusher_enabled = Env.get_boolean("METRICS_PUSHER_ENABLED", false)
@@ -123,6 +162,8 @@ metrics_token_blocklist = Env.get_list("METRICS_TOKEN_BLOCKLIST", [])
 migration_partition_slots = Env.get_integer("MIGRATION_PARTITION_SLOTS", System.schedulers_online() * 2)
 no_channel_timeout_in_ms = Env.get_integer("NO_CHANNEL_TIMEOUT_IN_MS", to_timeout(minute: 10))
 node_balance_uptime_threshold_in_ms = Env.get_integer("NODE_BALANCE_UPTIME_THRESHOLD_IN_MS", to_timeout(minute: 5))
+node_join_budget_burst_seconds = Env.get_integer("NODE_JOIN_BUDGET_BURST_SECONDS", 60)
+node_join_budget_floor = Env.get_integer("NODE_JOIN_BUDGET_FLOOR", 10)
 platform = if System.get_env("AWS_EXECUTION_ENV") == "AWS_ECS_FARGATE", do: :aws
 postgres_cdc_scope_shards = Env.get_integer("POSTGRES_CDC_SCOPE_SHARDS", 5)
 presence_broadcast_period_in_ms = Env.get_integer("PRESENCE_BROADCAST_PERIOD_IN_MS", 1_500)
@@ -130,8 +171,10 @@ presence_permdown_period_in_ms = Env.get_integer("PRESENCE_PERMDOWN_PERIOD_IN_MS
 presence_pool_size = Env.get_integer("PRESENCE_POOL_SIZE", 10)
 presence_usage_poll_rate = Env.get_integer("PRESENCE_USAGE_POLL_RATE_MS", 60_000)
 
-presence_latency_sample_rate =
-  Env.get_float("PRESENCE_LATENCY_SAMPLE_RATE", if(config_env() == :test, do: 1.0, else: 0.0))
+presence_latency_sample_rate = Env.get_float("PRESENCE_LATENCY_SAMPLE_RATE", 0.0)
+
+broadcast_latency_sample_rate =
+  Env.get_float("BROADCAST_LATENCY_SAMPLE_RATE", if(config_env() == :test, do: 1.0, else: 0.0))
 
 prom_poll_rate = Env.get_integer("PROM_POLL_RATE", 5000)
 realtime_ip_version = System.get_env("REALTIME_IP_VERSION")
@@ -142,6 +185,11 @@ request_id_baggage_key = System.get_env("REQUEST_ID_BAGGAGE_KEY", "request-id")
 rpc_timeout = Env.get_integer("RPC_TIMEOUT", to_timeout(second: 30))
 run_janitor = Env.get_boolean("RUN_JANITOR", false)
 slot_name_suffix = System.get_env("SLOT_NAME_SUFFIX")
+socket_kill_delay_ms = Env.get_integer("SOCKET_KILL_DELAY_MS", to_timeout(second: 5))
+
+policy_eval_snapshot_cache_expiration_in_ms =
+  Env.get_integer("POLICY_EVAL_SNAPSHOT_CACHE_EXPIRATION_IN_MS", to_timeout(minute: 5))
+
 tenant_cache_expiration_in_ms = Env.get_integer("TENANT_CACHE_EXPIRATION_IN_MS", to_timeout(second: 30))
 tenant_max_bytes_per_second = Env.get_integer("TENANT_MAX_BYTES_PER_SECOND", 100_000)
 tenant_max_channels_per_client = Env.get_integer("TENANT_MAX_CHANNELS_PER_CLIENT", 100)
@@ -159,6 +207,9 @@ muster_scope_shards = Env.get_integer("MUSTER_SCOPE_SHARDS", 5)
 # SIGTERM grace period must exceed timeout + settle + the rest of shutdown.
 muster_drain_timeout_ms = Env.get_integer("MUSTER_DRAIN_TIMEOUT_MS", :timer.seconds(10))
 muster_drain_settle_ms = Env.get_integer("MUSTER_DRAIN_SETTLE_MS", 7_500)
+# How long shutdown waits after it marks this node as draining (see Realtime.Nodes.mark_draining/1),
+# so every node sees the mark before this node stops its tenant processes. Adds to shutdown time.
+node_drain_settle_ms = Env.get_integer("NODE_DRAIN_SETTLE_MS", :timer.seconds(1))
 websocket_max_heap_size = div(Env.get_integer("WEBSOCKET_MAX_HEAP_SIZE", 50_000_000), :erlang.system_info(:wordsize))
 
 cluster_strategies = Env.get_binary("CLUSTER_STRATEGIES", "POSTGRES")
@@ -185,6 +236,39 @@ ssl_opts =
 
 if !(db_ip_version in [nil, "ipv6", "ipv4"]),
   do: raise("Invalid IP version, please set either ipv6 or ipv4")
+
+if client_joins_per_second < 1 or node_join_budget_floor < 1 or node_join_budget_burst_seconds < 1 do
+  raise "CLIENT_JOINS_PER_SECOND, NODE_JOIN_BUDGET_FLOOR and NODE_JOIN_BUDGET_BURST_SECONDS must be positive integers"
+end
+
+if not (log_sync_mode_qlen <= log_drop_mode_qlen and log_drop_mode_qlen <= log_flush_qlen and log_drop_mode_qlen >= 2) do
+  raise "LOG_SYNC_MODE_QLEN <= LOG_DROP_MODE_QLEN <= LOG_FLUSH_QLEN is required, and LOG_DROP_MODE_QLEN must be at least 2"
+end
+
+if client_broadcasts_per_second < 1 or client_broadcasts_burst < 1 do
+  raise "CLIENT_BROADCASTS_PER_SECOND and CLIENT_BROADCASTS_BURST must be positive integers"
+end
+
+if broadcast_replay_max_messages < 1 do
+  raise "BROADCAST_REPLAY_MAX_MESSAGES must be a positive integer"
+end
+
+if client_persisted_broadcasts_per_second < 1 or client_persisted_broadcasts_burst < 1 do
+  raise "CLIENT_PERSISTED_BROADCASTS_PER_SECOND and CLIENT_PERSISTED_BROADCASTS_BURST must be positive integers"
+end
+
+if broadcast_persistence_flush_interval_ms < 1 do
+  raise "BROADCAST_PERSISTENCE_FLUSH_INTERVAL_MS must be a positive integer"
+end
+
+# A typo should fail the boot, not silently keep accepting the algorithm meant to be denied.
+case jwt_denied_algorithms -- jwt_supported_algorithms do
+  [] ->
+    :ok
+
+  unknown ->
+    raise "JWT_DENIED_ALGORITHMS has unknown algorithms #{inspect(unknown)}, expected some of #{inspect(jwt_supported_algorithms)}"
+end
 
 if db_enc_key_gcm && byte_size(db_enc_key_gcm) != 32,
   do: raise("DB_ENC_KEY_GCM must be exactly 32 bytes for AES-256-GCM, got #{byte_size(db_enc_key_gcm)} bytes")
@@ -234,16 +318,21 @@ config :realtime,
   tenant_max_events_per_second: tenant_max_events_per_second,
   tenant_max_joins_per_second: tenant_max_joins_per_second,
   metrics_cleaner_schedule_timer_in_ms: metrics_cleaner_schedule_timer_in_ms,
+  metrics_storage_tables: metrics_storage_tables,
   metrics_rpc_timeout: metrics_rpc_timeout_in_ms,
   tenant_cache_expiration: tenant_cache_expiration_in_ms,
+  policy_eval_snapshot_cache_expiration: policy_eval_snapshot_cache_expiration_in_ms,
   rpc_timeout: rpc_timeout,
+  jwt_denied_algorithms: jwt_denied_algorithms,
   no_channel_timeout_in_ms: no_channel_timeout_in_ms,
   platform: platform,
   broadcast_pool_size: broadcast_pool_size,
+  broadcast_replay_max_messages: broadcast_replay_max_messages,
   presence_pool_size: presence_pool_size,
   presence_broadcast_period: presence_broadcast_period_in_ms,
   presence_permdown_period: presence_permdown_period_in_ms,
   presence_latency_sample_rate: presence_latency_sample_rate,
+  broadcast_latency_sample_rate: broadcast_latency_sample_rate,
   users_scope_shards: users_scope_shards,
   muster_scope_shards: muster_scope_shards,
   muster_drain_opts: [timeout_ms: muster_drain_timeout_ms, settle_ms: muster_drain_settle_ms],
@@ -255,6 +344,7 @@ config :realtime,
     max_calls: client_presence_max_calls,
     window_ms: client_presence_window_ms
   ],
+  presence_key_max_bytes: presence_key_max_bytes,
   log_throttle_janitor_interval_ms: log_throttle_janitor_interval_in_ms,
   disable_healthcheck_logging: disable_healthcheck_logging,
   metrics_pusher_enabled: metrics_pusher_enabled,
@@ -294,12 +384,16 @@ cluster_topologies =
     |> String.trim()
     |> then(fn
       "DNS" ->
-        [
-          dns: [
-            strategy: Cluster.Strategy.DNSPoll,
-            config: [polling_interval: 5_000, query: dns_nodes, node_basename: app_name]
-          ]
-        ] ++ acc
+        if dns_nodes do
+          [
+            dns: [
+              strategy: Cluster.Strategy.DNSPoll,
+              config: [polling_interval: 5_000, query: dns_nodes, node_basename: app_name]
+            ]
+          ] ++ acc
+        else
+          acc
+        end
 
       "EPMD" ->
         # Every node is dialed by name, so they must be known upfront. The default is what
@@ -343,6 +437,20 @@ cluster_topologies =
 
 # Setup Logging
 
+# Before the Logflare block: a later :default_handler keyword would replace its `default_handler: false`.
+# Tests run without the default handler (config/test.exs).
+if config_env() != :test do
+  config :logger, :default_handler,
+    config: [
+      burst_limit_enable: log_burst_limit_enable,
+      burst_limit_max_count: log_burst_limit_max_count,
+      burst_limit_window_time: log_burst_limit_window_time,
+      sync_mode_qlen: log_sync_mode_qlen,
+      drop_mode_qlen: log_drop_mode_qlen,
+      flush_qlen: log_flush_qlen
+    ]
+end
+
 if logs_engine == "logflare" do
   if !System.get_env("LOGFLARE_API_KEY") or !System.get_env("LOGFLARE_SOURCE_ID") do
     raise """
@@ -355,8 +463,14 @@ if logs_engine == "logflare" do
 
   config :logger,
     sync_threshold: 6_000,
-    discard_threshold: 6_000,
-    default_handler: false
+    discard_threshold: 6_000
+
+  # Keep the default handler when it writes Logflare JSON, so both paths can run side by side
+  if log_format != "json", do: config(:logger, default_handler: false)
+end
+
+if log_format == "json" do
+  config :logger, :default_handler, formatter: {Realtime.Logger.LogflareFormatter, %{}}
 end
 
 # Setup production and development environments
@@ -369,6 +483,9 @@ if config_env() != :test do
       keyfile: System.fetch_env!("GEN_RPC_KEYFILE"),
       cacertfile: System.fetch_env!("GEN_RPC_CACERTFILE")
     ]
+
+    gen_rpc_ssl_opts =
+      if gen_rpc_ssl_versions == [], do: gen_rpc_ssl_opts, else: gen_rpc_ssl_opts ++ [versions: gen_rpc_ssl_versions]
 
     config :gen_rpc,
       ssl_server_port: gen_rpc_ssl_server_port,
@@ -434,7 +551,19 @@ if config_env() != :test do
     max_gen_rpc_clients: max_gen_rpc_clients,
     max_gen_rpc_call_clients: max_gen_rpc_call_clients,
     connect_error_backoff_ms: connect_error_backoff_ms,
-    channel_error_backoff_ms: channel_error_backoff_ms
+    channel_error_backoff_ms: channel_error_backoff_ms,
+    socket_kill_delay_ms: socket_kill_delay_ms,
+    client_join_rate_limit: [per_second: client_joins_per_second],
+    client_broadcast_rate_limit: [per_second: client_broadcasts_per_second, burst: client_broadcasts_burst],
+    client_persist_rate_limit: [
+      per_second: client_persisted_broadcasts_per_second,
+      burst: client_persisted_broadcasts_burst
+    ],
+    node_join_budget_floor: node_join_budget_floor,
+    node_join_budget_burst_seconds: node_join_budget_burst_seconds,
+    node_drain_settle_ms: node_drain_settle_ms
+
+  config :realtime, Realtime.Messages, flush_interval_ms: broadcast_persistence_flush_interval_ms
 end
 
 # Setup Production
@@ -551,7 +680,9 @@ end
 if config_env() != :test do
   case dashboard_auth do
     "zta" ->
-      config :realtime, dashboard_auth: :zta
+      config :realtime,
+        dashboard_auth: :zta,
+        dashboard_zta_audiences: System.fetch_env!("CF_ACCESS_AUD") |> String.split(",", trim: true)
 
     _ ->
       config :realtime,

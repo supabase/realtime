@@ -1,6 +1,7 @@
 defmodule RealtimeWeb.EndpointTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
+  alias Realtime.Integration.WebsocketClient
   alias RealtimeWeb.Endpoint
 
   describe "log_level/1" do
@@ -33,6 +34,33 @@ defmodule RealtimeWeb.EndpointTest do
       on_exit(fn -> Application.put_env(:realtime, :disable_healthcheck_logging, false) end)
 
       assert Endpoint.log_level(%{path_info: ["healthcheck"], status: 200}) == false
+    end
+  end
+
+  describe "/live socket" do
+    test "closes the connection when a frame exceeds max_frame_size" do
+      url = "ws://live.localhost:#{Endpoint.config(:http)[:port]}/live/websocket?vsn=2.0.0"
+      {:ok, socket} = WebsocketClient.connect(self(), url, :noop)
+
+      :ok = WebsocketClient.send(socket, {:text, String.duplicate("a", 65_537)})
+
+      assert_receive {:close_code, 1009}
+    end
+  end
+
+  describe "request id from baggage" do
+    test "uses the baggage key set when the application boots" do
+      # config/runtime.exs sets the key from REQUEST_ID_BAGGAGE_KEY after the endpoint is compiled
+      previous = Application.get_env(:realtime, :request_id_baggage_key)
+      Application.put_env(:realtime, :request_id_baggage_key, "runtime-request-id")
+      on_exit(fn -> Application.put_env(:realtime, :request_id_baggage_key, previous) end)
+
+      conn =
+        Phoenix.ConnTest.build_conn()
+        |> Plug.Conn.put_req_header("baggage", "runtime-request-id=1234567890")
+        |> Phoenix.ConnTest.dispatch(Endpoint, :get, "/healthcheck")
+
+      assert Plug.Conn.get_resp_header(conn, "x-request-id") == ["1234567890"]
     end
   end
 end
