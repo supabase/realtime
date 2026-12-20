@@ -6,6 +6,7 @@ defmodule Realtime.Tenants.Cache do
 
   alias Realtime.Api.Tenant
   alias Realtime.GenRpc
+  alias Realtime.RateCounter
   alias Realtime.Tenants
 
   def child_spec(_) do
@@ -63,5 +64,20 @@ defmodule Realtime.Tenants.Cache do
   @spec global_cache_update(Realtime.Api.Tenant.t()) :: :ok
   def global_cache_update(tenant) do
     GenRpc.multicast(__MODULE__, :update_cache, [tenant])
+  end
+
+  @doc """
+  Update each node before restarting its counters. Keep the update_cache/1 RPC
+  and the existing counter signal so nodes on the previous release receive both.
+  """
+  @spec global_cache_update(Tenant.t(), [term()]) :: :ok
+  def global_cache_update(tenant, rate_counter_keys) do
+    Enum.each([node() | Node.list()], fn target ->
+      Task.Supervisor.start_child(Realtime.TaskSupervisor, fn ->
+        with {:ok, true} <- GenRpc.call(target, __MODULE__, :update_cache, [tenant], tenant_id: tenant.external_id) do
+          Enum.each(rate_counter_keys, &RateCounter.publish_update(&1, target))
+        end
+      end)
+    end)
   end
 end

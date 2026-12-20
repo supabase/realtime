@@ -416,6 +416,7 @@ defmodule Realtime.ApiTest do
       tenants: [tenant | _]
     } do
       reject(&RateCounter.publish_update/1)
+      reject(&Realtime.Tenants.Cache.global_cache_update/2)
 
       assert {:ok, %Tenant{}} =
                Api.update_tenant_by_external_id(tenant.external_id, %{
@@ -424,7 +425,7 @@ defmodule Realtime.ApiTest do
                })
     end
 
-    test "change to extensions publishes update to rate counters", %{tenants: [tenant | _]} do
+    test "change to extensions propagates affected rate counters with the cache update", %{tenants: [tenant | _]} do
       extensions = [
         %{
           "type" => "postgres_cdc_rls",
@@ -444,19 +445,15 @@ defmodule Realtime.ApiTest do
         }
       ]
 
-      expect(RateCounter, :publish_update, fn key ->
-        assert key == Realtime.Tenants.connect_errors_per_second_key(tenant.external_id)
-      end)
+      expect(Realtime.Tenants.Cache, :global_cache_update, fn updated_tenant, keys ->
+        assert updated_tenant.external_id == tenant.external_id
 
-      expect(RateCounter, :publish_update, fn key ->
-        assert key == Realtime.Tenants.subscription_errors_per_second_key(tenant.external_id)
+        assert keys == [
+                 Realtime.Tenants.connect_errors_per_second_key(tenant.external_id),
+                 Realtime.Tenants.subscription_errors_per_second_key(tenant.external_id),
+                 Realtime.Tenants.authorization_errors_per_second_key(tenant.external_id)
+               ]
       end)
-
-      expect(RateCounter, :publish_update, fn key ->
-        assert key == Realtime.Tenants.authorization_errors_per_second_key(tenant.external_id)
-      end)
-
-      reject(&RateCounter.publish_update/1)
 
       assert {:ok, %Tenant{}} = Api.update_tenant_by_external_id(tenant.external_id, %{extensions: extensions})
     end

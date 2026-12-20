@@ -158,7 +158,6 @@ defmodule Realtime.Api do
         maybe_update_cache(tenant, changeset)
         maybe_trigger_disconnect(changeset)
         maybe_restart_db_connection(changeset)
-        maybe_restart_rate_counters(changeset)
         Logger.debug("Tenant updated: #{inspect(tenant, pretty: true)}")
 
       {:error, error} ->
@@ -370,30 +369,16 @@ defmodule Realtime.Api do
     |> Map.put(:events_per_second_now, current)
   end
 
-  @field_to_rate_counter_key %{
-    extensions: [
-      &Tenants.connect_errors_per_second_key/1,
-      &Tenants.subscription_errors_per_second_key/1,
-      &Tenants.authorization_errors_per_second_key/1
-    ]
-  }
-
-  defp maybe_restart_rate_counters(changeset) do
-    tenant_id = Changeset.fetch_field!(changeset, :external_id)
-
-    Enum.each(@field_to_rate_counter_key, fn {field, key_fns} ->
-      if Changeset.changed?(changeset, field) do
-        Enum.each(key_fns, fn key_fn ->
-          tenant_id
-          |> key_fn.()
-          |> RateCounter.publish_update()
-        end)
-      end
-    end)
-  end
-
-  defp maybe_update_cache(tenant, %Changeset{changes: changes, valid?: true}) when changes != %{} do
-    Tenants.Cache.global_cache_update(tenant)
+  defp maybe_update_cache(tenant, %Changeset{changes: changes, valid?: true} = changeset) when changes != %{} do
+    if Changeset.changed?(changeset, :extensions) do
+      Cache.global_cache_update(tenant, [
+        Tenants.connect_errors_per_second_key(tenant.external_id),
+        Tenants.subscription_errors_per_second_key(tenant.external_id),
+        Tenants.authorization_errors_per_second_key(tenant.external_id)
+      ])
+    else
+      Cache.global_cache_update(tenant)
+    end
   end
 
   defp maybe_update_cache(_tenant, _changeset), do: :ok
