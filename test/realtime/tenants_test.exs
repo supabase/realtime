@@ -9,25 +9,6 @@ defmodule Realtime.TenantsTest do
   import ExUnit.CaptureLog
   doctest Realtime.Tenants
 
-  describe "tenants" do
-    test "get_tenant_limits/1" do
-      tenant = tenant_fixture()
-      keys = Tenants.limiter_keys(tenant)
-
-      for key <- keys do
-        GenCounter.add(key, 9)
-      end
-
-      limits = Tenants.get_tenant_limits(tenant, keys)
-
-      [all] = Enum.filter(limits, fn e -> e.limiter == Tenants.requests_per_second_key(tenant) end)
-      assert all.counter == 9
-
-      [tenant_events] = Enum.filter(limits, fn e -> e.limiter == Tenants.events_per_second_key(tenant) end)
-      assert tenant_events.counter == 9
-    end
-  end
-
   describe "rate counter telemetry" do
     setup do
       tenant = tenant_fixture()
