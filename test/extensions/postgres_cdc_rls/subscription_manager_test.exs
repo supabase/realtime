@@ -517,7 +517,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionManagerTest do
       assert {:error, "Too many database timeouts"} =
                PostgresCdcRls.create_subscription(
                  conn_pub,
-                 tenant.external_id,
+                 Realtime.Telemetry.tenant_metadata(tenant),
                  publication,
                  pool_size,
                  [pg_change_params],

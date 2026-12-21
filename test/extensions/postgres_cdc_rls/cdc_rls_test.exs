@@ -255,6 +255,53 @@ defmodule Extensions.PostgresCdcRlsTest do
     end
   end
 
+  describe "subscription create duration" do
+    setup do
+      tenant = TestTenantDb.checkout_tenant(run_migrations: true)
+      event = [:realtime, :subscriptions, :create]
+      handler_id = {__MODULE__, :subscription_create_duration}
+      :telemetry.attach(handler_id, event, &__MODULE__.handle_telemetry/4, pid: self())
+      on_exit(fn -> :telemetry.detach(handler_id) end)
+      %{tenant: tenant, event: event}
+    end
+
+    test "emits the duration of a successful create tagged ok", %{tenant: tenant, event: event} do
+      %Tenant{extensions: extensions, external_id: external_id} = tenant
+      postgres_extension = PostgresCdc.filter_settings("postgres_cdc_rls", extensions)
+      region = Realtime.Telemetry.tenant_region(tenant)
+
+      expect(Subscriptions, :create, fn _conn, _publication, _subscription_list, _manager, _caller ->
+        Process.sleep(20)
+        {:ok, []}
+      end)
+
+      # The region comes from the extension settings the caller already holds
+      reject(&Realtime.Tenants.Cache.get_tenant_by_external_id/1)
+
+      assert {:ok, []} =
+               PostgresCdcRls.handle_after_connect({:manager_pid, self()}, postgres_extension, %{}, external_id)
+
+      assert_receive {:telemetry, ^event, %{duration: duration},
+                      %{tenant: ^external_id, tenant_region: ^region, result: :ok}}
+
+      assert duration >= 20_000
+    end
+
+    test "emits the duration of a failed create tagged error", %{tenant: tenant, event: event} do
+      %Tenant{extensions: extensions, external_id: external_id} = tenant
+      postgres_extension = PostgresCdc.filter_settings("postgres_cdc_rls", extensions)
+
+      expect(Subscriptions, :create, fn _conn, _publication, _subscription_list, _manager, _caller ->
+        {:error, %DBConnection.ConnectionError{}}
+      end)
+
+      assert {:error, "Too many database timeouts"} =
+               PostgresCdcRls.handle_after_connect({:manager_pid, self()}, postgres_extension, %{}, external_id)
+
+      assert_receive {:telemetry, ^event, %{duration: _}, %{tenant: ^external_id, result: :error}}
+    end
+  end
+
   describe "region rebalancing" do
     setup do
       tenant = TestTenantDb.checkout_tenant(run_migrations: true)
