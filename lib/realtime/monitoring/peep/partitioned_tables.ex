@@ -115,13 +115,21 @@ defmodule Realtime.Monitoring.Peep.PartitionedTables do
   def get_all_metrics({tids, _routing_tag}, persistent) do
     itm = Peep.Persistent.ids_to_metrics(persistent)
 
+    # Groups the series by integer metric id and builds each series map in one step. Keying
+    # the accumulator by the metric struct would hash the whole struct for every series.
     tids
     |> Tuple.to_list()
-    |> Enum.flat_map(&:ets.tab2list/1)
-    |> Enum.reduce(%{}, fn {{id, tags}, value}, acc ->
-      metric = elem(itm, id)
-      put_in(acc, [Access.key(metric, %{}), tags], to_value(value))
+    |> Enum.reduce(%{}, fn tid, acc ->
+      Enum.reduce(:ets.tab2list(tid), acc, fn {{id, tags}, value}, acc ->
+        series = {tags, to_value(value)}
+
+        case acc do
+          %{^id => list} -> %{acc | id => [series | list]}
+          _ -> Map.put(acc, id, [series])
+        end
+      end)
     end)
+    |> Map.new(fn {id, series} -> {elem(itm, id), :maps.from_list(series)} end)
   end
 
   @impl true
