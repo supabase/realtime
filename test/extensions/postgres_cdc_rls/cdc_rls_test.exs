@@ -204,7 +204,7 @@ defmodule Extensions.PostgresCdcRlsTest do
 
       log =
         capture_log(fn ->
-          assert {:error, "Too many database timeouts"} =
+          assert {:error, :rate_counter_error} =
                    PostgresCdcRls.handle_after_connect({:manager_pid, self()}, postgres_extension, %{}, external_id)
         end)
 
@@ -221,7 +221,7 @@ defmodule Extensions.PostgresCdcRlsTest do
 
       # Now try to subscribe to the Postgres Changes
       for _x <- 1..6 do
-        assert {:error, "Too many database timeouts"} =
+        assert {:error, :database_timeout} =
                  PostgresCdcRls.handle_after_connect({:manager_pid, self()}, postgres_extension, %{}, external_id)
       end
 
@@ -233,7 +233,7 @@ defmodule Extensions.PostgresCdcRlsTest do
       # It won't even be called now
       reject(&Subscriptions.create/5)
 
-      assert {:error, "Too many database timeouts"} =
+      assert {:error, :database_timeout} =
                PostgresCdcRls.handle_after_connect({:manager_pid, self()}, postgres_extension, %{}, external_id)
     end
 
@@ -245,7 +245,7 @@ defmodule Extensions.PostgresCdcRlsTest do
         {:error, {:database_timeout, %Postgrex.Error{postgres: %{code: :query_canceled}}}}
       end)
 
-      assert {:error, "Too many database timeouts"} =
+      assert {:error, :database_timeout} =
                PostgresCdcRls.handle_after_connect({:manager_pid, self()}, postgres_extension, %{}, external_id)
 
       rate = Realtime.Tenants.subscription_errors_per_second_rate(external_id, 4)
@@ -295,7 +295,7 @@ defmodule Extensions.PostgresCdcRlsTest do
         {:error, %DBConnection.ConnectionError{}}
       end)
 
-      assert {:error, "Too many database timeouts"} =
+      assert {:error, :database_timeout} =
                PostgresCdcRls.handle_after_connect({:manager_pid, self()}, postgres_extension, %{}, external_id)
 
       assert_receive {:telemetry, ^event, %{duration: _}, %{tenant: ^external_id, result: :error}}
@@ -614,7 +614,7 @@ defmodule Extensions.PostgresCdcRlsTest do
 
       # Now subscribe to the Postgres Changes multiple times to reach the rate limit
       for _ <- 1..6 do
-        assert {:error, "Too many database timeouts"} =
+        assert {:error, :database_timeout} =
                  PostgresCdcRls.handle_after_connect({pid, pid}, postgres_extension, pg_change_params, external_id)
       end
 
@@ -626,7 +626,7 @@ defmodule Extensions.PostgresCdcRlsTest do
       # It won't even be called now
       reject(&Realtime.GenRpc.call/5)
 
-      assert {:error, "Too many database timeouts"} =
+      assert {:error, :database_timeout} =
                PostgresCdcRls.handle_after_connect({pid, pid}, postgres_extension, pg_change_params, external_id)
     end
   end

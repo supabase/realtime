@@ -78,12 +78,16 @@ defmodule RealtimeWeb.ErrorCatalogTest do
       end
     end
 
-    # missing_partition is here because Realtime creates the messages partitions. unable_to_set_policies and
-    # postgres_subscribe_failed are here because they also carry Realtime RPC errors.
+    # missing_partition is here because Realtime creates the messages partitions. unable_to_set_policies is here
+    # because it also carries Realtime RPC errors. postgres_subscribe_failed is here for a Realtime RPC error or a
+    # rate counter error.
     for {error, reason, code} <- [
           {{:error, :missing_partition}, :missing_partition, "MissingPartition"},
           {{:error, :unable_to_set_policies, :x}, :unable_to_set_policies, "UnableToSetPolicies"},
-          {{:error, :postgres_subscribe_failed, "x"}, :postgres_subscribe_failed, "RealtimeDisabledForConfiguration"},
+          {{:error, :postgres_subscribe_failed, {:error, :rpc_error, :timeout}}, :postgres_subscribe_failed,
+           "RealtimeDisabledForConfiguration"},
+          {{:error, :postgres_subscribe_failed, :rate_counter_error}, :postgres_subscribe_failed,
+           "RealtimeDisabledForConfiguration"},
           {{:error, :rpc_error, :timeout}, :rpc_timeout, "TimeoutOnRpcCall"},
           {{:error, :rpc_error, :badrpc}, :rpc_error, "ErrorOnRpcCall"},
           {{:error, :shutdown_in_progress}, :shutdown_in_progress, "RealtimeRestarting"},
@@ -125,6 +129,11 @@ defmodule RealtimeWeb.ErrorCatalogTest do
     test "the message of a broadcast backlog is the message of the channel shutdown" do
       assert %ClientError{message: "Too many broadcasts queued on this socket"} =
                ErrorCatalog.lookup({:error, :broadcast_backlog})
+    end
+
+    test "the message of a subscribe rate counter error is the message of a database timeout" do
+      assert %ClientError{message: "Too many database timeouts"} =
+               ErrorCatalog.lookup({:error, :postgres_subscribe_failed, :rate_counter_error})
     end
   end
 

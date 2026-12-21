@@ -376,7 +376,7 @@ defmodule RealtimeWeb.RealtimeChannelTest do
                           %{
                             tenant: ^tenant_id,
                             request: :postgres_changes,
-                            outcome: :internal_failure,
+                            outcome: :upstream_failure,
                             reason: :realtime_disabled_for_configuration
                           }}
 
@@ -569,7 +569,7 @@ defmodule RealtimeWeb.RealtimeChannelTest do
       request_ref = :telemetry_test.attach_event_handlers(self(), [@request_event])
 
       expect(Extensions.PostgresCdcRls, :handle_after_connect, fn _, _, _, _ ->
-        {:error, "Too many database timeouts"}
+        {:error, :database_timeout}
       end)
 
       expect(Extensions.PostgresCdcRls, :handle_after_connect, fn _, _, _, _ -> {:ok, []} end)
