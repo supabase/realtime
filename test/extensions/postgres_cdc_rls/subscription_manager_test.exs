@@ -481,19 +481,19 @@ defmodule Extensions.PostgresCdcRls.SubscriptionManagerTest do
 
     test "the subscription pool carries a tighter one", %{pid: pid, args: args} do
       # Everything on this pool goes through `Subscriptions.create/5`, whose transaction deadline
-      # is 10s, so its statements get less than that.
+      # is 7s, so its statements get less than that.
       {:ok, ^pid, conn_pub} = PostgresCdcRls.get_manager_conn(args["id"])
 
-      assert %{rows: [["5s"]]} = Postgrex.query!(conn_pub, "SELECT current_setting('statement_timeout')", [])
+      assert %{rows: [["4s"]]} = Postgrex.query!(conn_pub, "SELECT current_setting('statement_timeout')", [])
     end
   end
 
   describe "queue target" do
     # How long a saturated subs pool may take to answer. DBConnection drops a checkout once it has
     # been queued for more than `2 * queue_target`, and only notices at the next `queue_interval`
-    # poll, so our 2s target over the 2s default interval puts the reply at ~6s at worst
-    # 8 seconds seems like a good ceiling
-    @shed_within 8_000
+    # poll, so our 1s target over a 1s interval puts the reply at ~3s at worst. That has to stay
+    # under the 7s transaction deadline, so the queue sheds the request before the deadline does.
+    @shed_within 4_000
 
     test "a saturated pool answers well inside the caller's RPC deadline", %{
       pid: pid,
