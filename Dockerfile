@@ -3,8 +3,8 @@ ARG OTP_VERSION=28.5.0.10
 ARG DEBIAN_VERSION=trixie-20261123-slim
 ARG BUILDER_IMAGE="hexpm/elixir:${ELIXIR_VERSION}-erlang-${OTP_VERSION}-debian-${DEBIAN_VERSION}"
 ARG RUNNER_IMAGE="debian:${DEBIAN_VERSION}"
-# @supabase/pg-delta@1.0.0-alpha.63
-ARG PG_DELTA_COMMIT=5266bb3f47d590fb38e2c7d3b4cd042a00bba3c2
+# @supabase/pg-delta@1.0.0-alpha.66
+ARG PG_DELTA_COMMIT=1af93528607f6c1766219c9fda6adb70a7e73bdb
 
 FROM debian:${DEBIAN_VERSION} AS pgdelta-builder
 ARG PG_DELTA_COMMIT
