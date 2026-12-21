@@ -83,8 +83,8 @@ defmodule PresenceBench.Node do
   def entries(:rollcall), do: Enum.sum(for p <- rollcall_procs(), do: :ets.info(hd(p.tables), :size))
 
   # One reading of the reductions and the memory of every process of both backends, and of the
-  # scheduler wall time of the node. The memory is the process memory plus the ETS tables of the
-  # process, read after a GC so the heap is not at a growth step. A GC costs reductions and CPU
+  # scheduler wall time of the node. The memory is the process memory plus the memory of its
+  # helpers and the ETS tables of the process, read after a GC so the heap is not at a growth step. A GC costs reductions and CPU
   # time, so it must fall outside the window. At the start of a window, the GC runs before the
   # reductions and the scheduler time are read. At the end, they are read before the GC.
   #
@@ -227,17 +227,20 @@ defmodule PresenceBench.Node do
   # flag is set.
   defp schedulers, do: :scheduler_wall_time |> :erlang.statistics() |> Enum.sort()
 
-  defp gc(procs), do: Enum.each(procs, &:erlang.garbage_collect(&1.pid))
+  defp gc(procs), do: Enum.each(procs, fn p -> Enum.each([p.pid | p.helpers], &:erlang.garbage_collect/1) end)
 
+  # The memory of a process includes the memory of its helpers. The reductions do not.
   defp read(procs) do
     word = :erlang.system_info(:wordsize)
 
-    for %{backend: backend, pid: pid, tables: tables} <- procs do
+    for %{backend: backend, pid: pid, helpers: helpers, tables: tables} <- procs do
       %{
         backend: backend,
         pid: pid,
         reductions: reductions(pid),
-        memory_bytes: memory(pid) + Enum.sum(for t <- tables, do: :ets.info(t, :memory)) * word
+        memory_bytes:
+          memory(pid) + Enum.sum(Enum.map(helpers, &memory/1)) +
+            Enum.sum(for t <- tables, do: :ets.info(t, :memory)) * word
       }
     end
   end
@@ -298,17 +301,19 @@ defmodule PresenceBench.Node do
       pid = Process.whereis(name)
       pids = Enum.find(all, &(:ets.info(&1, :owner) == pid and :ets.info(&1, :name) == :pids))
 
-      %{backend: :phoenix, name: name, pid: pid, tables: [name, pids]}
+      %{backend: :phoenix, name: name, pid: pid, helpers: [], tables: [name, pids]}
     end
   end
 
   # The Rollcall Registry holds the view table of each tracker as the value of its entry. The value
-  # is `nil` until the tracker has made its view.
+  # is `nil` until the tracker has made its view. The helper of a tracker is its publisher, which is
+  # linked to the tracker and has the label `{:rollcall_publisher, scope}`.
   defp rollcall_procs do
     for {scope, pid, view} <- Registry.select(@rollcall, [{{:"$1", :"$2", :"$3"}, [], [{{:"$1", :"$2", :"$3"}}]}]),
         view != nil,
-        Process.alive?(pid) do
-      %{backend: :rollcall, name: scope, pid: pid, tables: [view]}
+        {:links, links} <- [Process.info(pid, :links)] do
+      publishers = Enum.filter(links, &(is_pid(&1) and :proc_lib.get_label(&1) == {:rollcall_publisher, scope}))
+      %{backend: :rollcall, name: scope, pid: pid, helpers: publishers, tables: [view]}
     end
   end
 

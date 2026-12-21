@@ -421,6 +421,9 @@ defmodule Realtime.Tenants.AuthorizationTest do
       db_conn = saturable_conn(context.tenant)
       TestHelpers.hold_connections!(db_conn)
 
+      # The pool times out on the realtime.authorize query, so assert that no check reaches the transaction fallback.
+      reject(&Database.transaction/4)
+
       log =
         capture_log(fn ->
           t1 =
@@ -451,8 +454,8 @@ defmodule Realtime.Tenants.AuthorizationTest do
 
       external_id = context.tenant.external_id
 
-      # The pool times out on the realtime.authorize query, so no check reaches the transaction fallback.
-      refute log =~ "ErrorExecutingTransaction"
+      # async test, make sure it's our log entry
+      refute log =~ ~r/external_id=#{external_id}.*ErrorExecutingTransaction/
 
       assert log =~
                "project=#{external_id} external_id=#{external_id} [critical] IncreaseConnectionPool: Too many database timeouts"
@@ -664,6 +667,31 @@ defmodule Realtime.Tenants.AuthorizationTest do
       assert_receive {[:realtime, :tenants, :read_authorization_check], ^ref, %{latency: _}, %{tenant: ^external_id}}
 
       assert_receive {[:realtime, :tenants, :write_authorization_check], ^ref, %{latency: _}, %{tenant: ^external_id}}
+    end
+
+    @tag role: "authenticated",
+         policies: [
+           :authenticated_read_broadcast_and_presence,
+           :authenticated_write_broadcast_and_presence
+         ]
+    test "tags the events with the tenant region of the context", context do
+      ref =
+        :telemetry_test.attach_event_handlers(self(), [
+          [:realtime, :tenants, :write_authorization_check],
+          [:realtime, :tenants, :read_authorization_check]
+        ])
+
+      external_id = context.authorization_context.tenant_id
+      authorization_context = %{context.authorization_context | tenant_region: "us-east-1"}
+
+      {:ok, _} = Authorization.get_read_authorizations(%Policies{}, context.db_conn, authorization_context)
+      {:ok, _} = Authorization.get_write_authorizations(%Policies{}, context.db_conn, authorization_context, :broadcast)
+
+      assert_receive {[:realtime, :tenants, :read_authorization_check], ^ref, _,
+                      %{tenant: ^external_id, tenant_region: "us-east-1"}}
+
+      assert_receive {[:realtime, :tenants, :write_authorization_check], ^ref, _,
+                      %{tenant: ^external_id, tenant_region: "us-east-1"}}
     end
   end
 

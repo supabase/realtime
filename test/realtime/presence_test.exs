@@ -13,7 +13,7 @@ defmodule Realtime.PresenceTest do
   alias Realtime.Presence
   alias Realtime.Presence.PhoenixBackend
   alias Realtime.Presence.RollcallBackend
-  alias RealtimeWeb.RealtimeChannel.MessageDispatcher
+  alias RealtimeWeb.RealtimeChannel.FastlaneSender
   alias RealtimeWeb.Socket.V2Serializer
 
   @shadow "presence_rollcall_shadow"
@@ -121,6 +121,16 @@ defmodule Realtime.PresenceTest do
              }
 
       assert RollcallBackend.list(tenant, topic) == PhoenixBackend.list(topic)
+    end
+
+    test "leaves the tracking process running when the Rollcall tracker crashes", %{tenant: tenant, topic: topic} do
+      client = unlinked_client()
+      monitor = Process.monitor(client)
+      {:ok, :track, _ref} = Presence.track(client, tenant, topic, "alice", %{})
+
+      kill_tracker(tenant)
+
+      refute_receive {:DOWN, ^monitor, :process, ^client, _}
     end
 
     test "untracks in both backends", %{tenant: tenant, topic: topic, client: client} do
@@ -314,6 +324,16 @@ defmodule Realtime.PresenceTest do
       assert {:ok, :track, _ref} = Task.await(task)
     end
 
+    test "stops the tracking process when the Rollcall tracker crashes", %{tenant: tenant, topic: topic} do
+      client = unlinked_client()
+      monitor = Process.monitor(client)
+      {:ok, :track, _ref} = Presence.track(client, tenant, topic, "alice", %{})
+
+      kill_tracker(tenant)
+
+      assert_receive {:DOWN, ^monitor, :process, ^client, :killed}
+    end
+
     test "wins over the shadow flag", %{tenant: tenant, topic: topic, client: client} do
       enable([@shadow, @primary])
 
@@ -491,8 +511,8 @@ defmodule Realtime.PresenceTest do
   defp track_with_fastlane_subscriber(%{tenant: tenant, topic: topic, client: client}, flags) do
     enable(flags)
     :ok = Presence.watch(tenant)
-    metadata = MessageDispatcher.fastlane_metadata(self(), V2Serializer, topic, :error, tenant)
-    :ok = Phoenix.PubSub.subscribe(Realtime.PubSub, topic, metadata: metadata)
+    sender = FastlaneSender.sender(self(), V2Serializer, topic, :error, tenant)
+    :ok = Phoenix.PubSub.subscribe(Realtime.PubSub, topic, sender: sender)
 
     {:ok, :track, _ref} = Presence.track(client, tenant, topic, "alice", %{})
 
@@ -518,6 +538,21 @@ defmodule Realtime.PresenceTest do
 
   # A process that stays alive until the test ends. Presence removes its entries after that.
   defp client, do: spawn_link(fn -> Process.sleep(:infinity) end)
+
+  # A process that the test is not linked to, so that the test survives when the process stops.
+  defp unlinked_client do
+    client = spawn(fn -> Process.sleep(:infinity) end)
+    on_exit(fn -> Process.exit(client, :kill) end)
+    client
+  end
+
+  # Kills the Rollcall tracker of the tenant and waits until it is gone.
+  defp kill_tracker(tenant) do
+    tracker = Rollcall.Tracker.whereis(Realtime.Presence.Rollcall, tenant)
+    monitor = Process.monitor(tracker)
+    Process.exit(tracker, :kill)
+    assert_receive {:DOWN, ^monitor, :process, ^tracker, :killed}
+  end
 
   # Starts the Rollcall tracker of the tenant and suspends it. A suspended tracker handles no
   # message, so a call to it waits until its timeout. The test resumes the tracker with

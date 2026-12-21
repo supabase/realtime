@@ -306,6 +306,36 @@ defmodule RealtimeWeb.Channels.Payloads.JoinTest do
     end
   end
 
+  describe "validate_presence_key/1" do
+    setup do
+      %{limit: Application.fetch_env!(:realtime, :presence_key_max_bytes)}
+    end
+
+    test "accepts a key of the limit and rejects a key of one byte more", %{limit: limit} do
+      assert Join.validate_presence_key(join_with_key(String.duplicate("a", limit))) == :ok
+
+      assert Join.validate_presence_key(join_with_key(String.duplicate("a", limit + 1))) ==
+               {:error, :presence_key_too_large, %{size_bytes: limit + 1, max_bytes: limit}}
+    end
+
+    test "measures the key in bytes, not characters", %{limit: limit} do
+      # "é" is 2 bytes. The key has fewer characters than the limit and more bytes.
+      key = String.duplicate("é", div(limit, 2) + 1)
+      assert String.length(key) <= limit
+
+      assert Join.validate_presence_key(join_with_key(key)) ==
+               {:error, :presence_key_too_large, %{size_bytes: byte_size(key), max_bytes: limit}}
+    end
+
+    for key <- [123, 1.5, true, false] do
+      test "accepts the non-string key #{inspect(key)}" do
+        assert Join.validate_presence_key(join_with_key(unquote(key))) == :ok
+      end
+    end
+
+    defp join_with_key(key), do: %Join{config: %Config{presence: %Presence{key: key}}}
+  end
+
   describe "ack_broadcast?/1" do
     test "returns ack value from config" do
       join = %Join{config: %Config{broadcast: %Broadcast{ack: true}}}

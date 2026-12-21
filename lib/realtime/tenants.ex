@@ -9,6 +9,7 @@ defmodule Realtime.Tenants do
   alias Realtime.Database
   alias Realtime.RateCounter
   alias Realtime.Repo.Replica
+  alias Realtime.Telemetry
   alias Realtime.Tenants.Cache
   alias Realtime.Tenants.Connect
   alias Realtime.Tenants.EncryptionReconciler
@@ -186,54 +187,19 @@ defmodule Realtime.Tenants do
     end
   end
 
-  @doc """
-  All the keys that we use to create counters and RateLimiters for tenants.
-  """
-  @spec limiter_keys(Tenant.t()) :: [{atom(), atom(), String.t()}]
-  def limiter_keys(%Tenant{} = tenant) do
-    [
-      requests_per_second_key(tenant),
-      events_per_second_key(tenant),
-      db_events_per_second_key(tenant),
-      presence_events_per_second_key(tenant)
-    ]
-  end
+  @doc "RateCounter arguments for counting events per second. Takes a tenant or `Realtime.Telemetry.tenant_metadata/1`."
+  @spec events_per_second_rate(Tenant.t() | Telemetry.tenant_metadata()) :: RateCounter.Args.t()
+  def events_per_second_rate(%Tenant{} = tenant), do: events_per_second_rate(Telemetry.tenant_metadata(tenant))
 
-  @spec requests_per_second_rate(Tenant.t()) :: RateCounter.Args.t()
-  def requests_per_second_rate(%Tenant{} = tenant) do
-    %RateCounter.Args{id: requests_per_second_key(tenant), opts: []}
-  end
-
-  @doc "The GenCounter key to use for counting requests through Plug."
-  @spec requests_per_second_key(Tenant.t() | String.t()) :: {:plug, :requests, String.t()}
-  def requests_per_second_key(%Tenant{} = tenant) do
-    {:plug, :requests, tenant.external_id}
-  end
-
-  @doc "RateCounter arguments for counting events per second."
-  @spec events_per_second_rate(Tenant.t()) :: RateCounter.Args.t()
-  def events_per_second_rate(tenant), do: events_per_second_rate(tenant.external_id, tenant.max_events_per_second)
-
-  def events_per_second_rate(tenant_id, max_events_per_second) do
+  def events_per_second_rate(%{tenant: tenant_id, tenant_region: _} = tenant_metadata) do
     opts = [
       tick: :timer.seconds(5),
       max_bucket_len: 12,
       telemetry: %{
         event_name: [:channel, :events],
-        measurements: %{limit: max_events_per_second},
-        metadata: %{tenant: tenant_id}
-      },
-      limit: [
-        value: max_events_per_second,
-        measurement: :avg,
-        log: true,
-        log_fn: fn ->
-          Logger.error("MessagePerSecondRateLimitReached: Too many messages per second",
-            external_id: tenant_id,
-            project: tenant_id
-          )
-        end
-      ]
+        measurements: %{},
+        metadata: tenant_metadata
+      }
     ]
 
     %RateCounter.Args{id: events_per_second_key(tenant_id), opts: opts}
@@ -256,33 +222,20 @@ defmodule Realtime.Tenants do
     {:channel, :events, tenant.external_id}
   end
 
-  @doc "RateCounter arguments for counting database events per second."
-  @spec db_events_per_second_rate(Tenant.t()) :: RateCounter.Args.t()
+  @doc "RateCounter arguments for counting database events per second. Takes a tenant or `Realtime.Telemetry.tenant_metadata/1`."
+  @spec db_events_per_second_rate(Tenant.t() | Telemetry.tenant_metadata()) :: RateCounter.Args.t()
   def db_events_per_second_rate(%Tenant{} = tenant),
-    do: db_events_per_second_rate(tenant.external_id, tenant.max_events_per_second)
+    do: db_events_per_second_rate(Telemetry.tenant_metadata(tenant))
 
-  @doc "RateCounter arguments for counting database events per second with a limit."
-  @spec db_events_per_second_rate(String.t(), non_neg_integer) :: RateCounter.Args.t()
-  def db_events_per_second_rate(tenant_id, max_events_per_second) when is_binary(tenant_id) do
+  def db_events_per_second_rate(%{tenant: tenant_id, tenant_region: _} = tenant_metadata) do
     opts = [
       tick: :timer.seconds(5),
       max_bucket_len: 12,
       telemetry: %{
         event_name: [:channel, :db_events],
         measurements: %{},
-        metadata: %{tenant: tenant_id}
-      },
-      limit: [
-        value: max_events_per_second,
-        measurement: :avg,
-        log: true,
-        log_fn: fn ->
-          Logger.error("MessagePerSecondRateLimitReached: Too many postgres changes messages per second",
-            external_id: tenant_id,
-            project: tenant_id
-          )
-        end
-      ]
+        metadata: tenant_metadata
+      }
     ]
 
     %RateCounter.Args{id: db_events_per_second_key(tenant_id), opts: opts}
@@ -304,21 +257,19 @@ defmodule Realtime.Tenants do
     {:channel, :db_events, tenant.external_id}
   end
 
-  @doc "RateCounter arguments for counting presence events per second."
-  @spec presence_events_per_second_rate(Tenant.t()) :: RateCounter.Args.t()
-  def presence_events_per_second_rate(tenant) do
-    presence_events_per_second_rate(tenant.external_id, tenant.max_presence_events_per_second)
-  end
+  @doc "RateCounter arguments for counting presence events per second. Takes a tenant or `Realtime.Telemetry.tenant_metadata/1`."
+  @spec presence_events_per_second_rate(Tenant.t() | Telemetry.tenant_metadata()) :: RateCounter.Args.t()
+  def presence_events_per_second_rate(%Tenant{} = tenant),
+    do: presence_events_per_second_rate(Telemetry.tenant_metadata(tenant))
 
-  @spec presence_events_per_second_rate(String.t(), non_neg_integer) :: RateCounter.Args.t()
-  def presence_events_per_second_rate(tenant_id, max_presence_events_per_second) do
+  def presence_events_per_second_rate(%{tenant: tenant_id, tenant_region: _} = tenant_metadata) do
     opts = [
       tick: :timer.seconds(5),
       max_bucket_len: 12,
       telemetry: %{
         event_name: [:channel, :presence_events],
-        measurements: %{limit: max_presence_events_per_second},
-        metadata: %{tenant: tenant_id}
+        measurements: %{},
+        metadata: tenant_metadata
       }
     ]
 
@@ -420,29 +371,6 @@ defmodule Realtime.Tenants do
   end
 
   defp authorization_pool_size(_), do: 1
-
-  @spec get_tenant_limits(Realtime.Api.Tenant.t(), maybe_improper_list) :: list
-  def get_tenant_limits(%Tenant{} = tenant, keys) when is_list(keys) do
-    nodes = [Node.self() | Node.list()]
-
-    nodes
-    |> Enum.map(fn node ->
-      Task.Supervisor.async({Realtime.TaskSupervisor, node}, fn ->
-        for key <- keys do
-          response = Realtime.GenCounter.get(key)
-
-          %{
-            external_id: tenant.external_id,
-            node: node,
-            limiter: key,
-            counter: response
-          }
-        end
-      end)
-    end)
-    |> Task.await_many()
-    |> List.flatten()
-  end
 
   @spec get_tenant_by_external_id(String.t()) :: Tenant.t() | nil
   def get_tenant_by_external_id(external_id) do

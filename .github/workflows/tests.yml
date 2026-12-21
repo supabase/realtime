@@ -62,7 +62,7 @@ jobs:
       matrix:
         partition: [1, 2, 3, 4]
         # pg15 tests before supautils.policy_grants added all necessary grants
-        postgres: [pg14, pg15, pg15_latest, pg17, orioledb17, multigres]
+        postgres: [pg15, pg15_latest, pg17, orioledb17, multigres]
         include:
           - postgres: pg17
             coverage: true
@@ -84,7 +84,7 @@ jobs:
         id: beam
         uses: erlef/setup-beam@v1.24.0
         with:
-          otp-version: 28.5.0.9 # Define the OTP version [required]
+          otp-version: 28.5.0.10 # Define the OTP version [required]
           elixir-version: 1.19.7 # Define the elixir version [required]
       - name: Cache Mix
         uses: actions/cache@v5.0.4
@@ -247,7 +247,7 @@ jobs:
         id: beam
         uses: erlef/setup-beam@v1.24.0
         with:
-          otp-version: 28.5.0.9
+          otp-version: 28.5.0.10
           elixir-version: 1.19.7
       - name: Cache Mix
         uses: actions/cache@v5.0.4

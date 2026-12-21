@@ -3,14 +3,19 @@ defmodule RealtimeWeb.BroadcastSingleController do
   Controller for single broadcast API endpoint.
 
   This API sends a single broadcast message using URL path parameters for topic and event.
-  Supports both JSON and binary payloads via Content-Type header.
+  Supports both JSON and binary payloads via Content-Type header. A JSON payload can be any JSON value:
+  an object, an array, a string, a number, a boolean or null.
   """
   use RealtimeWeb, :controller
   use OpenApiSpex.ControllerSpecs
+  use Realtime.Logs
 
   alias Realtime.Messages
   alias Realtime.Tenants.Authorization
   alias Realtime.Tenants.SingleBroadcast
+  alias RealtimeWeb.BroadcastHttpErrors
+  alias RealtimeWeb.ErrorCatalog
+  alias RealtimeWeb.ErrorCatalog.ClientError
   alias RealtimeWeb.OpenApiSchemas.EmptyResponse
   alias RealtimeWeb.OpenApiSchemas.BroadcastSingleJsonParams
   alias RealtimeWeb.OpenApiSchemas.BroadcastSingleBinaryParams
@@ -77,7 +82,7 @@ defmodule RealtimeWeb.BroadcastSingleController do
       ]
     ],
     request_body: %OpenApiSpex.RequestBody{
-      description: "Broadcast message payload. Supports both JSON and binary formats.",
+      description: "Broadcast message payload. Supports both JSON (any JSON value) and binary formats.",
       required: true,
       content: %{
         "application/json" => %OpenApiSpex.MediaType{
@@ -92,6 +97,7 @@ defmodule RealtimeWeb.BroadcastSingleController do
     responses: %{
       202 => EmptyResponse.response(),
       401 => EmptyResponse.response(),
+      403 => EmptyResponse.response(),
       415 => EmptyResponse.response(),
       422 => UnprocessableEntityResponse.response(),
       429 => TooManyRequestsResponse.response()
@@ -104,39 +110,52 @@ defmodule RealtimeWeb.BroadcastSingleController do
     private = parse_boolean(conn.query_params["private"])
     auth_params = build_auth_params(conn, tenant)
 
-    result =
-      RequestMetrics.track(:broadcast, :http, tenant.external_id, fn ->
-        with {:ok, persist} <- parse_persist(conn.query_params),
-             {:ok, payload, content_type} <- payload(conn) do
-          SingleBroadcast.broadcast(auth_params, tenant, topic, event, payload, content_type,
-            private: private,
-            persist: persist
-          )
-        else
-          {:error, :unprocessable_entity, _} = error ->
-            {error, RequestMetrics.classify_broadcast_error(:invalid_request)}
-        end
-      end)
-
-    with :ok <- result, do: send_resp(conn, :accepted, "")
+    with :ok <- handle_broadcast(conn, auth_params, tenant, topic, event, private),
+         do: send_resp(conn, :accepted, "")
   end
 
+  # Records the outcome of the request. An error is logged here and replied to by RealtimeWeb.FallbackController.
+  defp handle_broadcast(conn, auth_params, tenant, topic, event, private) do
+    with {:ok, persist} <- parse_persist(conn.query_params),
+         {:ok, payload, content_type} <- payload(conn),
+         :ok <-
+           SingleBroadcast.broadcast(auth_params, tenant, topic, event, payload, content_type,
+             private: private,
+             persist: persist
+           ) do
+      RequestMetrics.record(:broadcast, :http, tenant.external_id, :success)
+    else
+      error ->
+        client_error = ErrorCatalog.lookup(error)
+        log_client_error(BroadcastHttpErrors.log_as(client_error))
+        RequestMetrics.record(:broadcast, :http, tenant.external_id, client_error)
+        {:error, client_error}
+    end
+  catch
+    class, reason ->
+      RequestMetrics.record(:broadcast, :http, tenant.external_id, {:internal_failure, class})
+      :erlang.raise(class, reason, __STACKTRACE__)
+  end
+
+  defp log_client_error(nil), do: :ok
+
+  defp log_client_error(%ClientError{code: code} = client_error),
+    do: log_error(code, ClientError.log_text(client_error))
+
+  # The payload can be any JSON value, the same as realtime.send(). The JSON parser keeps the decoded body
+  # in conn.private, because body_params can't tell the array `[1]` from the object `{"_json": [1]}`.
   defp payload(%{private: %{realtime_binary_body: body}}), do: {:ok, body, :binary}
-  defp payload(conn), do: json_payload(conn.body_params)
-
-  # Plug.Parsers.JSON wraps a body that isn't a JSON object as %{"_json" => value}
-  defp json_payload(%{"_json" => value} = body) when map_size(body) == 1 and not is_map(value),
-    do: {:error, :unprocessable_entity, "Payload must be a JSON object"}
-
-  defp json_payload(body), do: {:ok, body, :json}
+  defp payload(%{private: %{realtime_json_body: body}}), do: {:ok, body, :json}
+  # Plug.Parsers skips a conn whose body_params are already set, for example a Phoenix.ConnTest post
+  # with a map body. Such a body is always an object, so body_params is the payload.
+  defp payload(conn), do: {:ok, conn.body_params, :json}
 
   # The query string carries the same `persist` shape as the WebSocket frame, except that Plug decodes
   # every value as a string: `persist=true` and `persist[ttl]=3600`.
   defp parse_persist(params) do
     case Messages.parse_persist(params["persist"]) do
       {:error, :invalid_ttl} ->
-        {:error, :unprocessable_entity,
-         "persist ttl must be a positive integer of seconds from 1 to #{Messages.max_ttl_seconds()}"}
+        {:error, :persistence_invalid_ttl}
 
       persist ->
         persist
@@ -146,6 +165,7 @@ defmodule RealtimeWeb.BroadcastSingleController do
   defp build_auth_params(conn, tenant) do
     Authorization.build_authorization_params(%{
       tenant_id: tenant.external_id,
+      tenant_region: Realtime.Telemetry.tenant_region(tenant),
       headers: conn.req_headers,
       claims: conn.assigns.claims,
       role: conn.assigns.role,

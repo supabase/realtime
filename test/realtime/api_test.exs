@@ -11,7 +11,6 @@ defmodule Realtime.ApiTest do
   alias Realtime.Api.Tenant
   alias Realtime.Crypto
   alias Realtime.Env
-  alias Realtime.GenCounter
   alias Realtime.GenRpc
   alias Realtime.Nodes
   alias Realtime.RateCounter
@@ -412,29 +411,16 @@ defmodule Realtime.ApiTest do
       assert {:ok, %Tenant{}} = Api.update_tenant_by_external_id(tenant.external_id, %{name: tenant.name})
     end
 
-    test "change to max_events_per_second publishes update to respective rate counters", %{tenants: [tenant | _]} do
-      expect(RateCounter, :publish_update, fn key ->
-        assert key == Realtime.Tenants.events_per_second_key(tenant.external_id)
-      end)
-
-      expect(RateCounter, :publish_update, fn key ->
-        assert key == Realtime.Tenants.db_events_per_second_key(tenant.external_id)
-      end)
-
-      reject(&RateCounter.publish_update/1)
-
-      assert {:ok, %Tenant{}} = Api.update_tenant_by_external_id(tenant.external_id, %{max_events_per_second: 123})
-    end
-
-    test "change to max_presence_events_per_second publishes update to rate counters", %{tenants: [tenant | _]} do
-      expect(RateCounter, :publish_update, fn key ->
-        assert key == Realtime.Tenants.presence_events_per_second_key(tenant.external_id)
-      end)
-
+    test "change to max_events_per_second or max_presence_events_per_second does not restart rate counters", %{
+      tenants: [tenant | _]
+    } do
       reject(&RateCounter.publish_update/1)
 
       assert {:ok, %Tenant{}} =
-               Api.update_tenant_by_external_id(tenant.external_id, %{max_presence_events_per_second: 123})
+               Api.update_tenant_by_external_id(tenant.external_id, %{
+                 max_events_per_second: 123,
+                 max_presence_events_per_second: 123
+               })
     end
 
     test "change to extensions publishes update to rate counters", %{tenants: [tenant | _]} do
@@ -481,23 +467,6 @@ defmodule Realtime.ApiTest do
       assert true == Api.delete_tenant_by_external_id(tenant.external_id)
       assert false == Api.delete_tenant_by_external_id("undef_tenant")
       assert_raise Ecto.NoResultsError, fn -> Api.get_tenant!(tenant.id) end
-    end
-  end
-
-  describe "preload_counters/1" do
-    setup [:create_tenants]
-
-    test "preloads counters for a given tenant ", %{tenants: [tenant | _]} do
-      tenant = Repo.reload!(tenant)
-      assert Api.preload_counters(nil) == nil
-
-      expect(GenCounter, :get, fn _ -> 1 end)
-      expect(RateCounter, :get, fn _ -> {:ok, %RateCounter{avg: 2}} end)
-      counters = Api.preload_counters(tenant)
-      assert counters.events_per_second_rolling == 2
-      assert counters.events_per_second_now == 1
-
-      assert Api.preload_counters(nil, :any) == nil
     end
   end
 

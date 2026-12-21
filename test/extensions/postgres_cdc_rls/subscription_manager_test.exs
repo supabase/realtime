@@ -119,6 +119,33 @@ defmodule Extensions.PostgresCdcRls.SubscriptionManagerTest do
     end
   end
 
+  describe "telemetry" do
+    test "the subscribers count has the tenant region", %{pid: pid, tenant: %{external_id: external_id}} do
+      event = [:realtime, :subscriptions, :manager, :subscribers]
+      ref = :telemetry_test.attach_event_handlers(self(), [event])
+
+      send(pid, :check_no_users)
+
+      assert_receive {^event, ^ref, %{count: 0}, %{tenant: ^external_id, tenant_region: "us-east-1"}}
+    end
+
+    test "a dead subscriber has the tenant region", %{pid: pid, args: args, tenant: %{external_id: external_id}} do
+      event = [:realtime, :subscriptions, :manager, :dead_pid]
+      ref = :telemetry_test.attach_event_handlers(self(), [event])
+
+      dead_pid = spawn(fn -> :ok end)
+      Process.monitor(dead_pid)
+      assert_receive {:DOWN, _, :process, ^dead_pid, _}
+
+      # A row that the manager does not monitor, so only the active pids check finds it.
+      :ets.insert(args["subscribers_pids_table"], {dead_pid, uuid1(), make_ref(), node()})
+      send(pid, :check_active_pids)
+
+      assert_receive {^event, ^ref, %{quantity: 1},
+                      %{tenant: ^external_id, tenant_region: "us-east-1", reason: :phantom}}
+    end
+  end
+
   describe "subscription deletion" do
     test "subscription is deleted when process goes away", %{pid: pid, args: args, publication: publication} do
       {:ok, ^pid, conn} = PostgresCdcRls.get_manager_conn(args["id"])
@@ -454,19 +481,19 @@ defmodule Extensions.PostgresCdcRls.SubscriptionManagerTest do
 
     test "the subscription pool carries a tighter one", %{pid: pid, args: args} do
       # Everything on this pool goes through `Subscriptions.create/5`, whose transaction deadline
-      # is 10s, so its statements get less than that.
+      # is 7s, so its statements get less than that.
       {:ok, ^pid, conn_pub} = PostgresCdcRls.get_manager_conn(args["id"])
 
-      assert %{rows: [["5s"]]} = Postgrex.query!(conn_pub, "SELECT current_setting('statement_timeout')", [])
+      assert %{rows: [["4s"]]} = Postgrex.query!(conn_pub, "SELECT current_setting('statement_timeout')", [])
     end
   end
 
   describe "queue target" do
     # How long a saturated subs pool may take to answer. DBConnection drops a checkout once it has
     # been queued for more than `2 * queue_target`, and only notices at the next `queue_interval`
-    # poll, so our 2s target over the 2s default interval puts the reply at ~6s at worst
-    # 8 seconds seems like a good ceiling
-    @shed_within 8_000
+    # poll, so our 1s target over a 1s interval puts the reply at ~3s at worst. That has to stay
+    # under the 7s transaction deadline, so the queue sheds the request before the deadline does.
+    @shed_within 4_000
 
     test "a saturated pool answers well inside the caller's RPC deadline", %{
       pid: pid,
@@ -490,7 +517,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionManagerTest do
       assert {:error, "Too many database timeouts"} =
                PostgresCdcRls.create_subscription(
                  conn_pub,
-                 tenant.external_id,
+                 Realtime.Telemetry.tenant_metadata(tenant),
                  publication,
                  pool_size,
                  [pg_change_params],
@@ -570,6 +597,28 @@ defmodule Extensions.PostgresCdcRls.SubscriptionManagerTest do
   end
 
   describe "pop_not_alive_pids/4" do
+    @tenant_metadata %{tenant: "id", tenant_region: "us-east-1"}
+
+    test "emits dead_pid with the tenant metadata for each reason" do
+      event = [:realtime, :subscriptions, :manager, :dead_pid]
+      ref = :telemetry_test.attach_event_handlers(self(), [event])
+      subscribers_pids_table = :ets.new(:table, [:public, :bag])
+      subscribers_nodes_table = :ets.new(:table, [:public, :set])
+      uuid = uuid1()
+      :ets.insert(subscribers_pids_table, {:pid1, uuid, :ref, :node1})
+      :ets.insert(subscribers_nodes_table, {string_to_binary!(uuid), :node1})
+
+      SubscriptionManager.pop_not_alive_pids(
+        [:pid1, :pid2],
+        subscribers_pids_table,
+        subscribers_nodes_table,
+        @tenant_metadata
+      )
+
+      assert_receive {^event, ^ref, %{quantity: 1}, %{tenant: "id", tenant_region: "us-east-1", reason: :phantom}}
+      assert_receive {^event, ^ref, %{quantity: 1}, %{tenant: "id", tenant_region: "us-east-1", reason: :not_found}}
+    end
+
     test "one subscription per channel" do
       subscribers_pids_table = :ets.new(:table, [:public, :bag])
       subscribers_nodes_table = :ets.new(:table, [:public, :set])
@@ -596,7 +645,12 @@ defmodule Extensions.PostgresCdcRls.SubscriptionManagerTest do
 
       not_alive =
         Enum.sort(
-          SubscriptionManager.pop_not_alive_pids([:pid1], subscribers_pids_table, subscribers_nodes_table, "id")
+          SubscriptionManager.pop_not_alive_pids(
+            [:pid1],
+            subscribers_pids_table,
+            subscribers_nodes_table,
+            @tenant_metadata
+          )
         )
 
       expected = Enum.sort([string_to_binary!(uuid1), string_to_binary!(uuid2)])
@@ -627,7 +681,12 @@ defmodule Extensions.PostgresCdcRls.SubscriptionManagerTest do
 
       :ets.insert(subscribers_nodes_table, nodes_test_data)
 
-      assert SubscriptionManager.pop_not_alive_pids([:pid1], subscribers_pids_table, subscribers_nodes_table, "id") == [
+      assert SubscriptionManager.pop_not_alive_pids(
+               [:pid1],
+               subscribers_pids_table,
+               subscribers_nodes_table,
+               @tenant_metadata
+             ) == [
                string_to_binary!(uuid1)
              ]
 
@@ -643,7 +702,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionManagerTest do
                [:nonexistent_pid],
                subscribers_pids_table,
                subscribers_nodes_table,
-               "tenant_id"
+               @tenant_metadata
              ) == []
     end
   end

@@ -11,9 +11,7 @@ defmodule Realtime.Integration.RtChannel.BroadcastTest do
 
   alias Phoenix.Socket.Message
   alias Postgrex
-  alias Realtime.Api
   alias Realtime.Database
-  alias Realtime.FeatureFlags
   alias Realtime.Integration.WebsocketClient
   alias Realtime.Tenants.Connect
   alias Realtime.Tenants.ReplicationConnection
@@ -21,6 +19,7 @@ defmodule Realtime.Integration.RtChannel.BroadcastTest do
   @moduletag :capture_log
 
   @fanout_event [:realtime, :broadcast, :fanout, :node_delivery]
+  @delivery_event [:realtime, :broadcast, :delivery, :latency]
 
   setup [:checkout_tenant]
 
@@ -255,6 +254,7 @@ defmodule Realtime.Integration.RtChannel.BroadcastTest do
     end
 
     @tag policies: [:authenticated_read_broadcast_and_presence]
+    @tag :client_contract
     test "private broadcast with ack and no write permissions replies with an unauthorized error", %{
       tenant: tenant,
       topic: topic,
@@ -273,14 +273,16 @@ defmodule Realtime.Integration.RtChannel.BroadcastTest do
       assert_receive %Message{
                        topic: ^topic,
                        event: "phx_reply",
-                       payload: %{"response" => %{"error" => "unauthorized"}, "status" => "error"}
+                       payload: %{"response" => response, "status" => "error"}
                      },
                      500
 
+      assert response == %{"error" => "unauthorized"}
       refute_receive %Message{event: "broadcast", payload: ^payload, topic: ^topic}, 500
     end
 
     @tag policies: []
+    @tag :client_contract
     test "private broadcast with valid channel and no read permissions won't join", %{
       tenant: tenant,
       topic: topic,
@@ -344,11 +346,6 @@ defmodule Realtime.Integration.RtChannel.BroadcastTest do
 
   describe "broadcast persistence" do
     setup [:rls_context]
-
-    setup %{tenant: tenant} do
-      enable_broadcast_persistence_flag!(tenant)
-      :ok
-    end
 
     test "public broadcast is delivered but not stored", %{
       tenant: tenant,
@@ -551,6 +548,7 @@ defmodule Realtime.Integration.RtChannel.BroadcastTest do
     end
 
     @tag serializer: RealtimeWeb.Socket.V2Serializer
+    @tag :client_contract
     test "asking to persist on a topic the policy denies is delivered, not stored, and acks the error", %{
       tenant: tenant,
       db_conn: db_conn,
@@ -625,6 +623,7 @@ defmodule Realtime.Integration.RtChannel.BroadcastTest do
     end
 
     @tag serializer: RealtimeWeb.Socket.V2Serializer
+    @tag :client_contract
     test "dropping the persistence policy stops new broadcasts from being stored", %{
       tenant: tenant,
       db_conn: db_conn,
@@ -956,8 +955,69 @@ defmodule Realtime.Integration.RtChannel.BroadcastTest do
 
       # The replication connection emits this event right after pubsub_broadcast returns. A fan-out
       # event from inside that call would come from the same process, so it would arrive first.
-      assert_receive {[:realtime, :tenants, :broadcast_from_database], ^db_ref, _, %{tenant: ^external_id}}, 2000
+      assert_receive {[:realtime, :tenants, :broadcast_from_database], ^db_ref, _,
+                      %{tenant: ^external_id, tenant_region: "us-east-1"}},
+                     2000
+
       refute_received {@fanout_event, ^ref, _, %{tenant: ^external_id}}
+    end
+  end
+
+  describe "broadcast delivery latency" do
+    setup [:rls_context, :attach_delivery_telemetry]
+
+    test "a client broadcast is measured once for the other client listening", %{
+      tenant: tenant,
+      serializer: serializer,
+      delivery_ref: ref
+    } do
+      external_id = tenant.external_id
+      topic = "realtime:#{random_string()}"
+      config = %{config: %{broadcast: %{self: false}, private: false}}
+
+      {sender, _} = get_connection(tenant, serializer)
+      {receiver, _} = get_connection(tenant, serializer)
+      WebsocketClient.join(sender, topic, config)
+      WebsocketClient.join(receiver, topic, config)
+      assert_receive %Message{event: "phx_reply", payload: %{"status" => "ok"}, topic: ^topic}, 300
+      assert_receive %Message{event: "phx_reply", payload: %{"status" => "ok"}, topic: ^topic}, 300
+
+      payload = %{"event" => "TEST", "payload" => %{"msg" => 1}, "type" => "broadcast"}
+      WebsocketClient.send_event(sender, topic, "broadcast", payload)
+
+      assert_receive %Message{event: "broadcast", payload: ^payload, topic: ^topic}, 500
+
+      assert_receive {@delivery_event, ^ref, %{latency: latency}, %{tenant: ^external_id, origin: :local}}
+                     when is_integer(latency),
+                     500
+
+      refute_receive {@delivery_event, ^ref, _, %{tenant: ^external_id}}
+    end
+
+    @tag policies: [:authenticated_read_broadcast_and_presence, :authenticated_write_broadcast_and_presence]
+    test "a realtime.send broadcast is measured", %{
+      tenant: tenant,
+      topic: topic,
+      db_conn: db_conn,
+      serializer: serializer,
+      delivery_ref: ref
+    } do
+      external_id = tenant.external_id
+      full_topic = "realtime:#{topic}"
+
+      {socket, _} = get_connection(tenant, serializer, role: "authenticated")
+      WebsocketClient.join(socket, full_topic, %{config: %{broadcast: %{self: true}, private: true}})
+      assert_receive %Message{event: "phx_reply", payload: %{"status" => "ok"}}, 500
+      assert ReplicationConnection.ready?(external_id)
+
+      Postgrex.query!(
+        db_conn,
+        "SELECT realtime.send (jsonb_build_object ('value', 1), 'event', $1 :: text, TRUE::bool);",
+        [topic]
+      )
+
+      assert_receive %Message{event: "broadcast", topic: ^full_topic}, 1000
+      assert_receive {@delivery_event, ^ref, _, %{tenant: ^external_id, origin: :local}}, 1000
     end
   end
 
@@ -1006,8 +1066,7 @@ defmodule Realtime.Integration.RtChannel.BroadcastTest do
     end
 
     @tag policies: [:authenticated_read_broadcast_and_presence, :authenticated_write_broadcast_and_presence],
-         requires_data: true,
-         requires_pg_140006: true
+         requires_data: true
     test "broadcast update event changes on update in table with trigger", %{
       tenant: tenant,
       topic: topic,
@@ -1052,8 +1111,7 @@ defmodule Realtime.Integration.RtChannel.BroadcastTest do
                      1000
     end
 
-    @tag policies: [:authenticated_read_broadcast_and_presence, :authenticated_write_broadcast_and_presence],
-         requires_pg_140006: true
+    @tag policies: [:authenticated_read_broadcast_and_presence, :authenticated_write_broadcast_and_presence]
     test "broadcast delete event changes on delete in table with trigger", %{
       tenant: tenant,
       topic: topic,
@@ -1260,6 +1318,10 @@ defmodule Realtime.Integration.RtChannel.BroadcastTest do
     %{fanout_ref: :telemetry_test.attach_event_handlers(self(), [@fanout_event])}
   end
 
+  defp attach_delivery_telemetry(_context) do
+    %{delivery_ref: :telemetry_test.attach_event_handlers(self(), [@delivery_event])}
+  end
+
   defp setup_trigger(%{tenant: tenant, topic: topic}) do
     {:ok, db_conn} = Database.connect(tenant, "realtime_test", :stop)
     random_name = String.downcase("test_#{random_string()}")
@@ -1324,16 +1386,5 @@ defmodule Realtime.Integration.RtChannel.BroadcastTest do
 
   defp create_message_policy(db_conn, name, definition) do
     Postgrex.query!(db_conn, "CREATE POLICY #{name} ON realtime.messages #{definition}", [])
-  end
-
-  # Enables the `broadcast_persistence` flag for real: the flag is created and pushed into the local
-  # FeatureFlags cache so the channel and replication connection processes read it synchronously, and
-  # torn down afterwards so it does not leak into other tests via the shared in-memory cache.
-  defp enable_broadcast_persistence_flag!(tenant) do
-    {:ok, flag} = Api.upsert_feature_flag(%{name: "broadcast_persistence", enabled: false})
-    FeatureFlags.Cache.update_cache(flag)
-    {:ok, tenant} = FeatureFlags.set_tenant_flag("broadcast_persistence", tenant.external_id, true)
-    Realtime.Tenants.Cache.update_cache(tenant)
-    on_exit(fn -> FeatureFlags.Cache.invalidate_cache("broadcast_persistence") end)
   end
 end

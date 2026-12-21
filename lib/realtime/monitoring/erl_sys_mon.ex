@@ -40,7 +40,8 @@ defmodule Realtime.ErlSysMon do
       |> Process.info(:dictionary)
       |> case do
         {:dictionary, dict} when is_list(dict) ->
-          {List.keyfind(dict, :"$initial_call", 0), List.keyfind(dict, :"$ancestors", 0)}
+          {List.keyfind(dict, :"$initial_call", 0), List.keyfind(dict, :"$ancestors", 0),
+           List.keyfind(dict, :"$process_label", 0)}
 
         other ->
           other

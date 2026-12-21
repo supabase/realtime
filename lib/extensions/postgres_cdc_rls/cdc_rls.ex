@@ -9,6 +9,7 @@ defmodule Extensions.PostgresCdcRls do
   alias Extensions.PostgresCdcRls, as: Rls
   alias Realtime.GenCounter
   alias Realtime.GenRpc
+  alias Realtime.Telemetry
   alias RealtimeWeb.Endpoint
   alias Rls.Subscriptions
 
@@ -33,16 +34,30 @@ defmodule Extensions.PostgresCdcRls do
     with {:ok, subscription_list} <- subscription_list(params_list) do
       pool_size = Map.get(settings, "subcriber_pool_size", 4)
       publication = settings["publication"]
-      create_subscription(conn, tenant, publication, pool_size, subscription_list, manager_pid, self())
+      tenant_metadata = Telemetry.tenant_metadata(tenant, settings["region"])
+      create_subscription(conn, tenant_metadata, publication, pool_size, subscription_list, manager_pid, self())
     end
   end
 
   @database_timeout_reason "Too many database timeouts"
 
-  def create_subscription(conn, tenant, publication, pool_size, subscription_list, manager_pid, caller)
+  def create_subscription(
+        conn,
+        %{tenant: tenant} = tenant_metadata,
+        publication,
+        pool_size,
+        subscription_list,
+        manager_pid,
+        caller
+      )
       when node(conn) == node() do
     with_rate_counter(tenant, pool_size, fn rate_counter ->
-      case Subscriptions.create(conn, publication, subscription_list, manager_pid, caller) do
+      {duration, result} =
+        :timer.tc(fn -> Subscriptions.create(conn, publication, subscription_list, manager_pid, caller) end)
+
+      emit_create_duration(tenant_metadata, duration, result)
+
+      case result do
         {:error, %DBConnection.ConnectionError{}} ->
           GenCounter.add(rate_counter.id)
           {:error, @database_timeout_reason}
@@ -62,9 +77,17 @@ defmodule Extensions.PostgresCdcRls do
     end)
   end
 
-  def create_subscription(conn, tenant, publication, pool_size, subscription_list, manager_pid, caller) do
+  def create_subscription(
+        conn,
+        %{tenant: tenant} = tenant_metadata,
+        publication,
+        pool_size,
+        subscription_list,
+        manager_pid,
+        caller
+      ) do
     with_rate_counter(tenant, pool_size, fn rate_counter ->
-      args = [conn, tenant, publication, pool_size, subscription_list, manager_pid, caller]
+      args = [conn, tenant_metadata, publication, pool_size, subscription_list, manager_pid, caller]
 
       case GenRpc.call(node(conn), __MODULE__, :create_subscription, args, timeout: 15_000, tenant_id: tenant) do
         {:error, @database_timeout_reason} ->
@@ -75,6 +98,16 @@ defmodule Extensions.PostgresCdcRls do
           response
       end
     end)
+  end
+
+  defp emit_create_duration(tenant_metadata, duration, result) do
+    result = if match?({:ok, _}, result), do: :ok, else: :error
+
+    Telemetry.execute(
+      [:realtime, :subscriptions, :create],
+      %{duration: duration},
+      Map.put(tenant_metadata, :result, result)
+    )
   end
 
   defp with_rate_counter(tenant, pool_size, fun) do
@@ -111,7 +144,8 @@ defmodule Extensions.PostgresCdcRls do
 
   @impl true
   def handle_subscribe(_, tenant, metadata) do
-    Endpoint.subscribe("realtime:postgres:" <> tenant, metadata)
+    sender = Rls.FastlaneSender.sender(Keyword.fetch!(metadata, :metadata))
+    Endpoint.subscribe("realtime:postgres:" <> tenant, sender: sender)
   end
 
   @impl true

@@ -1,6 +1,7 @@
 defmodule RealtimeWeb.EndpointTest do
   use ExUnit.Case, async: false
 
+  alias Realtime.Integration.WebsocketClient
   alias RealtimeWeb.Endpoint
 
   describe "log_level/1" do
@@ -33,6 +34,17 @@ defmodule RealtimeWeb.EndpointTest do
       on_exit(fn -> Application.put_env(:realtime, :disable_healthcheck_logging, false) end)
 
       assert Endpoint.log_level(%{path_info: ["healthcheck"], status: 200}) == false
+    end
+  end
+
+  describe "/live socket" do
+    test "closes the connection when a frame exceeds max_frame_size" do
+      url = "ws://live.localhost:#{Endpoint.config(:http)[:port]}/live/websocket?vsn=2.0.0"
+      {:ok, socket} = WebsocketClient.connect(self(), url, :noop)
+
+      :ok = WebsocketClient.send(socket, {:text, String.duplicate("a", 65_537)})
+
+      assert_receive {:close_code, 1009}
     end
   end
 

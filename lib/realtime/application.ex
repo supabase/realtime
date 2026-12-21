@@ -149,8 +149,13 @@ defmodule Realtime.Application do
         # the Muster coordinator terminates. See Realtime.MusterDrainer.
         {Realtime.MusterDrainer,
          scope: muster_scope, drain_opts: Application.get_env(:realtime, :muster_drain_opts, [])},
+        # FastlaneSender delivery depends on the Phoenix.PubSub dispatcher, because it calls the subscription senders.
         {Phoenix.PubSub,
-         name: Realtime.PubSub, pool_size: 10, adapter: pubsub_adapter(), broadcast_pool_size: broadcast_pool_size},
+         name: Realtime.PubSub,
+         pool_size: 10,
+         adapter: pubsub_adapter(),
+         broadcast_pool_size: broadcast_pool_size,
+         dispatcher: Phoenix.PubSub},
         {Forum.Census,
          [
            :users,
@@ -195,6 +200,12 @@ defmodule Realtime.Application do
          strategy: :one_for_one,
          name: Connect.DynamicSupervisor,
          partitions: connect_partition_slots},
+        {PartitionSupervisor,
+         child_spec: DynamicSupervisor,
+         strategy: :one_for_one,
+         name: Realtime.Messages.Producer.DynamicSupervisor,
+         partitions: connect_partition_slots},
+        {Realtime.Messages.Router, pool_size: broadcast_pool_size},
         Realtime.Tenants.Reconnector,
         RealtimeWeb.Endpoint,
         {RealtimeWeb.Presence,

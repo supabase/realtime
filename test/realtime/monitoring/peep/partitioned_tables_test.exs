@@ -1,11 +1,3 @@
-Application.put_env(:peep, :test_storages, [
-  {Realtime.Monitoring.Peep.PartitionedTables, [tables: 4]},
-  {Realtime.Monitoring.Peep.PartitionedTables, [tables: 4, routing_tag: :tenant_id]},
-  {Realtime.Monitoring.Peep.PartitionedTables, [tables: 1]}
-])
-
-Code.require_file("../../../../deps/peep/test/shared/storage_test.exs", __DIR__)
-
 defmodule Realtime.Monitoring.Peep.PartitionedTablesTest do
   use ExUnit.Case, async: true
 
@@ -35,12 +27,12 @@ defmodule Realtime.Monitoring.Peep.PartitionedTablesTest do
       tags_a = %{tenant_id: tenant_a}
       tags_b = %{tenant_id: tenant_b}
 
-      for _ <- 1..3, do: Peep.insert_metric(name, counter, 1, tags_a)
-      for _ <- 1..7, do: Peep.insert_metric(name, counter, 1, tags_b)
-      for _ <- 1..11, do: Peep.insert_metric(name, counter, 1, %{})
-      Peep.insert_metric(name, last_value, 42, tags_a)
-      Peep.insert_metric(name, last_value, 99, tags_b)
-      Peep.insert_metric(name, last_value, 111, %{})
+      for _ <- 1..3, do: PeepHelper.insert_metric(name, counter, 1, tags_a)
+      for _ <- 1..7, do: PeepHelper.insert_metric(name, counter, 1, tags_b)
+      for _ <- 1..11, do: PeepHelper.insert_metric(name, counter, 1, %{})
+      PeepHelper.insert_metric(name, last_value, 42, tags_a)
+      PeepHelper.insert_metric(name, last_value, 99, tags_b)
+      PeepHelper.insert_metric(name, last_value, 111, %{})
 
       all = Peep.get_all_metrics(name)
 

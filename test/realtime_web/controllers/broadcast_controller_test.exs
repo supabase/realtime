@@ -6,7 +6,6 @@ defmodule RealtimeWeb.BroadcastControllerTest do
 
   alias Realtime.Crypto
   alias Realtime.GenCounter
-  alias Realtime.RateCounter
   alias Realtime.Tenants
   alias Realtime.Database
 
@@ -30,16 +29,9 @@ defmodule RealtimeWeb.BroadcastControllerTest do
   end
 
   defp subscribe(tenant_topic, topic) do
-    fastlane =
-      RealtimeChannel.MessageDispatcher.fastlane_metadata(
-        self(),
-        Phoenix.Socket.V1.JSONSerializer,
-        topic,
-        :error,
-        "tenant_id"
-      )
+    sender = RealtimeChannel.FastlaneSender.sender(self(), Phoenix.Socket.V1.JSONSerializer, topic, :error, "tenant_id")
 
-    Endpoint.subscribe(tenant_topic, metadata: fastlane)
+    Endpoint.subscribe(tenant_topic, sender: sender)
   end
 
   defp assert_receive_messages(count) do
@@ -55,10 +47,8 @@ defmodule RealtimeWeb.BroadcastControllerTest do
   describe "broadcast" do
     test "returns 202 when batch of messages is broadcasted", %{conn: conn, tenant: tenant} do
       broadcast_events_key = Tenants.events_per_second_key(tenant)
-      request_events_key = Tenants.requests_per_second_key(tenant)
 
       GenCounter
-      |> expect(:add, fn ^request_events_key -> :ok end)
       |> expect(:add, 3, fn ^broadcast_events_key -> :ok end)
 
       # |> stub(:add, fn key -> call_original(GenCounter, :add, [key]) end)
@@ -149,9 +139,6 @@ defmodule RealtimeWeb.BroadcastControllerTest do
 
       assert conn.status == 422
 
-      {:ok, rate_counter} = RateCounterHelper.tick!(Tenants.requests_per_second_rate(tenant))
-      assert rate_counter.avg != 0.0
-
       {:ok, rate_counter} = RateCounterHelper.tick!(Tenants.events_per_second_rate(tenant))
       assert [0 | _] = rate_counter.bucket
 
@@ -187,7 +174,7 @@ defmodule RealtimeWeb.BroadcastControllerTest do
     test "returns 403 and does not broadcast when tenant is suspended", %{conn: conn, tenant: tenant} do
       Realtime.Tenants.Cache.update_cache(%{tenant | suspend: true})
 
-      reject(&TenantBroadcaster.pubsub_broadcast/5)
+      reject(&TenantBroadcaster.pubsub_broadcast/4)
 
       conn =
         post(conn, Routes.broadcast_path(conn, :broadcast), %{
@@ -198,62 +185,7 @@ defmodule RealtimeWeb.BroadcastControllerTest do
 
       assert conn.status == 403
       assert conn.resp_body == Jason.encode!(%{message: "Tenant is suspended"})
-      assert calls(&TenantBroadcaster.pubsub_broadcast/5) == []
-    end
-  end
-
-  describe "too many requests" do
-    test "batch will exceed rate limit", %{conn: conn, tenant: tenant} do
-      requests_rate = Tenants.requests_per_second_rate(tenant)
-      events_rate = Tenants.events_per_second_rate(tenant)
-
-      RateCounter
-      |> stub(:new, fn _ -> {:ok, nil} end)
-      |> stub(:get, fn
-        ^requests_rate -> {:ok, %RateCounter{avg: 0}}
-        ^events_rate -> {:ok, %RateCounter{avg: 10}}
-      end)
-
-      conn =
-        post(conn, Routes.broadcast_path(conn, :broadcast), %{
-          "messages" =>
-            Stream.repeatedly(fn ->
-              %{
-                "topic" => Tenants.tenant_topic(tenant, "sub_topic"),
-                "payload" => %{"data" => "data"},
-                "event" => "event"
-              }
-            end)
-            |> Enum.take(1000)
-        })
-
-      assert conn.status == 429
-
-      assert conn.resp_body ==
-               Jason.encode!(%{
-                 message: "Too many messages to broadcast, please reduce the batch size"
-               })
-    end
-
-    test "user has hit the rate limit", %{conn: conn, tenant: tenant} do
-      requests_rate = Tenants.requests_per_second_rate(tenant)
-      events_rate = Tenants.events_per_second_rate(tenant)
-
-      RateCounter
-      |> stub(:new, fn _ -> {:ok, nil} end)
-      |> stub(:get, fn
-        ^requests_rate -> {:ok, %RateCounter{avg: 0}}
-        ^events_rate -> {:ok, %RateCounter{avg: 1000}}
-      end)
-
-      messages = [
-        %{"topic" => Tenants.tenant_topic(tenant, "sub_topic"), "payload" => %{"data" => "data"}, "event" => "event"}
-      ]
-
-      conn = generate_conn(conn, tenant)
-      conn = post(conn, Routes.broadcast_path(conn, :broadcast), %{"messages" => messages})
-      assert conn.status == 429
-      assert conn.resp_body == Jason.encode!(%{message: "You have exceeded your rate limit"})
+      assert calls(&TenantBroadcaster.pubsub_broadcast/4) == []
     end
   end
 
@@ -324,9 +256,8 @@ defmodule RealtimeWeb.BroadcastControllerTest do
       db_conn: db_conn,
       tenant: tenant
     } do
-      request_events_key = Tenants.requests_per_second_key(tenant)
       broadcast_events_key = Tenants.events_per_second_key(tenant)
-      expect(TenantBroadcaster, :pubsub_broadcast, 5, fn _, _, _, _, _ -> :ok end)
+      expect(TenantBroadcaster, :pubsub_broadcast, 5, fn _, _, _, _ -> :ok end)
 
       messages_to_send =
         Stream.repeatedly(fn -> generate_message_with_policies(db_conn, tenant) end)
@@ -343,12 +274,11 @@ defmodule RealtimeWeb.BroadcastControllerTest do
         end)
 
       GenCounter
-      |> expect(:add, fn ^request_events_key -> :ok end)
       |> expect(:add, length(messages), fn ^broadcast_events_key -> :ok end)
 
       conn = post(conn, Routes.broadcast_path(conn, :broadcast), %{"messages" => messages})
 
-      broadcast_calls = calls(&TenantBroadcaster.pubsub_broadcast/5)
+      broadcast_calls = calls(&TenantBroadcaster.pubsub_broadcast/4)
 
       Enum.each(messages_to_send, fn %{topic: topic} ->
         broadcast_topic = Tenants.tenant_topic(tenant, topic, false)
@@ -364,7 +294,7 @@ defmodule RealtimeWeb.BroadcastControllerTest do
         }
 
         assert Enum.any?(broadcast_calls, fn
-                 [_, ^broadcast_topic, ^message, RealtimeChannel.MessageDispatcher, :broadcast] -> true
+                 [_, ^broadcast_topic, ^message, :broadcast] -> true
                  _ -> false
                end)
       end)
@@ -378,9 +308,8 @@ defmodule RealtimeWeb.BroadcastControllerTest do
       db_conn: db_conn,
       tenant: tenant
     } do
-      request_events_key = Tenants.requests_per_second_key(tenant)
       broadcast_events_key = Tenants.events_per_second_key(tenant)
-      expect(TenantBroadcaster, :pubsub_broadcast, 6, fn _, _, _, _, _ -> :ok end)
+      expect(TenantBroadcaster, :pubsub_broadcast, 6, fn _, _, _, _ -> :ok end)
 
       channels =
         Stream.repeatedly(fn -> generate_message_with_policies(db_conn, tenant) end)
@@ -407,12 +336,11 @@ defmodule RealtimeWeb.BroadcastControllerTest do
           ]
 
       GenCounter
-      |> expect(:add, fn ^request_events_key -> :ok end)
       |> expect(:add, length(messages), fn ^broadcast_events_key -> :ok end)
 
       conn = post(conn, Routes.broadcast_path(conn, :broadcast), %{"messages" => messages})
 
-      broadcast_calls = calls(&TenantBroadcaster.pubsub_broadcast/5)
+      broadcast_calls = calls(&TenantBroadcaster.pubsub_broadcast/4)
 
       Enum.each(channels, fn %{topic: topic} ->
         broadcast_topic = Tenants.tenant_topic(tenant, topic, false)
@@ -428,7 +356,7 @@ defmodule RealtimeWeb.BroadcastControllerTest do
         }
 
         assert Enum.count(broadcast_calls, fn
-                 [_, ^broadcast_topic, ^message, RealtimeChannel.MessageDispatcher, :broadcast] -> true
+                 [_, ^broadcast_topic, ^message, :broadcast] -> true
                  _ -> false
                end) == 1
       end)
@@ -447,7 +375,7 @@ defmodule RealtimeWeb.BroadcastControllerTest do
       open_channel_topic = Tenants.tenant_topic(tenant, "open_channel", true)
 
       assert Enum.count(broadcast_calls, fn
-               [_, ^open_channel_topic, ^message, RealtimeChannel.MessageDispatcher, :broadcast] -> true
+               [_, ^open_channel_topic, ^message, :broadcast] -> true
                _ -> false
              end) == 1
 
@@ -460,9 +388,8 @@ defmodule RealtimeWeb.BroadcastControllerTest do
       db_conn: db_conn,
       tenant: tenant
     } do
-      request_events_key = Tenants.requests_per_second_key(tenant)
       broadcast_events_key = Tenants.events_per_second_key(tenant)
-      expect(TenantBroadcaster, :pubsub_broadcast, 5, fn _, _, _, _, _ -> :ok end)
+      expect(TenantBroadcaster, :pubsub_broadcast, 5, fn _, _, _, _ -> :ok end)
 
       messages_to_send =
         Stream.repeatedly(fn -> generate_message_with_policies(db_conn, tenant) end)
@@ -481,13 +408,12 @@ defmodule RealtimeWeb.BroadcastControllerTest do
         end)
 
       GenCounter
-      |> expect(:add, fn ^request_events_key -> :ok end)
       # remove the one message that won't be broadcasted for this user
       |> expect(:add, length(messages) - 1, fn ^broadcast_events_key -> :ok end)
 
       conn = post(conn, Routes.broadcast_path(conn, :broadcast), %{"messages" => messages})
 
-      broadcast_calls = calls(&TenantBroadcaster.pubsub_broadcast/5)
+      broadcast_calls = calls(&TenantBroadcaster.pubsub_broadcast/4)
 
       Enum.each(messages_to_send, fn %{topic: topic} ->
         broadcast_topic = Tenants.tenant_topic(tenant, topic, false)
@@ -503,7 +429,7 @@ defmodule RealtimeWeb.BroadcastControllerTest do
         }
 
         assert Enum.count(broadcast_calls, fn
-                 [_, ^broadcast_topic, ^message, RealtimeChannel.MessageDispatcher, :broadcast] -> true
+                 [_, ^broadcast_topic, ^message, :broadcast] -> true
                  _ -> false
                end) == 1
       end)
@@ -515,8 +441,7 @@ defmodule RealtimeWeb.BroadcastControllerTest do
 
     @tag role: "anon"
     test "user without permission won't broadcast", %{conn: conn, db_conn: db_conn, tenant: tenant} do
-      request_events_key = Tenants.requests_per_second_key(tenant)
-      reject(&TenantBroadcaster.pubsub_broadcast/5)
+      reject(&TenantBroadcaster.pubsub_broadcast/4)
 
       messages =
         Stream.repeatedly(fn -> generate_message_with_policies(db_conn, tenant) end)
@@ -535,8 +460,7 @@ defmodule RealtimeWeb.BroadcastControllerTest do
           }
         end)
 
-      GenCounter
-      |> expect(:add, fn ^request_events_key -> 1 end)
+      reject(&GenCounter.add/1)
 
       conn = post(conn, Routes.broadcast_path(conn, :broadcast), %{"messages" => messages})
 

@@ -27,3 +27,6 @@ rollcall-*.tar
 
 # Dialyzer PLT files.
 /priv/plts/*
+
+# Traces that the replay scenarios write.
+/tla/traces/

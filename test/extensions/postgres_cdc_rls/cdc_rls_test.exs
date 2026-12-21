@@ -255,6 +255,53 @@ defmodule Extensions.PostgresCdcRlsTest do
     end
   end
 
+  describe "subscription create duration" do
+    setup do
+      tenant = TestTenantDb.checkout_tenant(run_migrations: true)
+      event = [:realtime, :subscriptions, :create]
+      handler_id = {__MODULE__, :subscription_create_duration}
+      :telemetry.attach(handler_id, event, &__MODULE__.handle_telemetry/4, pid: self())
+      on_exit(fn -> :telemetry.detach(handler_id) end)
+      %{tenant: tenant, event: event}
+    end
+
+    test "emits the duration of a successful create tagged ok", %{tenant: tenant, event: event} do
+      %Tenant{extensions: extensions, external_id: external_id} = tenant
+      postgres_extension = PostgresCdc.filter_settings("postgres_cdc_rls", extensions)
+      region = Realtime.Telemetry.tenant_region(tenant)
+
+      expect(Subscriptions, :create, fn _conn, _publication, _subscription_list, _manager, _caller ->
+        Process.sleep(20)
+        {:ok, []}
+      end)
+
+      # The region comes from the extension settings the caller already holds
+      reject(&Realtime.Tenants.Cache.get_tenant_by_external_id/1)
+
+      assert {:ok, []} =
+               PostgresCdcRls.handle_after_connect({:manager_pid, self()}, postgres_extension, %{}, external_id)
+
+      assert_receive {:telemetry, ^event, %{duration: duration},
+                      %{tenant: ^external_id, tenant_region: ^region, result: :ok}}
+
+      assert duration >= 20_000
+    end
+
+    test "emits the duration of a failed create tagged error", %{tenant: tenant, event: event} do
+      %Tenant{extensions: extensions, external_id: external_id} = tenant
+      postgres_extension = PostgresCdc.filter_settings("postgres_cdc_rls", extensions)
+
+      expect(Subscriptions, :create, fn _conn, _publication, _subscription_list, _manager, _caller ->
+        {:error, %DBConnection.ConnectionError{}}
+      end)
+
+      assert {:error, "Too many database timeouts"} =
+               PostgresCdcRls.handle_after_connect({:manager_pid, self()}, postgres_extension, %{}, external_id)
+
+      assert_receive {:telemetry, ^event, %{duration: _}, %{tenant: ^external_id, result: :error}}
+    end
+  end
+
   describe "region rebalancing" do
     setup do
       tenant = TestTenantDb.checkout_tenant(run_migrations: true)
@@ -372,14 +419,14 @@ defmodule Extensions.PostgresCdcRlsTest do
         :telemetry,
         [:realtime, :tenants, :payload, :size],
         %{size: _},
-        %{tenant: ^external_id, message_type: :postgres_changes}
+        %{tenant: ^external_id, tenant_region: "us-east-1", message_type: :postgres_changes}
       }
     end
 
     # Flaky on OrioleDB: decoding the slot can PANIC Postgres, which kills this test.
     # Decided not to skip for now, as we recover from flakies and then we can't forget to turn it back on.
     # See https://github.com/orioledb/orioledb/issues/1589
-    test "db events rate limit works", %{tenant: tenant, conn: conn} do
+    test "db events are delivered and counted", %{tenant: tenant, conn: conn} do
       on_exit(fn -> PostgresCdcRls.handle_stop(tenant.external_id, 10_000) end)
 
       %Tenant{extensions: extensions, external_id: external_id} = tenant
@@ -392,7 +439,7 @@ defmodule Extensions.PostgresCdcRlsTest do
       PostgresCdcRls.handle_connect(args)
       # Wait for it to start
       assert_receive %{event: "ready"}, 1000
-      {:ok, response} = PostgresCdcRls.handle_connect(args)
+      {:ok, response = {manager_pid, _}} = PostgresCdcRls.handle_connect(args)
 
       # Now subscribe to the Postgres Changes
       Postgrex.query!(conn, "delete from realtime.subscription", [])
@@ -400,30 +447,28 @@ defmodule Extensions.PostgresCdcRlsTest do
       assert %Postgrex.Result{rows: [[n]]} = Postgrex.query!(conn, "select count(*) from realtime.subscription", [])
       assert n >= 1
 
+      :sys.get_state(manager_pid)
+      [{poller_pid, _}] = Registry.lookup(ReplicationPoller.Registry, external_id)
+      wait_for_poller_oids(poller_pid)
+
       rate = Realtime.Tenants.db_events_per_second_rate(tenant)
 
-      log =
-        capture_log(fn ->
-          # increment artifically the counter to  reach the limit
-          tenant.external_id
-          |> Realtime.Tenants.db_events_per_second_key()
-          |> Realtime.GenCounter.add(100_000_000)
-
-          RateCounterHelper.tick!(rate)
-        end)
-
-      assert log =~ "MessagePerSecondRateLimitReached: Too many postgres changes messages per second"
-
       # Insert a record
-      %{rows: [[_id]]} = Postgrex.query!(conn, "insert into test (details) values ('test') returning id", [])
+      %{rows: [[id]]} = Postgrex.query!(conn, "insert into test (details) values ('test') returning id", [])
 
-      refute_receive {:socket_push, :text, _}, 5000
+      assert_receive {:socket_push, :text, data}, 5000
 
-      assert {:ok, %RateCounter{id: {:channel, :db_events, ^external_id}, bucket: bucket, limit: %{triggered: true}}} =
+      assert %{
+               "event" => "postgres_changes",
+               "payload" => %{"data" => %{"type" => "INSERT", "record" => %{"id" => ^id}}}
+             } =
+               Jason.decode!(data)
+
+      assert {:ok, %RateCounter{id: {:channel, :db_events, ^external_id}, bucket: bucket}} =
                RateCounterHelper.tick!(rate)
 
-      # Nothing has changed
-      assert Enum.sum(bucket) == 100_000_000
+      # The delivered change is counted
+      assert Enum.sum(bucket) >= 1
     end
   end
 
