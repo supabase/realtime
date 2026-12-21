@@ -348,7 +348,13 @@ defmodule RealtimeWeb.RealtimeChannelTest do
       tenant_id = tenant.external_id
       request_ref = :telemetry_test.attach_event_handlers(self(), [@request_event])
 
-      stub(Extensions.PostgresCdcRls, :handle_after_connect, fn _, _, _, _ -> {:error, "Too many database timeouts"} end)
+      stub(Extensions.PostgresCdcRls.Subscriptions, :create, fn _conn,
+                                                                _publication,
+                                                                _subscription_list,
+                                                                _manager,
+                                                                _caller ->
+        {:error, {:database_timeout, %Postgrex.Error{postgres: %{code: :query_canceled}}}}
+      end)
 
       log =
         capture_log(fn ->
