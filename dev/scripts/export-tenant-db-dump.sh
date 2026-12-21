@@ -52,6 +52,7 @@ cat <<SQL
 --
 -- Beyond priv/repo/tenant_schema it also:
 --   - creates the $role role
+--   - grants $role to postgres where supautils does not give postgres the realtime policy grants
 --   - creates realtime.schema_migrations, records every applied version and revokes every role
 --     but its owner from it
 --   - sets ALTER DEFAULT PRIVILEGES and the dashboard_user/postgres grants
@@ -62,6 +63,20 @@ DO \$\$
 BEGIN
   IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = '$role') THEN
 $role_sql
+  END IF;
+END \$\$;
+
+-- postgres must be able to manage policies on the realtime tables, which $role owns.
+-- If supautils.policy_grants gives postgres that right, postgres needs no membership.
+-- Otherwise, as on older images, postgres gets it through membership in $role.
+DO \$\$
+DECLARE
+  grants text := current_setting('supautils.policy_grants', true);
+BEGIN
+  IF grants LIKE '%realtime.messages%' AND grants LIKE '%realtime.subscription%' THEN
+    REVOKE $role FROM postgres;
+  ELSE
+    GRANT $role TO postgres;
   END IF;
 END \$\$;
 
