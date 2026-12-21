@@ -42,6 +42,7 @@ defmodule RealtimeWeb.UserSocket do
     {:ok, {state, socket}} = super(state)
     size = :persistent_term.get({__MODULE__, :websocket_max_heap_size})
     set_max_heap_size(socket.assigns.tenant, size)
+    Process.flag(:fullsweep_after, :persistent_term.get({__MODULE__, :websocket_fullsweep_after}))
 
     # Phoenix decodes large messages in a separate process capped by max_parse_heap_size
     state = %{state | max_parse_heap_size: size}

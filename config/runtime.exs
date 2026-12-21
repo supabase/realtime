@@ -211,6 +211,7 @@ muster_drain_settle_ms = Env.get_integer("MUSTER_DRAIN_SETTLE_MS", 7_500)
 # so every node sees the mark before this node stops its tenant processes. Adds to shutdown time.
 node_drain_settle_ms = Env.get_integer("NODE_DRAIN_SETTLE_MS", :timer.seconds(1))
 websocket_max_heap_size = div(Env.get_integer("WEBSOCKET_MAX_HEAP_SIZE", 50_000_000), :erlang.system_info(:wordsize))
+websocket_fullsweep_after = Env.get_integer("WEBSOCKET_FULLSWEEP_AFTER", 20)
 
 cluster_strategies = Env.get_binary("CLUSTER_STRATEGIES", "POSTGRES")
 
@@ -309,6 +310,7 @@ config :realtime, Realtime.Repo, repo_opts
 
 config :realtime,
   websocket_max_heap_size: websocket_max_heap_size,
+  websocket_fullsweep_after: websocket_fullsweep_after,
   migration_partition_slots: migration_partition_slots,
   connect_partition_slots: connect_partition_slots,
   rebalance_check_interval_in_ms: rebalance_check_interval_in_ms,
