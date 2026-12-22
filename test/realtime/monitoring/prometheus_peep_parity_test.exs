@@ -167,6 +167,11 @@ defmodule Realtime.Monitoring.PrometheusPeepParityTest do
       id: name
     )
 
+    # Peep attaches telemetry handlers for the metric events. The live PromEx metrics use real
+    # event names that other async tests emit, so remove them: the test writes with PeepHelper.
+    for %{id: {Peep.EventHandler, ^name, _} = id} <- :telemetry.list_handlers([]),
+        do: :telemetry.detach(id)
+
     name
   end
 
