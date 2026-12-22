@@ -2911,6 +2911,31 @@ defmodule RealtimeWeb.RealtimeChannelTest do
   end
 
   describe "confirm token" do
+    test "token with a decimal exp expires on schedule", %{tenant: tenant} do
+      jwt =
+        Generators.generate_jwt_token(tenant, %{role: "authenticated", exp: System.system_time(:second) + 2.25})
+
+      {:ok, %Socket{} = socket} = connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, jwt))
+
+      assert %Socket{channel_pid: channel_pid} = subscribe_and_join!(socket, "realtime:test", %{})
+
+      ref = Process.monitor(channel_pid)
+      assert_receive {:DOWN, ^ref, :process, ^channel_pid, _reason}, 4000
+
+      assert_receive %Socket.Message{
+        topic: "realtime:test",
+        event: "system",
+        payload: %{
+          message: message,
+          status: "error",
+          extension: "system",
+          channel: "test"
+        }
+      }
+
+      assert message =~ ~r/^Token has expired \d+ seconds ago$/
+    end
+
     test "token has expired", %{tenant: tenant} do
       jwt = Generators.generate_jwt_token(tenant, %{role: "authenticated", exp: System.system_time(:second) + 2})
       {:ok, %Socket{} = socket} = connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, jwt))
@@ -3268,6 +3293,16 @@ defmodule RealtimeWeb.RealtimeChannelTest do
       assert {:ok, _, _} = subscribe_and_join(socket, "realtime:test", %{"access_token" => jwt})
     end
 
+    test "access_token with a decimal exp has expired", %{tenant: tenant} do
+      api_key = Generators.generate_jwt_token(tenant)
+      jwt = Generators.generate_jwt_token(tenant, %{role: "authenticated", exp: System.system_time(:second) - 10.5})
+
+      assert {:ok, socket} = connect(UserSocket, %{}, conn_opts(tenant, api_key))
+
+      assert {:error, %{reason: reason}} = subscribe_and_join(socket, "realtime:test", %{"access_token" => jwt})
+      assert reason =~ ~r/^InvalidJWTToken: Token has expired \d+ seconds ago$/
+    end
+
     @tag :client_contract
     test "access_token has expired", %{tenant: tenant} do
       api_key = Generators.generate_jwt_token(tenant)
@@ -3476,6 +3511,15 @@ defmodule RealtimeWeb.RealtimeChannelTest do
                subscribe_and_join(socket, "realtime:test", %{"user_token" => user_token})
 
       assert socket.assigns.access_token == user_token
+    end
+
+    test "api_key with a decimal exp has expired", %{tenant: tenant} do
+      api_key = Generators.generate_jwt_token(tenant, %{role: "authenticated", exp: System.system_time(:second) - 10.5})
+
+      assert capture_log(fn ->
+               assert {:error, %ClientError{reason: :expired_token}} =
+                        connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, api_key))
+             end) =~ ~r/InvalidJWTToken: Token has expired \d+ seconds ago/
     end
 
     test "api_key has expired", %{tenant: tenant} do

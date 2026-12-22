@@ -25,7 +25,8 @@ defmodule RealtimeWeb.JwtVerification do
 
     defp add_claim_validator(claims, "exp") do
       current_time = current_time()
-      add_claim(claims, "exp", nil, &(is_number(&1) and &1 > current_time), message: current_time)
+      # The channel schedules its next check using the rounded claim returned by verify/3.
+      add_claim(claims, "exp", nil, &(is_number(&1) and round(&1) > current_time), message: current_time)
     end
 
     defp add_claim_validator(claims, "iat") do

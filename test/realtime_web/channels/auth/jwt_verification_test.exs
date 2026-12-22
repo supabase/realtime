@@ -148,6 +148,19 @@ defmodule RealtimeWeb.JwtVerificationTest do
       assert is_integer(current_time)
     end
 
+    test "validates decimal expiration at the same precision as the returned claim" do
+      signer = Joken.Signer.create(@alg, @jwt_secret)
+      now = 1_610_086_801
+      Mock.freeze(now)
+
+      exp = now + 0.25
+      token = Joken.generate_and_sign!(%{}, %{"exp" => exp}, signer)
+      assert {:error, [message: ^now, claim: "exp", claim_val: ^exp]} = JwtVerification.verify(token, @jwt_secret, nil)
+
+      token = Joken.generate_and_sign!(%{}, %{"exp" => now + 0.75}, signer)
+      assert {:ok, %{"exp" => 1_610_086_802}} = JwtVerification.verify(token, @jwt_secret, nil)
+    end
+
     test "when token has not expired" do
       signer = Joken.Signer.create(@alg, @jwt_secret)
 
