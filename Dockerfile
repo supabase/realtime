@@ -3,8 +3,8 @@ ARG OTP_VERSION=28.5.0.10
 ARG DEBIAN_VERSION=trixie-20261123-slim
 ARG BUILDER_IMAGE="hexpm/elixir:${ELIXIR_VERSION}-erlang-${OTP_VERSION}-debian-${DEBIAN_VERSION}"
 ARG RUNNER_IMAGE="debian:${DEBIAN_VERSION}"
-# @supabase/pg-delta@1.0.0-alpha.62
-ARG PG_DELTA_COMMIT=0c455a4e3b1cb9267cc4dc977165867e48420240
+# @supabase/pg-delta@1.0.0-alpha.66
+ARG PG_DELTA_COMMIT=1af93528607f6c1766219c9fda6adb70a7e73bdb
 
 FROM debian:${DEBIAN_VERSION} AS pgdelta-builder
 ARG PG_DELTA_COMMIT
@@ -23,7 +23,7 @@ RUN set -eux; \
     bun build --compile src/cli/main.ts --outfile /tmp/pgdelta; \
     /tmp/pgdelta --help > /dev/null; \
     xz -9 -e -T0 -c /tmp/pgdelta > /tmp/pgdelta.xz; \
-    cd / && find build -path '*/@libpg-query/parser/wasm/libpg-query.wasm' > /tmp/libpg-query.txt; \
+    cd / && find build -path '*/libpg-query/wasm/libpg-query.wasm' > /tmp/libpg-query.txt; \
     test -s /tmp/libpg-query.txt; \
     tar -czf /tmp/libpg-query.tar.gz -T /tmp/libpg-query.txt; \
     printf '%s\n' \

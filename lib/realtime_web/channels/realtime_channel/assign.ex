@@ -7,7 +7,6 @@ defmodule RealtimeWeb.RealtimeChannel.Assigns do
     :tenant,
     :tenant_region,
     :log_level,
-    :limits,
     :tenant_topic,
     :pg_sub_ref,
     :pg_change_params,
@@ -27,13 +26,6 @@ defmodule RealtimeWeb.RealtimeChannel.Assigns do
           tenant: String.t(),
           tenant_region: String.t(),
           log_level: Logger.level(),
-          limits: %{
-            max_events_per_second: integer(),
-            max_concurrent_users: integer(),
-            max_bytes_per_second: integer(),
-            max_channels_per_client: integer(),
-            max_joins_per_second: integer()
-          },
           tenant_topic: String.t(),
           pg_sub_ref: reference() | nil,
           pg_change_params: map(),

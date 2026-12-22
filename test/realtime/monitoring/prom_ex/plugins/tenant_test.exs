@@ -518,6 +518,28 @@ defmodule Realtime.PromEx.Plugins.TenantTest do
 
       assert metric_value("realtime_subscriptions_manager_dead_pid", tenant: external_id, reason: "not_found") == 1
     end
+
+    test "subscription create duration is a per-tenant histogram tagged by result", %{
+      tenant: %{external_id: external_id}
+    } do
+      metadata = Map.put(tenant_metadata(external_id), :result, :ok)
+      Realtime.Telemetry.execute([:realtime, :subscriptions, :create], %{duration: 3_000_000}, metadata)
+
+      assert_eventually metric_value("realtime_subscriptions_create_duration_count", tenant: external_id, result: "ok") ==
+                          1
+
+      assert metric_value("realtime_subscriptions_create_duration_bucket",
+               tenant: external_id,
+               result: "ok",
+               le: "2.5e3"
+             ) == 0
+
+      assert metric_value("realtime_subscriptions_create_duration_bucket",
+               tenant: external_id,
+               result: "ok",
+               le: "5.0e3"
+             ) == 1
+    end
   end
 
   describe "execute_global_connection_metrics/0" do

@@ -27,7 +27,6 @@ defmodule RealtimeWeb.Router do
   pipeline :tenant_api do
     plug(:accepts, ["json"])
     plug(RealtimeWeb.Plugs.AssignTenant)
-    plug(RealtimeWeb.Plugs.RateLimiter)
     plug(:set_span_request_id)
   end
 
@@ -40,7 +39,6 @@ defmodule RealtimeWeb.Router do
     plug(:accepts, ["json", "octet-stream"])
     plug(RealtimeWeb.Plugs.ValidateBroadcastContentType)
     plug(RealtimeWeb.Plugs.AssignTenant)
-    plug(RealtimeWeb.Plugs.RateLimiter)
     plug(:set_span_request_id)
   end
 
@@ -101,6 +99,20 @@ defmodule RealtimeWeb.Router do
     pipe_through(:tenant_api)
 
     get("/ping", PingController, :ping)
+  end
+
+  # Pipelines only run once a route matches, so :open_cors never sees the browser's OPTIONS preflight
+  @preflight [
+    origins: "*",
+    allow_methods: ["POST"],
+    allow_headers: :all,
+    max_age: 600,
+    passthrough_non_cors_requests: true
+  ]
+
+  scope "/api" do
+    options("/broadcast", Corsica, @preflight)
+    options("/broadcast/:topic/events/:event", Corsica, @preflight)
   end
 
   scope "/api", RealtimeWeb do

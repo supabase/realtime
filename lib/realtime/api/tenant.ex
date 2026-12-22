@@ -25,8 +25,6 @@ defmodule Realtime.Api.Tenant do
     field(:max_channels_per_client, :integer)
     field(:max_joins_per_second, :integer)
     field(:suspend, :boolean, default: false)
-    field(:events_per_second_rolling, :float, virtual: true)
-    field(:events_per_second_now, :integer, virtual: true)
     field(:private_only, :boolean, default: false)
     field(:migrations_ran, :integer, default: 0)
     field(:broadcast_adapter, Ecto.Enum, values: [:phoenix, :gen_rpc], default: :gen_rpc)

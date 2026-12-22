@@ -187,30 +187,6 @@ defmodule Realtime.Tenants do
     end
   end
 
-  @doc """
-  All the keys that we use to create counters and RateLimiters for tenants.
-  """
-  @spec limiter_keys(Tenant.t()) :: [{atom(), atom(), String.t()}]
-  def limiter_keys(%Tenant{} = tenant) do
-    [
-      requests_per_second_key(tenant),
-      events_per_second_key(tenant),
-      db_events_per_second_key(tenant),
-      presence_events_per_second_key(tenant)
-    ]
-  end
-
-  @spec requests_per_second_rate(Tenant.t()) :: RateCounter.Args.t()
-  def requests_per_second_rate(%Tenant{} = tenant) do
-    %RateCounter.Args{id: requests_per_second_key(tenant), opts: []}
-  end
-
-  @doc "The GenCounter key to use for counting requests through Plug."
-  @spec requests_per_second_key(Tenant.t() | String.t()) :: {:plug, :requests, String.t()}
-  def requests_per_second_key(%Tenant{} = tenant) do
-    {:plug, :requests, tenant.external_id}
-  end
-
   @doc "RateCounter arguments for counting events per second. Takes a tenant or `Realtime.Telemetry.tenant_metadata/1`."
   @spec events_per_second_rate(Tenant.t() | Telemetry.tenant_metadata()) :: RateCounter.Args.t()
   def events_per_second_rate(%Tenant{} = tenant), do: events_per_second_rate(Telemetry.tenant_metadata(tenant))
@@ -395,29 +371,6 @@ defmodule Realtime.Tenants do
   end
 
   defp authorization_pool_size(_), do: 1
-
-  @spec get_tenant_limits(Realtime.Api.Tenant.t(), maybe_improper_list) :: list
-  def get_tenant_limits(%Tenant{} = tenant, keys) when is_list(keys) do
-    nodes = [Node.self() | Node.list()]
-
-    nodes
-    |> Enum.map(fn node ->
-      Task.Supervisor.async({Realtime.TaskSupervisor, node}, fn ->
-        for key <- keys do
-          response = Realtime.GenCounter.get(key)
-
-          %{
-            external_id: tenant.external_id,
-            node: node,
-            limiter: key,
-            counter: response
-          }
-        end
-      end)
-    end)
-    |> Task.await_many()
-    |> List.flatten()
-  end
 
   @spec get_tenant_by_external_id(String.t()) :: Tenant.t() | nil
   def get_tenant_by_external_id(external_id) do

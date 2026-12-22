@@ -478,10 +478,12 @@ defmodule Realtime.Monitoring.PrometheusTest do
     end
   end
 
+  # The production path. With the tags already merged by Peep.get_all_metrics/1, export/1
+  # must give the same text.
   defp export(name) do
-    Peep.get_all_metrics(name)
-    |> Prometheus.export()
-    |> IO.iodata_to_binary()
+    scraped = Prometheus.scrape(name) |> IO.iodata_to_binary()
+    assert scraped == name |> Peep.get_all_metrics() |> Prometheus.export() |> IO.iodata_to_binary()
+    scraped
   end
 
   defp lines_to_string(lines) do

@@ -52,7 +52,6 @@ defmodule RealtimeWeb.RealtimeChannel do
   @postgres_subscribe_backoff_max 1_000
   @postgres_subscribe_fatal_reasons [:malformed_subscription_params, :subscription_insert_failed]
   @postgres_cdc_down Realtime.Syn.PostgresCdc.down_event()
-  @fullsweep_after Application.compile_env!(:realtime, :websocket_fullsweep_after)
   @node_join_budget_flag "node_join_budget"
   @socket_join_limit_flag "socket_join_limit"
 
@@ -105,7 +104,7 @@ defmodule RealtimeWeb.RealtimeChannel do
     } = socket
 
     Process.flag(:max_heap_size, max_heap_size())
-    Process.flag(:fullsweep_after, @fullsweep_after)
+    Process.flag(:fullsweep_after, fullsweep_after())
     Logger.metadata(external_id: tenant_id, project: tenant_id)
     Logger.put_process_level(self(), log_level)
 
@@ -422,7 +421,7 @@ defmodule RealtimeWeb.RealtimeChannel do
 
         {:reply, :ok, socket}
 
-      error ->
+      {:error, error, socket} ->
         client_error = ErrorCatalog.lookup(error)
         log_client_error(socket, PresenceErrors.log_as(client_error))
 
@@ -524,6 +523,7 @@ defmodule RealtimeWeb.RealtimeChannel do
          {:ok, socket} <- maybe_assign_policies(channel_name, db_conn, socket),
          :ok <- check_read_permissions_revoked(previous_policies, socket.assigns.policies) do
       socket = maybe_resubscribe_fastlane(socket)
+      maybe_sync_presence(previous_policies, socket)
 
       Helpers.cancel_timer(pg_sub_ref)
       pg_change_params = Enum.map(pg_change_params, &Map.put(&1, :claims, claims))
@@ -1036,6 +1036,17 @@ defmodule RealtimeWeb.RealtimeChannel do
   defp read_revoked?(true, false), do: true
   defp read_revoked?(_previous, _current), do: false
 
+  # A client denied presence.read got no presence_state when it joined. Once a new token grants
+  # presence.read, the fastlane sends it presence_diff, so it also needs the current presence_state.
+  defp maybe_sync_presence(%Policies{presence: %{read: true}}, _socket), do: :ok
+
+  defp maybe_sync_presence(_previous, %{
+         assigns: %{presence_enabled?: true, policies: %Policies{presence: %{read: true}}}
+       }),
+       do: send(self(), :sync_presence)
+
+  defp maybe_sync_presence(_previous, _socket), do: :ok
+
   # The presence key is client-controlled and can be megabytes long, so it never goes to the logs.
   defp redact_presence_key(%{"config" => %{"presence" => %{"key" => _} = presence} = config} = params) do
     %{params | "config" => %{config | "presence" => %{presence | "key" => "<redacted>"}}}
@@ -1103,6 +1114,7 @@ defmodule RealtimeWeb.RealtimeChannel do
   end
 
   defp max_heap_size, do: :persistent_term.get({RealtimeWeb.UserSocket, :websocket_max_heap_size})
+  defp fullsweep_after, do: :persistent_term.get({RealtimeWeb.UserSocket, :websocket_fullsweep_after})
 
   # Waits for the backoff before the reply, so a client that retries at once does not retry in a tight loop
   defp fail_join(socket, error) do
