@@ -68,13 +68,10 @@ defmodule Realtime.Tenants.Connect do
             check_connect_region_interval: nil,
             migrations_ran_on_database: 0
 
-  @tenant_id_spec [{{:"$1", :_, :_, :_, :_, :_}, [], [:"$1"]}]
+  # Matches the `{name, pid, meta}` entries that `:syn.registry_select/2` exposes
+  @tenant_id_spec [{{:"$1", :_, :_}, [], [:"$1"]}]
   @spec list_tenants() :: [binary]
-  def list_tenants do
-    :syn_registry_by_name
-    |> :syn_backbone.get_table_name(__MODULE__)
-    |> :ets.select(@tenant_id_spec)
-  end
+  def list_tenants, do: :syn.registry_select(__MODULE__, @tenant_id_spec)
 
   @doc "Check if Connect has finished setting up connections"
   def ready?(tenant_id) do

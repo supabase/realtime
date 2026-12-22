@@ -87,13 +87,19 @@ defmodule Realtime.SynHandler do
   end
 
   @doc """
-  We try to keep the oldest process. If the time they were registered is exactly the same we use
-  their node names to decide.
+  Picks which of two processes registered under the same name stays.
 
-  The most important part is that both nodes must 100% of the time agree on the decision
+  The choice uses only the name and the node names of the two processes. It does not use the
+  registration times. A hash of the name selects the rule. For half of the names, the process on
+  the node whose name sorts first stays. For the other half, the process on the node whose name
+  sorts last stays. The hash keeps one node from winning every conflict against the same node.
 
-  We first send an exit with reason {:shutdown, :syn_conflict_resolution}
-  If it times out an exit with reason :kill that can't be trapped
+  Both nodes must always agree on the choice. They do, because the name and the two node names
+  are the same on every node.
+
+  Only the node that runs the losing process stops it. That node first sends an exit with reason
+  `{:shutdown, :syn_conflict_resolution}`. If the process is still alive after 5 seconds, the node
+  sends an exit with reason `:kill`, which a process cannot trap.
   """
   @impl true
   def resolve_registry_conflict(mod, name, {pid1, _meta1, _time1}, {pid2, _meta2, _time2}) do
