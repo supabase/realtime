@@ -52,7 +52,7 @@ defmodule Realtime.Tenants.Janitor do
   end
 
   @table_name Realtime.Tenants.Connect
-  @syn_table :"syn_registry_by_name_Elixir.Realtime.Tenants.Connect"
+  @syn_scope Realtime.Tenants.Connect
 
   @impl true
   def handle_info(:delete_old_messages, state) do
@@ -60,8 +60,9 @@ defmodule Realtime.Tenants.Janitor do
     %{chunks: chunks, tasks: tasks} = state
     all_tenants = :ets.select(@table_name, [{{:"$1"}, [], [:"$1"]}])
 
+    # Tenants whose Connect process runs on this node
     connected_tenants =
-      :ets.select(@syn_table, [{{:"$1", :_, :_, :_, :_, :"$2"}, [{:==, :"$2", {:const, Node.self()}}], [:"$1"]}])
+      :syn.registry_select(@syn_scope, [{{:"$1", :"$2", :_}, [{:==, {:node, :"$2"}, {:const, Node.self()}}], [:"$1"]}])
 
     new_tasks =
       MapSet.new(all_tenants ++ connected_tenants)
