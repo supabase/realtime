@@ -79,15 +79,17 @@ defmodule RealtimeWeb.ErrorCatalogTest do
     end
 
     # missing_partition is here because Realtime creates the messages partitions. unable_to_set_policies is here
-    # because it also carries Realtime RPC errors. postgres_subscribe_failed is here for a Realtime RPC error or a
-    # rate counter error.
+    # because it also carries Realtime RPC errors. postgres_subscribe_failed is here for a Realtime RPC error, a
+    # rate counter error or an error that Realtime does not expect.
     for {error, reason, code} <- [
           {{:error, :missing_partition}, :missing_partition, "MissingPartition"},
           {{:error, :unable_to_set_policies, :x}, :unable_to_set_policies, "UnableToSetPolicies"},
           {{:error, :postgres_subscribe_failed, {:error, :rpc_error, :timeout}}, :postgres_subscribe_failed,
-           "RealtimeDisabledForConfiguration"},
-          {{:error, :postgres_subscribe_failed, :rate_counter_error}, :postgres_subscribe_failed,
-           "RealtimeDisabledForConfiguration"},
+           "TimeoutOnRpcCall"},
+          {{:error, :postgres_subscribe_failed, {:error, :rpc_error, :badrpc}}, :postgres_subscribe_failed,
+           "ErrorOnRpcCall"},
+          {{:error, :postgres_subscribe_failed, :rate_counter_error}, :postgres_subscribe_failed, "RateCounterError"},
+          {{:error, :postgres_subscribe_failed, :x}, :postgres_subscribe_failed, "UnableToSubscribeToPostgres"},
           {{:error, :rpc_error, :timeout}, :rpc_timeout, "TimeoutOnRpcCall"},
           {{:error, :rpc_error, :badrpc}, :rpc_error, "ErrorOnRpcCall"},
           {{:error, :shutdown_in_progress}, :shutdown_in_progress, "RealtimeRestarting"},
@@ -131,8 +133,8 @@ defmodule RealtimeWeb.ErrorCatalogTest do
                ErrorCatalog.lookup({:error, :broadcast_backlog})
     end
 
-    test "the message of a subscribe rate counter error is the message of a database timeout" do
-      assert %ClientError{message: "Too many database timeouts"} =
+    test "the message of a subscribe rate counter error names the rate counter" do
+      assert %ClientError{message: "Unable to read the subscription error rate"} =
                ErrorCatalog.lookup({:error, :postgres_subscribe_failed, :rate_counter_error})
     end
   end
