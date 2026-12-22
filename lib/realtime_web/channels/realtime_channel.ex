@@ -52,7 +52,6 @@ defmodule RealtimeWeb.RealtimeChannel do
   @postgres_subscribe_backoff_max 1_000
   @postgres_subscribe_fatal_reasons [:malformed_subscription_params, :subscription_insert_failed]
   @postgres_cdc_down Realtime.Syn.PostgresCdc.down_event()
-  @fullsweep_after Application.compile_env!(:realtime, :websocket_fullsweep_after)
   @node_join_budget_flag "node_join_budget"
   @socket_join_limit_flag "socket_join_limit"
 
@@ -105,7 +104,7 @@ defmodule RealtimeWeb.RealtimeChannel do
     } = socket
 
     Process.flag(:max_heap_size, max_heap_size())
-    Process.flag(:fullsweep_after, @fullsweep_after)
+    Process.flag(:fullsweep_after, fullsweep_after())
     Logger.metadata(external_id: tenant_id, project: tenant_id)
     Logger.put_process_level(self(), log_level)
 
@@ -1115,6 +1114,7 @@ defmodule RealtimeWeb.RealtimeChannel do
   end
 
   defp max_heap_size, do: :persistent_term.get({RealtimeWeb.UserSocket, :websocket_max_heap_size})
+  defp fullsweep_after, do: :persistent_term.get({RealtimeWeb.UserSocket, :websocket_fullsweep_after})
 
   # Waits for the backoff before the reply, so a client that retries at once does not retry in a tight loop
   defp fail_join(socket, error) do

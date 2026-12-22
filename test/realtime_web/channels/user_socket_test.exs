@@ -250,6 +250,15 @@ defmodule RealtimeWeb.UserSocketTest do
     end
   end
 
+  describe "init/1 fullsweep_after" do
+    test "sets the configured fullsweep_after on the transport process" do
+      assert {:ok, _state} = UserSocket.init(@state)
+
+      assert Process.info(self(), :fullsweep_after) ==
+               {:fullsweep_after, :persistent_term.get({UserSocket, :websocket_fullsweep_after})}
+    end
+  end
+
   describe "init/1 max parse heap size" do
     setup do
       stub_heap_shared_binaries_flag(false)
