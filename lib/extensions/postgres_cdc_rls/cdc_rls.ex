@@ -39,8 +39,15 @@ defmodule Extensions.PostgresCdcRls do
     end
   end
 
-  @database_timeout_reason "Too many database timeouts"
+  @doc """
+  Inserts the subscriptions in the tenant database, on the node that owns the subscription pool.
 
+  Returns `{:error, :database_timeout}` when the tenant database times out, or when the subscription error rate
+  counter has tripped on earlier timeouts. Returns `{:error, :rate_counter_error}` when Realtime cannot read the
+  rate counter.
+  """
+  @spec create_subscription(pid(), map(), String.t(), pos_integer(), list(), pid(), pid()) ::
+          {:ok, term()} | {:error, :database_timeout | :rate_counter_error | term()} | {:error, :rpc_error, term()}
   def create_subscription(
         conn,
         %{tenant: tenant} = tenant_metadata,
@@ -60,16 +67,16 @@ defmodule Extensions.PostgresCdcRls do
       case result do
         {:error, %DBConnection.ConnectionError{}} ->
           GenCounter.add(rate_counter.id)
-          {:error, @database_timeout_reason}
+          {:error, :database_timeout}
 
         {:error, {:exit, _}} ->
           GenCounter.add(rate_counter.id)
-          {:error, @database_timeout_reason}
+          {:error, :database_timeout}
 
         # A `statement_timeout` cancellation or a connection dropped mid-transaction
         {:error, {:database_timeout, _}} ->
           GenCounter.add(rate_counter.id)
-          {:error, @database_timeout_reason}
+          {:error, :database_timeout}
 
         response ->
           response
@@ -90,9 +97,9 @@ defmodule Extensions.PostgresCdcRls do
       args = [conn, tenant_metadata, publication, pool_size, subscription_list, manager_pid, caller]
 
       case GenRpc.call(node(conn), __MODULE__, :create_subscription, args, timeout: 15_000, tenant_id: tenant) do
-        {:error, @database_timeout_reason} ->
+        {:error, reason} = error when reason in [:database_timeout, :rate_counter_error] ->
           GenCounter.add(rate_counter.id)
-          {:error, @database_timeout_reason}
+          error
 
         response ->
           response
@@ -114,12 +121,13 @@ defmodule Extensions.PostgresCdcRls do
     with {:ok, %{limit: %{triggered: false}} = rate_counter} <- rate_counter(tenant, pool_size) do
       fun.(rate_counter)
     else
+      # The rate counter tripped on earlier database timeouts
       {:ok, _} ->
-        {:error, @database_timeout_reason}
+        {:error, :database_timeout}
 
       {:error, reason} ->
         log_error("RateCounterError", reason)
-        {:error, @database_timeout_reason}
+        {:error, :rate_counter_error}
     end
   end
 
