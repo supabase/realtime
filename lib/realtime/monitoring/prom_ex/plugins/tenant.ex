@@ -170,6 +170,11 @@ defmodule Realtime.PromEx.Plugins.Tenant do
     use Peep.Buckets.Custom, buckets: [10, 25, 50, 100, 250, 500, 1000, 5000, 15_000]
   end
 
+  defmodule SubscriptionCreate.Buckets do
+    @moduledoc false
+    use Peep.Buckets.Custom, buckets: [10, 50, 100, 250, 500, 1000, 2500, 5000, 10_000]
+  end
+
   defmodule BroadcastFromDatabase.Buckets do
     @moduledoc false
     use Peep.Buckets.Custom, buckets: [10, 25, 50, 100, 250, 500, 1000, 5000, 30_000]
@@ -296,6 +301,16 @@ defmodule Realtime.PromEx.Plugins.Tenant do
           description:
             "Number of not-alive subscriber pids the manager handled, tagged by reason. reason=phantom is a dead pid still holding a subscription that was reaped (subscription churn or leak); reason=not_found is a dead pid already gone from the pool (benign race).",
           tags: [:tenant, :tenant_region, :reason]
+        ),
+        distribution(
+          [:realtime, :subscriptions, :create, :duration],
+          event_name: [:realtime, :subscriptions, :create],
+          measurement: :duration,
+          unit: {:microsecond, :millisecond},
+          description:
+            "Time to create a Postgres Changes subscription on the node that owns the tenant's subscription pool: the pool checkout and the insert transaction, without the RPC from the channel's node. Tagged by result: ok or error.",
+          tags: [:tenant, :tenant_region, :result],
+          reporter_options: [peep_bucket_calculator: SubscriptionCreate.Buckets]
         )
       ]
     )

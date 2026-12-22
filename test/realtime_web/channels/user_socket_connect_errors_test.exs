@@ -1,6 +1,6 @@
 defmodule RealtimeWeb.UserSocketConnectErrorsTest do
-  # Pins the log line of each connect error and the `[:realtime, :channel, :error]` event that an error-level
-  # line emits.
+  # Pins the log line of each connect error, the `[:realtime, :channel, :error]` event that an error-level
+  # line emits, and the client request outcome of a connect.
   #
   # The tests assert only that connect returns an error, so they do not depend on the error's shape.
   use RealtimeWeb.ChannelCase, async: true
@@ -8,9 +8,11 @@ defmodule RealtimeWeb.UserSocketConnectErrorsTest do
 
   import ExUnit.CaptureLog
 
+  alias RealtimeWeb.RequestMetrics
   alias RealtimeWeb.UserSocket
 
   @channel_error_event [:realtime, :channel, :error]
+  @request_event RequestMetrics.event()
 
   setup :set_mimic_from_context
   setup :verify_on_exit!
@@ -18,9 +20,34 @@ defmodule RealtimeWeb.UserSocketConnectErrorsTest do
   setup do
     tenant = tenant_fixture()
     stub(Realtime.Tenants.Cache, :fetch_tenant_by_external_id, fn _external_id -> {:ok, tenant} end)
-    telemetry_ref = :telemetry_test.attach_event_handlers(self(), [@channel_error_event])
+    telemetry_ref = :telemetry_test.attach_event_handlers(self(), [@channel_error_event, @request_event])
 
     %{tenant: tenant, telemetry_ref: telemetry_ref}
+  end
+
+  describe "request outcome" do
+    test "a crash in connect records an internal failure and raises", %{tenant: tenant, telemetry_ref: ref} do
+      tenant_id = tenant.external_id
+
+      expect(RealtimeWeb.ChannelsAuthorization, :authorize_conn, fn _token, _secret, _jwks, _tenant_id ->
+        raise "boom"
+      end)
+
+      assert_raise RuntimeError, "boom", fn ->
+        connect(UserSocket, %{}, conn_opts(tenant, Generators.generate_jwt_token(tenant)))
+      end
+
+      assert_received {@request_event, ^ref, _,
+                       %{
+                         tenant: ^tenant_id,
+                         request: :connect,
+                         transport: :ws,
+                         outcome: :internal_failure,
+                         reason: :error
+                       }}
+
+      refute_received {@request_event, ^ref, _, %{tenant: ^tenant_id}}
+    end
   end
 
   describe "own log line" do
@@ -34,10 +61,23 @@ defmodule RealtimeWeb.UserSocketConnectErrorsTest do
     end
 
     test "missing API key", %{tenant: tenant, telemetry_ref: ref} do
+      tenant_id = tenant.external_id
       log = connect_log(tenant, nil)
 
       assert log =~ "MissingAPIKey: API key is missing or not a valid string"
       assert_error_event(ref, tenant, "MissingAPIKey")
+
+      # Every connect error records through the same path, so this error stands for all of them
+      assert_received {@request_event, ^ref, _,
+                       %{
+                         tenant: ^tenant_id,
+                         request: :connect,
+                         transport: :ws,
+                         outcome: :rejected,
+                         reason: :missing_api_key
+                       }}
+
+      refute_received {@request_event, ^ref, _, %{tenant: ^tenant_id}}
     end
 
     test "malformed token", %{tenant: tenant, telemetry_ref: ref} do

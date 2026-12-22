@@ -21,8 +21,12 @@ defmodule Extensions.PostgresCdcRls.Subscriptions do
 
   # The subscribe path nests three timeouts, each strictly inside the next:
   #
-  #   statement_timeout (5s, Postgres) < transaction deadline (10s, here) < RPC (15s)
-  @transaction_timeout 10_000
+  #   statement_timeout (4s, Postgres) < transaction deadline (7s, here) < RPC (15s)
+  #
+  # The transaction deadline counts from before the pool checkout, so it covers the queue wait
+  # too. The subs pool sheds a queued checkout within ~3s (see SubscriptionManager), which leaves
+  # the statement its full 4s before the deadline.
+  @transaction_timeout 7_000
 
   @spec create(conn(), String.t(), subscription_list, pid(), pid()) ::
           {:ok, Postgrex.Result.t()}

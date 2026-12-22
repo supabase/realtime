@@ -23,8 +23,11 @@ defmodule Extensions.PostgresCdcRls.SubscriptionManager do
   @check_active_pids_interval 120_000
   @stop_after 60_000 * 10
   @statement_timeout :timer.seconds(10)
-  @subs_pool_statement_timeout :timer.seconds(5)
-  @subs_pool_queue_target :timer.seconds(2)
+  @subs_pool_statement_timeout :timer.seconds(4)
+  # DBConnection drops a checkout queued for more than `2 * queue_target`, checked every
+  # `queue_interval`, so a saturated subs pool answers within ~3s.
+  @subs_pool_queue_target :timer.seconds(1)
+  @subs_pool_queue_interval :timer.seconds(1)
   @connect_topic_prefix Connect.syn_topic_prefix()
 
   defmodule State do
@@ -102,7 +105,8 @@ defmodule Extensions.PostgresCdcRls.SubscriptionManager do
          {:ok, conn_pub} <-
            Database.connect_db(subscription_manager_pub_settings,
              after_connect: after_connect(@subs_pool_statement_timeout),
-             queue_target: @subs_pool_queue_target
+             queue_target: @subs_pool_queue_target,
+             queue_interval: @subs_pool_queue_interval
            ),
          {:ok, oids} <- Subscriptions.fetch_publication_tables(conn, publication) do
       # The subscribers ETS tables are owned by the WorkerSupervisor, so they survive a

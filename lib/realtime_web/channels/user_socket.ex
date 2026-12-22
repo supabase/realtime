@@ -21,6 +21,7 @@ defmodule RealtimeWeb.UserSocket do
   alias RealtimeWeb.RealtimeChannel
   alias RealtimeWeb.RealtimeChannel.ConnectErrors
   alias RealtimeWeb.RealtimeChannel.Logging
+  alias RealtimeWeb.RequestMetrics
 
   ## Channels
   channel "realtime:*", RealtimeChannel
@@ -41,6 +42,7 @@ defmodule RealtimeWeb.UserSocket do
     {:ok, {state, socket}} = super(state)
     size = :persistent_term.get({__MODULE__, :websocket_max_heap_size})
     set_max_heap_size(socket.assigns.tenant, size)
+    Process.flag(:fullsweep_after, :persistent_term.get({__MODULE__, :websocket_fullsweep_after}))
 
     # Phoenix decodes large messages in a separate process capped by max_parse_heap_size
     state = %{state | max_parse_heap_size: size}
@@ -168,6 +170,7 @@ defmodule RealtimeWeb.UserSocket do
       }
 
       assigns = Map.from_struct(assigns)
+      RequestMetrics.record(:connect, :ws, external_id, :success)
 
       {:ok, socket |> assign(assigns) |> put_join_bucket(tenant) |> put_broadcast_bucket() |> put_persist_bucket()}
     else
@@ -175,6 +178,12 @@ defmodule RealtimeWeb.UserSocket do
       {:error, :tenant_not_found} -> connect_error(socket, {:error, :tenant_not_found, external_id})
       error -> connect_error(socket, error)
     end
+  catch
+    class, reason ->
+      {:ok, external_id} = Database.get_external_id(opts.uri.host)
+      RequestMetrics.record(:connect, :ws, external_id, {:internal_failure, class})
+
+      :erlang.raise(class, reason, __STACKTRACE__)
   end
 
   @doc """
@@ -243,6 +252,7 @@ defmodule RealtimeWeb.UserSocket do
   defp connect_error(socket, error) do
     client_error = ErrorCatalog.lookup(error)
     Logging.log_client_error(socket, ConnectErrors.for_log(client_error))
+    RequestMetrics.record(:connect, :ws, socket.assigns[:tenant], client_error)
     Process.sleep(connect_error_backoff_ms())
     {:error, client_error}
   end

@@ -8,7 +8,6 @@
 import Config
 
 config :realtime,
-  websocket_fullsweep_after: 20,
   ecto_repos: [Realtime.Repo],
   version: Mix.Project.config()[:version],
   replication_watchdog_interval: :timer.minutes(5),

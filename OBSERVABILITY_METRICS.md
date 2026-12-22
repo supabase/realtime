@@ -149,6 +149,7 @@ These metrics track security policy enforcement and error rates.
 | `realtime_channel_global_error`  | Counter | Global unhandled channel error count across all tenants, tagged by error code.                                                                  | Global Aggregate | `/metrics`        |
 | `phoenix_channel_joined_total`   | Counter | WebSocket channel join attempts tagged by `result` (`ok`/`error`) and `transport`. Use `result="error"` rate to detect client or policy issues. | Per-Node         | `/metrics`        |
 | `realtime_presence_shadow_error` | Counter | Rollcall calls that fail while Phoenix succeeds in shadow mode, by `operation` (`track`, `untrack`, `watch`) and `reason` (`timeout`, `error`). | Global Aggregate | `/metrics`        |
+| `realtime_client_requests_total` | Counter | One outcome for each client request, tagged by `request` (`connect`, `join`, `broadcast`, `presence`, `access_token`, `postgres_changes`), `transport` (`ws`, `http`), `outcome` (`success`, `rejected`, `internal_failure`, `upstream_failure`) and `reason` (the error code in snake case, `none` on success). See `RealtimeWeb.RequestMetrics` for when each request records. | Global Aggregate | `/metrics`        |
 
 ## Subscription Pooler Metrics
 
@@ -163,6 +164,7 @@ These metrics cover the Postgres Changes subscription pooler per tenant: the wor
 | `realtime_replication_poller_prepare_exception_total` | Counter | How many of the tenant's attempts to prepare the replication slot for polling failed.        | **Per-Tenant** | `/tenant-metrics` |
 | `realtime_replication_poller_changes_dispatch`        | Counter | Number of Postgres Changes rows the poller broadcast to subscribers.                         | **Per-Tenant** | `/tenant-metrics` |
 | `realtime_subscriptions_manager_dead_pid`             | Counter | Not-alive subscriber pids the manager handled, tagged by `reason`: `phantom` or `not_found`. | **Per-Tenant** | `/tenant-metrics` |
+| `realtime_subscriptions_create_duration_bucket`       | Histogram | Time in milliseconds to create a subscription on the node that owns the tenant's subscription pool: the pool checkout and the insert transaction. Tagged by `result`: `ok` or `error`. | **Per-Tenant** | `/tenant-metrics` |
 
 ## Rollcall Metrics
 
