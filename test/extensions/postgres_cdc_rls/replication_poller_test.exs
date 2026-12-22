@@ -539,9 +539,26 @@ defmodule Extensions.PostgresCdcRls.ReplicationPollerTest do
       assert {node(), MapSet.new([sub1, sub3])} in node_subs
       assert {:"someothernode@127.0.0.1", MapSet.new([sub2])} in node_subs
 
+      assert_receive {:telemetry, [:realtime, :replication, :poller, :changes, :dispatch], %{count: 1},
+                      %{tenant: ^tenant_id, tenant_region: "us-east-1"}}
+
       rate = Realtime.Tenants.db_events_per_second_rate(tenant)
       assert {:ok, %RateCounter{sum: sum}} = RateCounterHelper.tick!(rate)
       assert sum == 3
+    end
+
+    test "counts the rows it broadcasts", %{args: args} do
+      tenant_id = args["id"]
+      {:ok, %Postgrex.Result{rows: [row]} = result} = build_result([Ecto.UUID.bingenerate()])
+
+      expect(Replications, :list_changes, fn _, _ -> {:ok, %{result | rows: [row, row], num_rows: 2}} end)
+      expect(TenantBroadcaster, :pubsub_broadcast, 2, fn _, _, _, _ -> :ok end)
+
+      start_link_supervised!({Poller, args})
+
+      assert_receive {:telemetry, [:realtime, :replication, :poller, :changes, :dispatch], %{count: 2},
+                      %{tenant: ^tenant_id, tenant_region: "us-east-1"}},
+                     500
     end
 
     test "a poll with changes starts a stopped rate counter", %{args: args, tenant: tenant} do
