@@ -207,9 +207,12 @@ defmodule Realtime.Tenants.SingleBroadcast do
     with {:ok, db_conn} <- Connect.lookup_or_start_connection(tenant.external_id),
          {:ok, %Policies{broadcast: %BroadcastPolicies{write: true}} = policies} <-
            permissions_for_message(db_conn, auth_params, topic, persist) do
-      send_message_and_count(tenant, rate_counter, topic, event, payload, content_type, false)
+      # A message that is persisted goes out with the id it is stored with, see BroadcastHandler
+      message_id = if policies.broadcast.persist == true and is_map(persist), do: Ecto.UUID.generate()
+      send_message_and_count(tenant, rate_counter, topic, event, payload, content_type, false, message_id)
 
       maybe_persist(
+        message_id: message_id,
         policies: policies,
         db_conn: db_conn,
         tenant_id: tenant.external_id,
@@ -242,6 +245,7 @@ defmodule Realtime.Tenants.SingleBroadcast do
   #   * `:event` - the event name
   #   * `:payload` - the message payload tagged with its content type
   #   * `:persist` - what the sender asked for, or `nil` to not save the message
+  #   * `:message_id` - the id the message was broadcast with
   #
   # All are required.
   @spec maybe_persist(keyword()) :: :ok
@@ -256,6 +260,7 @@ defmodule Realtime.Tenants.SingleBroadcast do
         Keyword.fetch!(opts, :topic),
         Keyword.fetch!(opts, :event),
         Keyword.fetch!(opts, :payload),
+        id: Keyword.fetch!(opts, :message_id),
         expires_at: Messages.expires_at(persist.ttl)
       )
     end
@@ -276,10 +281,10 @@ defmodule Realtime.Tenants.SingleBroadcast do
     broadcast =
       case content_type do
         :json ->
-          build_json_broadcast(tenant_topic, event, payload)
+          build_json_broadcast(tenant_topic, event, payload, message_id)
 
         :binary ->
-          build_binary_broadcast(tenant_topic, event, payload)
+          build_binary_broadcast(tenant_topic, event, payload, message_id)
       end
 
     GenCounter.add(events_per_second_rate.id)
@@ -292,7 +297,7 @@ defmodule Realtime.Tenants.SingleBroadcast do
     )
   end
 
-  defp build_json_broadcast(topic, event, payload) do
+  defp build_json_broadcast(topic, event, payload, message_id) do
     %UserBroadcast{
       topic: topic,
       user_event: event,
@@ -301,17 +306,17 @@ defmodule Realtime.Tenants.SingleBroadcast do
       # iolist compared to a single binary. Reconstructing a single binary is cheaper than an iolist
       user_payload: Jason.encode!(payload),
       user_payload_encoding: :json,
-      metadata: nil
+      metadata: message_metadata(message_id)
     }
   end
 
-  defp build_binary_broadcast(topic, event, binary) do
+  defp build_binary_broadcast(topic, event, binary, message_id) do
     %UserBroadcast{
       topic: topic,
       user_event: event,
       user_payload: binary,
       user_payload_encoding: :binary,
-      metadata: nil
+      metadata: message_metadata(message_id)
     }
   end
 end

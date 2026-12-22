@@ -548,6 +548,68 @@ defmodule Realtime.Integration.RtChannel.BroadcastTest do
     end
 
     @tag serializer: RealtimeWeb.Socket.V2Serializer
+    test "a persisted broadcast goes out with the id it is stored with", %{
+      tenant: tenant,
+      db_conn: db_conn,
+      serializer: RealtimeWeb.Socket.V2Serializer = serializer
+    } do
+      allow_broadcast(db_conn)
+      allow_persistence(db_conn, "realtime.topic() LIKE 'stored:%'")
+      full_topic = "realtime:stored:#{random_string()}"
+
+      {socket, _} = get_connection(tenant, serializer, role: "authenticated")
+      WebsocketClient.join(socket, full_topic, %{config: %{broadcast: %{self: true, ack: true}, private: true}})
+      assert_receive %Message{event: "phx_reply", payload: %{"status" => "ok"}, topic: ^full_topic}, 300
+
+      WebsocketClient.send_user_broadcast(socket, full_topic, "TEST", Jason.encode!(%{"msg" => 1}),
+        encoding: :json,
+        metadata: %{"persist" => %{}}
+      )
+
+      assert_receive %Message{event: "phx_reply", payload: %{"response" => %{"id" => id}}, topic: ^full_topic}, 500
+      assert_receive %Message{event: "broadcast", payload: %{"meta" => %{"id" => ^id}}, topic: ^full_topic}, 500
+    end
+
+    test "a client joining with replay gets the messages sent while it joins", %{
+      tenant: tenant,
+      db_conn: db_conn,
+      serializer: serializer
+    } do
+      allow_broadcast(db_conn)
+      allow_persistence(db_conn, "realtime.topic() LIKE 'stored:%'")
+      full_topic = "realtime:stored:#{random_string()}"
+
+      # Only a V2 client can ask to persist, the client that joins uses either serializer
+      {sender, _} = get_connection(tenant, RealtimeWeb.Socket.V2Serializer, role: "authenticated")
+      WebsocketClient.join(sender, full_topic, %{config: %{broadcast: %{self: false}, private: true}})
+      assert_receive %Message{event: "phx_reply", payload: %{"status" => "ok"}, topic: ^full_topic}, 300
+
+      {joiner, _} = get_connection(tenant, serializer, role: "authenticated")
+      test_pid = self()
+
+      # Messages keep going out before, while and after the second client joins
+      spawn_link(fn ->
+        for i <- 1..20 do
+          WebsocketClient.send_user_broadcast(sender, full_topic, "TEST", Jason.encode!(%{"i" => i}),
+            encoding: :json,
+            metadata: %{"persist" => %{}}
+          )
+
+          if i == 8, do: send(test_pid, :join)
+          Process.sleep(3)
+        end
+      end)
+
+      assert_receive :join, 1_000
+
+      WebsocketClient.join(joiner, full_topic, %{
+        config: %{private: true, broadcast: %{replay: %{limit: 100, since: 0}}}
+      })
+
+      assert receive_numbers(MapSet.new(), 20) == MapSet.new(1..20)
+    end
+
+    @tag serializer: RealtimeWeb.Socket.V2Serializer
     @tag :client_contract
     test "asking to persist on a topic the policy denies is delivered, not stored, and acks the error", %{
       tenant: tenant,
@@ -1365,6 +1427,19 @@ defmodule Realtime.Integration.RtChannel.BroadcastTest do
   end
 
   @test_namespaces "(realtime.topic() LIKE 'stored:%' OR realtime.topic() LIKE 'other:%')"
+
+  defp receive_numbers(numbers, total) do
+    if MapSet.size(numbers) == total do
+      numbers
+    else
+      receive do
+        %Message{event: "broadcast", payload: %{"payload" => %{"i" => i}}} ->
+          receive_numbers(MapSet.put(numbers, i), total)
+      after
+        2_000 -> numbers
+      end
+    end
+  end
 
   defp allow_broadcast(db_conn) do
     create_message_policy(db_conn, "persist_read", "FOR SELECT TO authenticated USING #{@test_namespaces}")
