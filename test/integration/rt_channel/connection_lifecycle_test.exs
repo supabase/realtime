@@ -522,7 +522,6 @@ defmodule Realtime.Integration.RtChannel.ConnectionLifecycleTest do
       tenant: tenant,
       serializer: serializer
     } do
-      enable_tenant_flag!(tenant, "node_join_budget")
       {socket, _} = get_connection(tenant, serializer, role: "authenticated")
       config = %{broadcast: %{self: true}, private: false}
       [topic_1 | _] = topics = for _ <- 1..50, do: "realtime:#{random_string()}"
@@ -554,7 +553,6 @@ defmodule Realtime.Integration.RtChannel.ConnectionLifecycleTest do
       tenant: tenant,
       serializer: serializer
     } do
-      enable_tenant_flag!(tenant, "node_join_budget")
       future = System.monotonic_time(:microsecond) + 60_000_000
       Stream.repeatedly(fn -> Realtime.Tenants.NodeJoinBudget.take(tenant, future) end) |> Enum.find(&(&1 == :error))
 
