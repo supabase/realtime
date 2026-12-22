@@ -115,9 +115,10 @@ defmodule Realtime.Tenants do
   @doc """
   Creates the `realtime.messages` partitions for the days around today.
 
-  Partitions that already exist are left untouched.
+  Leaves existing partitions untouched and attempts all missing partitions,
+  returning the first error if any fail.
   """
-  @spec create_messages_partitions(pid()) :: :ok
+  @spec create_messages_partitions(pid()) :: :ok | {:error, any()}
   def create_messages_partitions(db_conn_pid) do
     Logger.info("Creating partitions for realtime.messages")
     today = Date.utc_today()
@@ -130,18 +131,19 @@ defmodule Realtime.Tenants do
     # doesn't change, blocking broadcasts and authorization queries, so only touch new partitions
     case existing_partitions(db_conn_pid) do
       {:ok, existing} ->
-        Enum.each(dates, fn date ->
-          partition_name = "messages_#{date |> Date.to_iso8601() |> String.replace("-", "_")}"
+        results =
+          for date <- dates,
+              partition_name = "messages_#{date |> Date.to_iso8601() |> String.replace("-", "_")}",
+              not MapSet.member?(existing, partition_name) do
+            create_partition(db_conn_pid, partition_name, date)
+          end
 
-          if not MapSet.member?(existing, partition_name),
-            do: create_partition(db_conn_pid, partition_name, date)
-        end)
+        Enum.find(results, :ok, &match?({:error, _}, &1))
 
       {:error, error} ->
         log_error("PartitionCreationFailed", error)
+        {:error, error}
     end
-
-    :ok
   end
 
   defp existing_partitions(db_conn_pid) do
@@ -174,10 +176,20 @@ defmodule Realtime.Tenants do
            {:ok, _} <- Postgrex.query(conn, alter_owner, []) do
         Logger.debug("Partition #{partition_name} created")
       else
-        {:error, %Postgrex.Error{postgres: %{code: :duplicate_table}}} -> :ok
-        {:error, error} -> log_error("PartitionCreationFailed", error)
+        {:error, error} -> Postgrex.rollback(conn, error)
       end
     end)
+    |> case do
+      {:ok, _} ->
+        :ok
+
+      {:error, %Postgrex.Error{postgres: %{code: :duplicate_table}}} ->
+        :ok
+
+      {:error, error} ->
+        log_error("PartitionCreationFailed", error)
+        {:error, error}
+    end
   end
 
   defp replication_connected?(external_id) do

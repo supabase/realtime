@@ -86,6 +86,28 @@ defmodule Realtime.TenantsTest do
   end
 
   describe "create_messages_partitions/1" do
+    test "returns a partition creation error and can be retried after the lock is released" do
+      tenant = TestTenantDb.checkout_tenant(run_migrations: true)
+      {:ok, conn} = Database.connect(tenant, "realtime_test", :stop)
+      {:ok, locking_conn} = Database.connect(tenant, "realtime_test", :stop)
+
+      missing = today_partition()
+      Postgrex.query!(conn, "DROP TABLE realtime.#{missing}", [])
+      Postgrex.query!(conn, "SET lock_timeout = '100ms'", [])
+
+      {:ok, result} =
+        Postgrex.transaction(locking_conn, fn holder ->
+          Postgrex.query!(holder, "LOCK TABLE realtime.messages IN ACCESS EXCLUSIVE MODE", [])
+          Tenants.create_messages_partitions(conn)
+        end)
+
+      assert {:error, %Postgrex.Error{postgres: %{code: :lock_not_available}}} = result
+      refute Map.has_key?(partitions(conn), missing)
+
+      assert :ok = Tenants.create_messages_partitions(conn)
+      assert Map.has_key?(partitions(conn), missing)
+    end
+
     test "running twice keeps the same partitions" do
       tenant = TestTenantDb.checkout_tenant(run_migrations: true)
       {:ok, conn} = Database.connect(tenant, "realtime_test", :stop)
@@ -143,7 +165,7 @@ defmodule Realtime.TenantsTest do
       end
     end
 
-    test "logs and continues when a partition can't be created" do
+    test "returns a creation error after trying the remaining partitions" do
       tenant = TestTenantDb.checkout_tenant(run_migrations: true)
       {:ok, conn} = Database.connect(tenant, "realtime_test", :stop)
 
@@ -161,7 +183,11 @@ defmodule Realtime.TenantsTest do
         []
       )
 
-      log = capture_log(fn -> assert :ok = Tenants.create_messages_partitions(conn) end)
+      log =
+        capture_log(fn ->
+          assert {:error, %Postgrex.Error{postgres: %{code: :invalid_object_definition}}} =
+                   Tenants.create_messages_partitions(conn)
+        end)
 
       assert log =~ "PartitionCreationFailed"
       partitions = partitions(conn)
@@ -169,13 +195,17 @@ defmodule Realtime.TenantsTest do
       assert Map.has_key?(partitions, day_after)
     end
 
-    test "logs and returns :ok when existing partitions can't be listed" do
+    test "returns the error when existing partitions can't be listed" do
       tenant = TestTenantDb.checkout_tenant(run_migrations: true)
       {:ok, conn} = Database.connect(tenant, "realtime_test", :stop)
 
       Postgrex.query!(conn, "DROP TABLE realtime.messages CASCADE", [])
 
-      log = capture_log(fn -> assert :ok = Tenants.create_messages_partitions(conn) end)
+      log =
+        capture_log(fn ->
+          assert {:error, %Postgrex.Error{postgres: %{code: :undefined_table}}} =
+                   Tenants.create_messages_partitions(conn)
+        end)
 
       assert log =~ "PartitionCreationFailed"
     end
