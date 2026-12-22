@@ -90,8 +90,15 @@ defmodule RealtimeWeb.Endpoint do
 
   def log_level(_), do: :info
 
+  # Plug 1.21 lowered the JSON default :length to 1MB. A tenant accepts broadcast payloads of up to
+  # max_payload_size_in_kb (3000 by default) over HTTP, so the JSON parser keeps the previous 8MB limit.
   plug Plug.Parsers,
-    parsers: [:urlencoded, :multipart, RealtimeWeb.Plugs.Parsers.JSON, RealtimeWeb.Plugs.Parsers.OctetStream],
+    parsers: [
+      :urlencoded,
+      :multipart,
+      {RealtimeWeb.Plugs.Parsers.JSON, length: 8_000_000},
+      RealtimeWeb.Plugs.Parsers.OctetStream
+    ],
     pass: ["*/*"],
     json_decoder: Phoenix.json_library()
 
