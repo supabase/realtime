@@ -3,14 +3,17 @@ defmodule Realtime.PostgresCdc do
   Behaviour and dispatch facade for the Postgres CDC drivers.
 
   A tenant names its driver through `postgres_cdc_default`, which `driver/1` resolves against the
-  configured `:extensions`. Every function here delegates to that driver's `handle_*` callback, so
-  callers never reach for a driver module directly.
+  configured `:extensions`. A tenant on `postgres_cdc_rls` with the `postgres_changes_pgoutput`
+  feature flag on gets `Realtime.PostgresChanges` instead, which reads the same extension settings.
+  Every function here delegates to that driver's `handle_*` callback, so callers never reach for a
+  driver module directly.
   """
 
   alias Realtime.Api.Tenant
 
   @timeout 10_000
   @extensions Application.compile_env(:realtime, :extensions)
+  @pgoutput_flag "postgres_changes_pgoutput"
 
   defmodule Exception do
     defexception message: "PostgresCdc error!"
@@ -65,9 +68,12 @@ defmodule Realtime.PostgresCdc do
 
   @spec available_drivers :: list
   def available_drivers do
-    @extensions
-    |> Enum.filter(fn {_, e} -> e.type == :postgres_cdc end)
-    |> Enum.map(fn {_, e} -> e.driver end)
+    drivers =
+      @extensions
+      |> Enum.filter(fn {_, e} -> e.type == :postgres_cdc end)
+      |> Enum.map(fn {_, e} -> e.driver end)
+
+    drivers ++ [Realtime.PostgresChanges]
   end
 
   @spec filter_settings(binary(), list()) :: map()
@@ -78,10 +84,18 @@ defmodule Realtime.PostgresCdc do
   end
 
   @doc """
-  Gets the extension module for a tenant.
+  Gets the extension module for a tenant, or for a `postgres_cdc_default` key.
   """
 
-  @spec driver(String.t()) :: {:ok, module()} | {:error, String.t()}
+  @spec driver(Tenant.t() | String.t()) :: {:ok, module()} | {:error, String.t()}
+  def driver(%Tenant{postgres_cdc_default: "postgres_cdc_rls" = key, external_id: tenant_id}) do
+    if Realtime.FeatureFlags.enabled?(@pgoutput_flag, tenant_id),
+      do: {:ok, Realtime.PostgresChanges},
+      else: driver(key)
+  end
+
+  def driver(%Tenant{postgres_cdc_default: key}), do: driver(key)
+
   def driver(tenant_key) do
     @extensions
     |> Enum.filter(fn {_, %{key: key}} -> tenant_key == key end)
@@ -91,7 +105,7 @@ defmodule Realtime.PostgresCdc do
     end
   end
 
-  @callback handle_connect(any()) :: {:ok, any()} | nil
+  @callback handle_connect(any()) :: {:ok, any()} | {:error, any()} | nil
   @callback handle_after_connect(any(), any(), any(), tenant_id :: String.t()) ::
               {:ok, any()} | {:error, any()} | {:error, any(), any()}
   @callback handle_subscribe(any(), any(), any()) :: :ok

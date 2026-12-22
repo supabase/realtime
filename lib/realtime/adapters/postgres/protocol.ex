@@ -8,6 +8,28 @@ defmodule Realtime.Adapters.Postgres.Protocol do
   defguard is_write(value) when binary_part(value, 0, 1) == <<?w>>
   defguard is_keep_alive(value) when binary_part(value, 0, 1) == <<?k>>
 
+  defguard is_max_wal_senders(pg_code) when pg_code in ~w(53300 53400)
+
+  @spec create_temporary_slot(String.t(), String.t()) :: String.t()
+  def create_temporary_slot(slot_name, output_plugin),
+    do: "CREATE_REPLICATION_SLOT #{slot_name} TEMPORARY LOGICAL #{output_plugin} NOEXPORT_SNAPSHOT"
+
+  @spec start_replication(String.t(), String.t(), pos_integer(), keyword(String.t())) :: String.t()
+  def start_replication(slot_name, publication_name, proto_version, options \\ []) do
+    options =
+      Enum.map_join(
+        [proto_version: "#{proto_version}", publication_names: publication_names(publication_name)] ++ options,
+        ", ",
+        fn {name, value} -> "#{name} '#{String.replace(value, "'", "''")}'" end
+      )
+
+    "START_REPLICATION SLOT #{slot_name} LOGICAL 0/0 (#{options})"
+  end
+
+  defp publication_names(name) do
+    if name =~ ~r/^[a-z_][a-z0-9_$]*$/, do: name, else: ~s("#{String.replace(name, ~s("), ~s(""))}")
+  end
+
   def parse(<<?w, server_wal_start::64, server_wal_end::64, server_system_clock::64, message::binary>>) do
     %Write{
       server_wal_start: server_wal_start,

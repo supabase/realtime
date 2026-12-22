@@ -123,6 +123,7 @@ defmodule Realtime.Application do
         # before this existed, and :telemetry_poller permanently drops a measurement after its
         # first failure - so the metric died silently on every boot.
         {Task.Supervisor, name: Realtime.TaskSupervisor},
+        Realtime.PostgresChanges.Supervisor,
         Realtime.PromEx,
         Realtime.TenantPromEx,
         {Realtime.Telemetry.Logger, handler_id: "telemetry-logger"},
@@ -157,6 +158,7 @@ defmodule Realtime.Application do
          adapter: pubsub_adapter(),
          broadcast_pool_size: broadcast_pool_size,
          dispatcher: Phoenix.PubSub},
+        Realtime.PostgresChanges.FastlaneSender,
         {Forum.Census,
          [
            :users,

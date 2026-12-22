@@ -509,6 +509,25 @@ defmodule RealtimeWeb.Dashboard.TenantInfoTest do
       assert is_integer(timeout)
       assert html =~ "Attempting to shutdown Postgres Replication (CDC RLS) for #{tenant.external_id}"
     end
+
+    test "shutdown_cdc_rls button also stops Postgres Changes v2 when stopping CDC RLS fails",
+         %{conn: conn, tenant: tenant} do
+      test_pid = self()
+
+      expect(PostgresCdcRls, :handle_stop, fn _ext_id, _timeout -> raise "boom" end)
+
+      expect(Realtime.PostgresChanges, :handle_stop, fn ext_id, timeout ->
+        send(test_pid, {:v2_stop, ext_id, timeout}) && :ok
+      end)
+
+      {:ok, view, _html} = live(conn, "/admin/dashboard/tenant_info?external_id=#{tenant.external_id}")
+
+      view |> element("button[phx-click='shutdown_cdc_rls']") |> render_click()
+
+      assert_receive {:v2_stop, ext_id, timeout}
+      assert ext_id == tenant.external_id
+      assert is_integer(timeout)
+    end
   end
 
   # Extracts the {region, nodes, connected} cells from the "Connected users per

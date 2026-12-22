@@ -345,6 +345,12 @@ defmodule TestTenantDb do
             _, _ -> :ok
           end
 
+          try do
+            Realtime.PostgresChanges.handle_stop(tenant.external_id, 5_000)
+          catch
+            _, _ -> :ok
+          end
+
           if mode == :unboxed do
             repo_run(:unboxed, fn -> Realtime.Api.delete_tenant_by_external_id(tenant.external_id) end)
           end
