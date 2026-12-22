@@ -1,10 +1,6 @@
 defmodule RealtimeWeb.TenantRateLimitersTest do
   use Realtime.DataCase, async: true
 
-  use Mimic
-
-  setup :set_mimic_from_context
-
   alias RealtimeWeb.TenantRateLimiters
   alias Realtime.Api.Tenant
 
@@ -25,24 +21,10 @@ defmodule RealtimeWeb.TenantRateLimitersTest do
       assert TenantRateLimiters.check_tenant(tenant) == {:error, :too_many_connections}
     end
 
-    test "node join budget is used up while the node_join_budget flag is on", %{tenant: tenant} do
-      stub(Realtime.FeatureFlags, :enabled?, fn name, _tenant_id -> name == "node_join_budget" end)
+    test "node join budget is used up", %{tenant: tenant} do
       use_up_node_join_budget(tenant)
 
       assert TenantRateLimiters.check_tenant(tenant) == {:error, :too_many_node_joins}
-    end
-
-    test "node join budget is not used up while the node_join_budget flag is on", %{tenant: tenant} do
-      stub(Realtime.FeatureFlags, :enabled?, fn name, _tenant_id -> name == "node_join_budget" end)
-
-      assert TenantRateLimiters.check_tenant(tenant) == :ok
-    end
-
-    test "node join budget is used up while the node_join_budget flag is off", %{tenant: tenant} do
-      stub(Realtime.FeatureFlags, :enabled?, fn _name, _tenant_id -> false end)
-      use_up_node_join_budget(tenant)
-
-      assert TenantRateLimiters.check_tenant(tenant) == :ok
     end
   end
 

@@ -2,12 +2,9 @@ defmodule RealtimeWeb.TenantRateLimiters do
   @moduledoc """
   Rate limiters for tenants.
   """
-  alias Realtime.FeatureFlags
   alias Realtime.UsersCounter
   alias Realtime.Tenants.NodeJoinBudget
   alias Realtime.Api.Tenant
-
-  @node_join_budget_flag "node_join_budget"
 
   @spec check_tenant(Realtime.Api.Tenant.t()) ::
           :ok | {:error, :too_many_connections | :too_many_node_joins}
@@ -25,8 +22,8 @@ defmodule RealtimeWeb.TenantRateLimiters do
       else: {:error, :too_many_connections}
   end
 
-  defp node_join_budget_check(%Tenant{external_id: external_id} = tenant) do
-    if FeatureFlags.enabled?(@node_join_budget_flag, external_id) and NodeJoinBudget.exhausted?(tenant),
+  defp node_join_budget_check(tenant) do
+    if NodeJoinBudget.exhausted?(tenant),
       do: {:error, :too_many_node_joins},
       else: :ok
   end

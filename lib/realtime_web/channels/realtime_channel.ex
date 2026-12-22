@@ -52,7 +52,6 @@ defmodule RealtimeWeb.RealtimeChannel do
   @postgres_subscribe_backoff_max 1_000
   @postgres_subscribe_fatal_reasons [:malformed_subscription_params, :subscription_insert_failed]
   @postgres_cdc_down Realtime.Syn.PostgresCdc.down_event()
-  @node_join_budget_flag "node_join_budget"
   @socket_join_limit_flag "socket_join_limit"
 
   @impl true
@@ -571,12 +570,10 @@ defmodule RealtimeWeb.RealtimeChannel do
     wait
   end
 
-  # The flag is read on every join so switching it off takes effect without sockets reconnecting
   defp limit_node_joins(tenant) do
-    if FeatureFlags.enabled?(@node_join_budget_flag, tenant.external_id) and NodeJoinBudget.take(tenant) == :error do
-      {:error, :too_many_node_joins}
-    else
-      :ok
+    case NodeJoinBudget.take(tenant) do
+      :ok -> :ok
+      :error -> {:error, :too_many_node_joins}
     end
   end
 
