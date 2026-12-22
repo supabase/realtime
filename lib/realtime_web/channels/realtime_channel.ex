@@ -421,7 +421,7 @@ defmodule RealtimeWeb.RealtimeChannel do
 
         {:reply, :ok, socket}
 
-      error ->
+      {:error, error, socket} ->
         client_error = ErrorCatalog.lookup(error)
         log_client_error(socket, PresenceErrors.log_as(client_error))
 
