@@ -319,10 +319,43 @@ defmodule RealtimeWeb.ErrorCatalog do
     }
   end
 
-  # The subscribe failed for a reason that can pass later, so the channel retries. The reason is a tenant database
-  # error or a Realtime RPC error, so the kind stays internal_failure.
+  # The tenant database timed out, or the subscription error rate counter tripped on earlier timeouts. The channel
+  # retries.
+  def lookup({:error, :postgres_subscribe_failed, :database_timeout} = error) do
+    %{
+      client_error(
+        error,
+        :postgres_subscribe_failed,
+        "PostgresChangesDatabaseTimeout",
+        "Too many database timeouts",
+        :upstream_failure
+      )
+      | level: :warning
+    }
+  end
+
+  # Realtime cannot read the subscription error rate counter. The channel retries.
+  def lookup({:error, :postgres_subscribe_failed, :rate_counter_error} = error) do
+    %{
+      client_error(
+        error,
+        :postgres_subscribe_failed,
+        "RateCounterError",
+        "Unable to read the subscription error rate"
+      )
+      | level: :warning
+    }
+  end
+
+  # The RPC call to the node of the subscription pool failed. The channel retries. The code is the code of the RPC error.
+  def lookup({:error, :postgres_subscribe_failed, {:error, :rpc_error, _} = rpc_error} = error) do
+    %ClientError{code: code} = lookup(rpc_error)
+    %{client_error(error, :postgres_subscribe_failed, code, rpc_error) | level: :warning}
+  end
+
+  # The subscribe failed for an error that Realtime does not expect. The channel retries.
   def lookup({:error, :postgres_subscribe_failed, reason} = error) do
-    %{client_error(error, :postgres_subscribe_failed, "RealtimeDisabledForConfiguration", reason) | level: :warning}
+    %{client_error(error, :postgres_subscribe_failed, "UnableToSubscribeToPostgres", reason) | level: :warning}
   end
 
   # The CDC manager of the tenant is not ready, because it is starting or waiting. The channel subscribes again.

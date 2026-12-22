@@ -514,7 +514,7 @@ defmodule Extensions.PostgresCdcRls.SubscriptionManagerTest do
 
       started_at = System.monotonic_time(:millisecond)
 
-      assert {:error, "Too many database timeouts"} =
+      assert {:error, :database_timeout} =
                PostgresCdcRls.create_subscription(
                  conn_pub,
                  Realtime.Telemetry.tenant_metadata(tenant),

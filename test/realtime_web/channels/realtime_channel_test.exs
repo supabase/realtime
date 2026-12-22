@@ -348,7 +348,13 @@ defmodule RealtimeWeb.RealtimeChannelTest do
       tenant_id = tenant.external_id
       request_ref = :telemetry_test.attach_event_handlers(self(), [@request_event])
 
-      stub(Extensions.PostgresCdcRls, :handle_after_connect, fn _, _, _, _ -> {:error, "Too many database timeouts"} end)
+      stub(Extensions.PostgresCdcRls.Subscriptions, :create, fn _conn,
+                                                                _publication,
+                                                                _subscription_list,
+                                                                _manager,
+                                                                _caller ->
+        {:error, {:database_timeout, %Postgrex.Error{postgres: %{code: :query_canceled}}}}
+      end)
 
       log =
         capture_log(fn ->
@@ -370,8 +376,8 @@ defmodule RealtimeWeb.RealtimeChannelTest do
                           %{
                             tenant: ^tenant_id,
                             request: :postgres_changes,
-                            outcome: :internal_failure,
-                            reason: :realtime_disabled_for_configuration
+                            outcome: :upstream_failure,
+                            reason: :postgres_changes_database_timeout
                           }}
 
           # The retry, here sent at once, succeeds and records nothing more
@@ -385,9 +391,7 @@ defmodule RealtimeWeb.RealtimeChannelTest do
           refute_receive {@request_event, ^request_ref, _, %{tenant: ^tenant_id, request: :postgres_changes}}
         end)
 
-      # The code is wrong for a retryable error. ERROR_CODES.md describes RealtimeDisabledForConfiguration as a
-      # configuration that cannot provide Postgres Changes. This test pins the current code until it is fixed.
-      assert log =~ "RealtimeDisabledForConfiguration: Too many database timeouts"
+      assert log =~ "PostgresChangesDatabaseTimeout: Too many database timeouts"
     end
 
     test "a fatal subscribe error is not logged below the warning log level but is still pushed", %{tenant: tenant} do
@@ -563,7 +567,7 @@ defmodule RealtimeWeb.RealtimeChannelTest do
       request_ref = :telemetry_test.attach_event_handlers(self(), [@request_event])
 
       expect(Extensions.PostgresCdcRls, :handle_after_connect, fn _, _, _, _ ->
-        {:error, "Too many database timeouts"}
+        {:error, :database_timeout}
       end)
 
       expect(Extensions.PostgresCdcRls, :handle_after_connect, fn _, _, _, _ -> {:ok, []} end)
