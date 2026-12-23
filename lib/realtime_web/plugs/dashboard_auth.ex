@@ -18,16 +18,20 @@ defmodule RealtimeWeb.Plugs.DashboardAuth do
   def call(conn, _opts) do
     case Application.fetch_env!(:realtime, :dashboard_auth) do
       :zta ->
-        {conn, user} = NimbleZTA.Cloudflare.authenticate(Realtime.ZTA, conn)
-        if user && valid_zta_claims?(conn), do: conn, else: conn |> send_resp(403, "") |> halt()
+        zta_auth(conn)
 
       :basic_auth ->
         {user, password} = Application.fetch_env!(:realtime, :dashboard_credentials)
         Plug.BasicAuth.basic_auth(conn, username: user, password: password)
     end
-  catch
-    :exit, reason ->
-      Logger.error("ZTA authentication failed: #{inspect(reason)}")
+  end
+
+  defp zta_auth(conn) do
+    {conn, user} = NimbleZTA.Cloudflare.authenticate(Realtime.ZTA, conn)
+    if user && valid_zta_claims?(conn), do: conn, else: conn |> send_resp(403, "") |> halt()
+  rescue
+    error in ArgumentError ->
+      Logger.error("ZTA authentication failed: #{Exception.message(error)}")
       conn |> send_resp(503, "") |> halt()
   end
 

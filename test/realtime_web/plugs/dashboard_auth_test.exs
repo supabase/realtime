@@ -184,9 +184,8 @@ defmodule RealtimeWeb.Plugs.DashboardAuthTest do
       assert_forbidden(conn)
     end
 
-    test "returns 503 and logs the reason when the ZTA server is unavailable" do
-      expect(NimbleZTA.Cloudflare, :authenticate, fn _name, _conn -> exit(:noproc) end)
-
+    # Realtime.ZTA does not run in tests, so the real authenticate/3 finds no keys
+    test "returns 503 and logs the reason when the ZTA keys are not loaded" do
       log =
         capture_log(fn ->
           conn = :get |> conn("/admin/dashboard") |> using_cf_token(cf_token(%{aud: ["dashboard-aud"]})) |> call()
@@ -195,7 +194,7 @@ defmodule RealtimeWeb.Plugs.DashboardAuthTest do
           assert conn.status == 503
         end)
 
-      assert log =~ "ZTA authentication failed: :noproc"
+      assert log =~ "ZTA authentication failed:"
     end
   end
 
