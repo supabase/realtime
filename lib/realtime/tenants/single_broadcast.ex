@@ -221,7 +221,7 @@ defmodule Realtime.Tenants.SingleBroadcast do
 
       :ok
     else
-      {:ok, %Policies{}} -> {:error, :unauthorized, "You do not have permissions to write to this Channel topic"}
+      {:ok, %Policies{}} -> {:error, :write_unauthorized}
       {:error, reason, _} = error when reason in [:rls_policy_error, :query_canceled, :rpc_error] -> error
       {:error, reason} = error when reason in @connection_errors -> error
       {:error, error} -> {:error, :unable_to_set_policies, error}

@@ -181,7 +181,7 @@ defmodule Realtime.Tenants.SingleBroadcastTest do
 
       reject(&TenantBroadcaster.pubsub_broadcast/4)
 
-      assert {:error, :unauthorized, _} =
+      assert {:error, :write_unauthorized} =
                SingleBroadcast.broadcast(auth_params, tenant, topic, "event", %{"data" => "test"}, :json, private: true)
 
       assert calls(&TenantBroadcaster.pubsub_broadcast/4) == []
@@ -246,7 +246,7 @@ defmodule Realtime.Tenants.SingleBroadcastTest do
 
       reject(&TenantBroadcaster.pubsub_broadcast/4)
 
-      assert {:error, :unauthorized, _} =
+      assert {:error, :write_unauthorized} =
                SingleBroadcast.broadcast(auth_params, tenant, topic, "event", <<1, 2, 3>>, :binary, private: true)
 
       assert calls(&TenantBroadcaster.pubsub_broadcast/4) == []

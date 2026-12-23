@@ -74,9 +74,6 @@ defmodule RealtimeWeb.ErrorCatalog do
     client_error(error, :missing_api_key, "MissingAPIKey", "API key is missing or not a valid string", :rejected)
   end
 
-  def lookup({:error, :unauthorized, msg} = error),
-    do: client_error(error, :unauthorized, "Unauthorized", msg, :rejected)
-
   def lookup({:error, :too_many_channels} = error) do
     client_error(error, :too_many_channels, "ChannelRateLimitReached", "Too many channels", :rejected)
   end
@@ -398,6 +395,26 @@ defmodule RealtimeWeb.ErrorCatalog do
 
   def lookup({:error, :rls_policy_error, reason} = error) do
     client_error(error, :rls_policy_error, "RlsPolicyError", reason, :upstream_failure)
+  end
+
+  def lookup({:error, :write_unauthorized} = error) do
+    client_error(
+      error,
+      :write_unauthorized,
+      "Unauthorized",
+      "You do not have permissions to write to this Channel topic",
+      :rejected
+    )
+  end
+
+  def lookup({:error, :read_unauthorized, topic} = error) do
+    client_error(
+      error,
+      :read_unauthorized,
+      "Unauthorized",
+      "You do not have permissions to read from this Channel topic: #{topic}",
+      :rejected
+    )
   end
 
   def lookup({:error, :presence_track_unauthorized, channel_name} = error) do
