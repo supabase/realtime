@@ -16,23 +16,19 @@ defmodule RealtimeWeb.RealtimeChannel.Logging do
   @doc """
   Logs an error message
   """
-  @spec log_error(socket :: Phoenix.Socket.t(), code :: binary(), msg :: any()) ::
-          {:error, %{reason: binary}}
+  @spec log_error(socket :: Phoenix.Socket.t(), code :: binary(), msg :: any()) :: :ok
   def log_error(socket, code, msg) do
-    msg = build_msg(code, msg)
-    log(socket, :error, code, msg)
-    {:error, %{reason: msg}}
+    log(socket, :error, code, build_msg(code, msg))
+    :ok
   end
 
   @doc """
   Logs a warning message
   """
-  @spec log_warning(socket :: Phoenix.Socket.t(), code :: binary(), msg :: any()) ::
-          {:error, %{reason: binary}}
+  @spec log_warning(socket :: Phoenix.Socket.t(), code :: binary(), msg :: any()) :: :ok
   def log_warning(socket, code, msg) do
-    msg = build_msg(code, msg)
-    log(socket, :warning, code, msg)
-    {:error, %{reason: msg}}
+    log(socket, :warning, code, build_msg(code, msg))
+    :ok
   end
 
   @doc """
@@ -41,8 +37,7 @@ defmodule RealtimeWeb.RealtimeChannel.Logging do
   Accepts an optional `throttle: {max_count, window_ms}` option to limit
   how many times the log is emitted per tenant+code within the given time window.
   """
-  @spec maybe_log_error(socket :: Phoenix.Socket.t(), code :: binary(), msg :: any(), opts :: keyword()) ::
-          {:error, %{reason: binary}}
+  @spec maybe_log_error(socket :: Phoenix.Socket.t(), code :: binary(), msg :: any(), opts :: keyword()) :: :ok
   def maybe_log_error(socket, code, msg, opts \\ []), do: maybe_log(socket, :error, code, msg, opts)
 
   @doc """
@@ -51,8 +46,7 @@ defmodule RealtimeWeb.RealtimeChannel.Logging do
   Accepts an optional `throttle: {max_count, window_ms}` option to limit
   how many times the log is emitted per tenant+code within the given time window.
   """
-  @spec maybe_log_warning(socket :: Phoenix.Socket.t(), code :: binary(), msg :: any(), opts :: keyword()) ::
-          {:error, %{reason: binary}}
+  @spec maybe_log_warning(socket :: Phoenix.Socket.t(), code :: binary(), msg :: any(), opts :: keyword()) :: :ok
   def maybe_log_warning(socket, code, msg, opts \\ []), do: maybe_log(socket, :warning, code, msg, opts)
 
   @doc """
@@ -68,7 +62,6 @@ defmodule RealtimeWeb.RealtimeChannel.Logging do
     %{code: code, level: level, throttle: throttle} = client_error
     opts = if throttle, do: [throttle: throttle], else: []
     maybe_log(socket, level, code, RealtimeWeb.ErrorCatalog.ClientError.log_text(client_error), opts)
-    :ok
   end
 
   @doc """
@@ -103,7 +96,7 @@ defmodule RealtimeWeb.RealtimeChannel.Logging do
   defp maybe_log(%{assigns: %{log_level: log_level}} = socket, level, code, msg, opts) do
     built_msg = build_msg(code, msg)
     if Logger.compare_levels(log_level, level) != :gt, do: do_log(socket, level, code, built_msg, opts)
-    if level in [:error, :warning], do: {:error, %{reason: built_msg}}, else: :ok
+    :ok
   end
 
   defp do_log(socket, level, code, msg, []), do: log(socket, level, code, msg)

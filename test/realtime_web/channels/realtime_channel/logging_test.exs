@@ -31,7 +31,7 @@ defmodule RealtimeWeb.RealtimeChannel.LoggingTest do
 
       log =
         capture_log(fn ->
-          {:error, %{reason: "TestError: test error"}} = Logging.log_error(socket, "TestError", "test error")
+          :ok = Logging.log_error(socket, "TestError", "test error")
         end)
 
       assert log =~ "TestError: test error"
@@ -52,7 +52,7 @@ defmodule RealtimeWeb.RealtimeChannel.LoggingTest do
 
       log =
         capture_log(fn ->
-          {:error, %{reason: "TestWarning: test warning"}} = Logging.log_warning(socket, "TestWarning", "test warning")
+          :ok = Logging.log_warning(socket, "TestWarning", "test warning")
         end)
 
       assert log =~ "TestWarning: test warning"
@@ -72,16 +72,14 @@ defmodule RealtimeWeb.RealtimeChannel.LoggingTest do
 
         log =
           capture_log(fn ->
-            assert Logging.maybe_log_error(socket, "TestCode", "test message") ==
-                     {:error, %{reason: "TestCode: test message"}}
+            assert Logging.maybe_log_error(socket, "TestCode", "test message") == :ok
           end)
 
         assert log =~ "TestCode: test message"
         assert log =~ "error_code=TestCode"
 
         assert capture_log(fn ->
-                 assert Logging.maybe_log_error(socket, "TestCode", %{a: "b"}) ==
-                          {:error, %{reason: "TestCode: %{a: \"b\"}"}}
+                 assert Logging.maybe_log_error(socket, "TestCode", %{a: "b"}) == :ok
                end) =~ "TestCode: %{a: \"b\"}"
       end
     end
@@ -90,16 +88,8 @@ defmodule RealtimeWeb.RealtimeChannel.LoggingTest do
       socket = %{assigns: %{log_level: :critical, tenant: random_string(), access_token: "test_token"}}
 
       refute capture_log(fn ->
-               assert Logging.maybe_log_error(socket, "TestCode", "test message") ==
-                        {:error, %{reason: "TestCode: test message"}}
+               assert Logging.maybe_log_error(socket, "TestCode", "test message") == :ok
              end) =~ "TestCode: test message"
-    end
-
-    test "also returns {:error, %{reason: msg}} when log_level is error" do
-      socket = %{assigns: %{log_level: :error, tenant: random_string(), access_token: "test_token"}}
-
-      assert Logging.maybe_log_error(socket, "TestCode", "test message") ==
-               {:error, %{reason: "TestCode: test message"}}
     end
   end
 
@@ -112,16 +102,14 @@ defmodule RealtimeWeb.RealtimeChannel.LoggingTest do
 
         log =
           capture_log(fn ->
-            assert Logging.maybe_log_warning(socket, "TestCode", "test message") ==
-                     {:error, %{reason: "TestCode: test message"}}
+            assert Logging.maybe_log_warning(socket, "TestCode", "test message") == :ok
           end)
 
         assert log =~ "TestCode: test message"
         assert log =~ "error_code=TestCode"
 
         assert capture_log(fn ->
-                 assert Logging.maybe_log_warning(socket, "TestCode", %{a: "b"}) ==
-                          {:error, %{reason: "TestCode: %{a: \"b\"}"}}
+                 assert Logging.maybe_log_warning(socket, "TestCode", %{a: "b"}) == :ok
                end) =~ "TestCode: %{a: \"b\"}"
       end
     end
@@ -130,16 +118,8 @@ defmodule RealtimeWeb.RealtimeChannel.LoggingTest do
       socket = %{assigns: %{log_level: :error, tenant: random_string(), access_token: "test_token"}}
 
       refute capture_log(fn ->
-               assert Logging.maybe_log_warning(socket, "TestCode", "test message") ==
-                        {:error, %{reason: "TestCode: test message"}}
+               assert Logging.maybe_log_warning(socket, "TestCode", "test message") == :ok
              end) =~ "TestCode: test message"
-    end
-
-    test "also returns {:error, %{reason: msg}} when log_level is warning" do
-      socket = %{assigns: %{log_level: :warning, tenant: random_string(), access_token: "test_token"}}
-
-      assert Logging.maybe_log_warning(socket, "TestCode", "test message") ==
-               {:error, %{reason: "TestCode: test message"}}
     end
   end
 
@@ -167,12 +147,12 @@ defmodule RealtimeWeb.RealtimeChannel.LoggingTest do
     socket = %{assigns: assigns}
     error = "TestError"
 
-    assert Logging.maybe_log_error(socket, error, "test error") == {:error, %{reason: "#{error}: test error"}}
+    assert Logging.maybe_log_error(socket, error, "test error") == :ok
 
     assert_receive {[:realtime, :channel, :error], %{count: 1},
                     %{code: ^error, tenant: ^tenant_id, tenant_region: "us-east-1"}}
 
-    assert Logging.maybe_log_warning(socket, error, "test error") == {:error, %{reason: "#{error}: test error"}}
+    assert Logging.maybe_log_warning(socket, error, "test error") == :ok
     refute_receive {[:realtime, :channel, :error], %{count: 1}, %{code: ^error, tenant: ^tenant_id}}
 
     assert Logging.maybe_log_info(socket, "test error") == :ok
@@ -233,16 +213,6 @@ defmodule RealtimeWeb.RealtimeChannel.LoggingTest do
 
       for _ <- 1..5 do
         assert_receive {[:realtime, :channel, :error], %{count: 1}, %{code: "ThrottleCode", tenant: ^tenant_id}}
-      end
-    end
-
-    test "still returns {:error, reason} even when throttled" do
-      tenant_id = random_string()
-      socket = %{assigns: %{log_level: :error, tenant: tenant_id, access_token: "test_token"}}
-
-      for _ <- 1..5 do
-        assert Logging.maybe_log_error(socket, "ThrottleCode", "msg", throttle: {2, :timer.seconds(60)}) ==
-                 {:error, %{reason: "ThrottleCode: msg"}}
       end
     end
 
