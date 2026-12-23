@@ -89,9 +89,8 @@ defmodule RealtimeWeb.LiveDashboardTest do
       assert conn |> get("/admin/dashboard") |> response(403)
     end
 
-    test "when zta service is unavailable returns 503", %{conn: conn} do
-      expect(NimbleZTA.Cloudflare, :authenticate, fn _name, _conn -> exit(:noproc) end)
-
+    # Realtime.ZTA does not run in tests, so the real authenticate/3 finds no keys
+    test "when zta keys are not loaded returns 503", %{conn: conn} do
       assert conn |> get("/admin/dashboard") |> response(503)
     end
   end
