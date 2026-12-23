@@ -39,8 +39,8 @@ defmodule RealtimeWeb.Endpoint do
       ]
     ]
 
-  # The LiveView socket accepts unauthenticated connections, so keep frames small:
-  # a decoded JSON message can need many times its size in memory (CVE-2026-121807).
+  # The LiveView socket accepts unauthenticated connections, so keep frames small.
+  # LiveView messages fit well within 64 KiB.
   socket "/live", Phoenix.LiveView.Socket,
     websocket: [connect_info: [session: @session_options], max_frame_size: 65_536]
 

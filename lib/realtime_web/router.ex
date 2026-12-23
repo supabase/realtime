@@ -43,7 +43,11 @@ defmodule RealtimeWeb.Router do
   end
 
   pipeline :dashboard_admin do
-    plug(:dashboard_auth)
+    plug(RealtimeWeb.Plugs.DashboardAuth)
+  end
+
+  pipeline :dashboard_on_this_listener do
+    plug(:reject_if_admin_port_set)
   end
 
   pipeline :metrics do
@@ -127,37 +131,11 @@ defmodule RealtimeWeb.Router do
     post("/broadcast/:topic/events/:event", BroadcastSingleController, :broadcast)
   end
 
-  # Enables LiveDashboard only for development
-  #
-  # If you want to use the LiveDashboard in production, you should put
-  # it behind authentication and allow only admins to access it.
-  # If your application does not have an admins-only section yet,
-  # you can use Plug.BasicAuth to set up some basic authentication
-  # as long as you are also using SSL (which you should anyway).
+  # When ADMIN_PORT is set, RealtimeWeb.AdminEndpoint serves the dashboard and this listener answers 404.
   scope "/admin" do
-    pipe_through [:browser, :dashboard_admin]
+    pipe_through [:dashboard_on_this_listener, :browser, :dashboard_admin]
 
-    live_dashboard("/dashboard",
-      ecto_repos: [
-        Realtime.Repo,
-        Realtime.Repo.Replica.FRA,
-        Realtime.Repo.Replica.IAD,
-        Realtime.Repo.Replica.SIN,
-        Realtime.Repo.Replica.SJC
-      ],
-      ecto_psql_extras_options: [long_running_queries: [threshold: "200 milliseconds"]],
-      metrics: RealtimeWeb.Telemetry,
-      additional_pages: [
-        route_name: RealtimeWeb.Dashboard.ProcessDump,
-        recon_trace: RealtimeWeb.Dashboard.ReconTrace,
-        node_info: RealtimeWeb.Dashboard.NodeInfo,
-        muster: RealtimeWeb.Dashboard.Muster,
-        tenant_info: RealtimeWeb.Dashboard.TenantInfo,
-        tenant_migrations: RealtimeWeb.Dashboard.TenantMigrations,
-        sql_inspector: RealtimeWeb.Dashboard.SqlInspector,
-        feature_flags: RealtimeWeb.Dashboard.FeatureFlags
-      ]
-    )
+    live_dashboard("/dashboard", RealtimeWeb.Dashboard.live_dashboard_options())
   end
 
   defp check_auth(conn, [secret_key, blocklist_key]) do
@@ -186,34 +164,8 @@ defmodule RealtimeWeb.Router do
     end)
   end
 
-  defp dashboard_auth(conn, _opts) do
-    case Application.fetch_env!(:realtime, :dashboard_auth) do
-      :zta ->
-        {conn, user} = NimbleZTA.Cloudflare.authenticate(Realtime.ZTA, conn)
-        if user && valid_zta_claims?(conn), do: conn, else: conn |> send_resp(403, "") |> halt()
-
-      :basic_auth ->
-        {user, password} = Application.fetch_env!(:realtime, :dashboard_credentials)
-        Plug.BasicAuth.basic_auth(conn, username: user, password: password)
-    end
-  catch
-    :exit, reason ->
-      Logger.error("ZTA authentication failed: #{inspect(reason)}")
-      conn |> send_resp(503, "") |> halt()
-  end
-
-  # NimbleZTA verified this header token but checks only its signature and issuer. Without the audience
-  # check, a token issued for any other Access application of the same team would open the dashboard,
-  # and NimbleZTA does not reject expired tokens either.
-  defp valid_zta_claims?(conn) do
-    audiences = Application.fetch_env!(:realtime, :dashboard_zta_audiences)
-
-    with [token] <- get_req_header(conn, "cf-access-jwt-assertion"),
-         {:ok, %{"aud" => aud, "exp" => exp}} when is_integer(exp) <- Joken.peek_claims(token) do
-      exp > System.os_time(:second) and Enum.any?(List.wrap(aud), &(&1 in audiences))
-    else
-      _ -> false
-    end
+  defp reject_if_admin_port_set(conn, _opts) do
+    if RealtimeWeb.Dashboard.admin_port(), do: conn |> send_resp(404, "") |> halt(), else: conn
   end
 
   defp set_span_request_id(conn, _) do

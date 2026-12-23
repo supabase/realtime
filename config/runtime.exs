@@ -8,6 +8,7 @@ api_jwt_secret =
 
 api_token_blocklist = Env.get_list("API_TOKEN_BLOCKLIST", [])
 app_name = System.get_env("APP_NAME", "")
+admin_port = Env.get_integer("ADMIN_PORT")
 broadcast_persistence_flush_interval_ms = Env.get_integer("BROADCAST_PERSISTENCE_FLUSH_INTERVAL_MS", 10)
 broadcast_pool_size = Env.get_integer("BROADCAST_POOL_SIZE", 10)
 broadcast_replay_max_messages = Env.get_integer("BROADCAST_REPLAY_MAX_MESSAGES", 100)
@@ -622,6 +623,15 @@ if config_env() == :prod do
     check_origin: false,
     secret_key_base: secret_key_base
 
+  config :realtime, RealtimeWeb.AdminEndpoint,
+    url: [host: "#{app_name}.supabase.co", port: 443],
+    http: [
+      protocol_options: http_protocol_options,
+      transport_options: [socket_opts: [realtime_ip_version]]
+    ],
+    check_origin: false,
+    secret_key_base: secret_key_base
+
   alias Realtime.Repo.Replica
 
   replica_repos = %{
@@ -691,6 +701,14 @@ if config_env() != :test do
         dashboard_auth: :basic_auth,
         dashboard_credentials: {dashboard_user, dashboard_password}
   end
+end
+
+# ADMIN_PORT moves the admin dashboard to RealtimeWeb.AdminEndpoint, see RealtimeWeb.Dashboard
+if config_env() != :test and admin_port do
+  if admin_port == Env.get_integer("PORT", 4000), do: raise(ArgumentError, "ADMIN_PORT must differ from PORT")
+
+  config :realtime, admin_port: admin_port
+  config :realtime, RealtimeWeb.AdminEndpoint, server: true, http: [port: admin_port]
 end
 
 if config_env() == :dev do
