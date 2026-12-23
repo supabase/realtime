@@ -7,7 +7,8 @@ defmodule RealtimeWeb.ErrorCatalogTest do
   # One row for each clause of lookup/1: {error, reason, code}. Each loop holds the clauses of one kind.
   describe "lookup/1" do
     for {error, reason, code} <- [
-          {{:error, :unauthorized, "x"}, :unauthorized, "Unauthorized"},
+          {{:error, :read_unauthorized, "room"}, :read_unauthorized, "Unauthorized"},
+          {{:error, :write_unauthorized}, :write_unauthorized, "Unauthorized"},
           {{:error, :expired_token, "x"}, :expired_token, "InvalidJWTToken"},
           {{:error, :missing_claims}, :missing_claims, "InvalidJWTToken"},
           {{:error, :invalid_claim, "iat"}, :invalid_claim, "InvalidJWTToken"},
