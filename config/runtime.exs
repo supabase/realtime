@@ -113,7 +113,6 @@ gen_rpc_tcp_server_port =
 http_dynamic_buffer_min = Env.get_integer("HTTP_DYNAMIC_BUFFER_MIN")
 http_dynamic_buffer_max = Env.get_integer("HTTP_DYNAMIC_BUFFER_MAX")
 janitor_children_timeout = Env.get_integer("JANITOR_CHILDREN_TIMEOUT", to_timeout(second: 5))
-janitor_chunk_size = Env.get_integer("JANITOR_CHUNK_SIZE", 10)
 janitor_max_children = Env.get_integer("JANITOR_MAX_CHILDREN", 5)
 janitor_run_after_in_ms = Env.get_integer("JANITOR_RUN_AFTER_IN_MS", to_timeout(minute: 10))
 janitor_schedule_randomize = Env.get_boolean("JANITOR_SCHEDULE_RANDOMIZE", true)
@@ -372,7 +371,6 @@ if config_env() != :test && run_janitor do
     run_janitor: true,
     janitor_schedule_randomize: janitor_schedule_randomize,
     janitor_max_children: janitor_max_children,
-    janitor_chunk_size: janitor_chunk_size,
     janitor_run_after_in_ms: janitor_run_after_in_ms,
     janitor_children_timeout: janitor_children_timeout,
     janitor_schedule_timer: janitor_schedule_timer_in_ms

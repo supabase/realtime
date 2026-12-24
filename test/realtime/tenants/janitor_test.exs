@@ -13,10 +13,11 @@ defmodule Realtime.Tenants.JanitorTest do
   setup do
     :ets.delete_all_objects(Connect)
     timer = Application.get_env(:realtime, :janitor_schedule_timer)
+    children_timeout = Application.get_env(:realtime, :janitor_children_timeout, to_timeout(second: 5))
 
     Application.put_env(:realtime, :janitor_schedule_timer, 200)
     Application.put_env(:realtime, :janitor_schedule_randomize, false)
-    Application.put_env(:realtime, :janitor_chunk_size, 2)
+    Application.put_env(:realtime, :janitor_max_children, 2)
     tenant1 = TestTenantDb.checkout_tenant(run_migrations: true)
     tenant2 = TestTenantDb.checkout_tenant(run_migrations: true)
 
@@ -41,13 +42,14 @@ defmodule Realtime.Tenants.JanitorTest do
 
     start_supervised!(
       {Task.Supervisor,
-       name: Realtime.Tenants.Janitor.TaskSupervisor, max_children: 5, max_seconds: 500, max_restarts: 1}
+       name: Realtime.Tenants.Janitor.TaskSupervisor, max_children: 2, max_seconds: 500, max_restarts: 1}
     )
 
     on_exit(fn ->
       Enum.each(tenants, &Connect.shutdown(&1.external_id))
       Enum.each(tenants, &assert_eventually(is_nil(Connect.whereis(&1.external_id)), timeout: 1_000, interval: 10))
       Application.put_env(:realtime, :janitor_schedule_timer, timer)
+      Application.put_env(:realtime, :janitor_children_timeout, children_timeout)
     end)
 
     %{tenants: tenants}
@@ -132,6 +134,108 @@ defmodule Realtime.Tenants.JanitorTest do
   end
 
   test "logs error if fails to connect to tenant" do
+    tenant = unreachable_tenant()
+    # Force add a bad tenant
+    :ets.insert(Connect, {tenant.external_id})
+
+    Process.sleep(250)
+
+    janitor = start_supervised!(Janitor)
+
+    assert capture_log(fn ->
+             Process.sleep(1000)
+           end) =~ "JanitorFailedToDeleteOldMessages"
+
+    assert_eventually :sys.get_state(janitor).sweep_ref == nil
+    assert :ets.tab2list(Connect) == []
+  end
+
+  test "cleans the other tenants in the same sweep when one can't be reached", %{tenants: tenants} do
+    # Only the sweep sent by the test runs
+    Application.put_env(:realtime, :janitor_schedule_timer, to_timeout(hour: 1))
+    old = NaiveDateTime.add(NaiveDateTime.utc_now(), -5, :day)
+    Enum.each(tenants, &message_fixture(&1, %{inserted_at: old}))
+    conns = connect(tenants)
+
+    unreachable = unreachable_tenant(%{external_id: "000-unreachable"})
+    :ets.insert(Connect, {unreachable.external_id})
+
+    log =
+      capture_log(fn ->
+        janitor = start_supervised!(Janitor)
+        send(janitor, :delete_old_messages)
+        assert_eventually remaining_messages(conns) == MapSet.new(), timeout: 5_000, interval: 100
+      end)
+
+    assert log =~ "Scheduled cleanup failed for tenant: #{unreachable.external_id}"
+  end
+
+  test "cleans more tenants than the task supervisor can run at once", %{tenants: tenants} do
+    Application.put_env(:realtime, :janitor_max_children, 1)
+    stop_supervised!(Realtime.Tenants.Janitor.TaskSupervisor)
+    start_supervised!({Task.Supervisor, name: Realtime.Tenants.Janitor.TaskSupervisor, max_children: 1})
+
+    old = NaiveDateTime.add(NaiveDateTime.utc_now(), -5, :day)
+    Enum.each(tenants, &message_fixture(&1, %{inserted_at: old}))
+    conns = connect(tenants)
+
+    janitor = start_supervised!(Janitor)
+    ref = Process.monitor(janitor)
+
+    assert_eventually remaining_messages(conns) == MapSet.new(), timeout: 5_000, interval: 100
+    refute_received {:DOWN, ^ref, :process, ^janitor, _}
+  end
+
+  test "stops a tenant that hangs, and a later sweep still runs", %{tenants: [hanging, other] = tenants} do
+    Application.put_env(:realtime, :janitor_children_timeout, 1_000)
+    old = NaiveDateTime.add(NaiveDateTime.utc_now(), -5, :day)
+    Enum.each(tenants, &message_fixture(&1, %{inserted_at: old}))
+    [hanging_conn, other_conn] = connect(tenants)
+
+    # The maintenance of this tenant can't drop the old partition while another session uses the table
+    {:ok, lock_conn} = Database.connect(hanging, "realtime_test", :stop)
+    test_pid = self()
+
+    lock =
+      Task.async(fn ->
+        Postgrex.transaction(
+          lock_conn,
+          fn conn ->
+            Postgrex.query!(conn, "LOCK TABLE realtime.messages IN ACCESS SHARE MODE", [])
+            send(test_pid, :locked)
+            receive do: (:release -> :ok)
+          end,
+          timeout: :infinity
+        )
+      end)
+
+    assert_receive :locked, 5_000
+
+    log =
+      capture_log(fn ->
+        start_supervised!(Janitor)
+        # Two failures: the sweep after the first timeout ran too
+        Process.sleep(4_000)
+      end)
+
+    failure = "Scheduled cleanup failed for tenant: #{hanging.external_id}"
+    assert log |> String.split(failure) |> length() > 2
+    refute log =~ "Scheduled cleanup failed for tenant: #{other.external_id}"
+    assert remaining_messages([other_conn]) == MapSet.new()
+
+    send(lock.pid, :release)
+    Task.await(lock)
+    assert_eventually remaining_messages([hanging_conn]) == MapSet.new(), timeout: 5_000, interval: 100
+  end
+
+  defp connect(tenants) do
+    Enum.map(tenants, fn tenant ->
+      {:ok, conn} = Database.connect(tenant, "realtime_test", :stop)
+      conn
+    end)
+  end
+
+  defp unreachable_tenant(attrs \\ %{}) do
     extensions = [
       %{
         "type" => "postgres_cdc_rls",
@@ -150,20 +254,7 @@ defmodule Realtime.Tenants.JanitorTest do
       }
     ]
 
-    tenant = tenant_fixture(%{extensions: extensions})
-    # Force add a bad tenant
-    :ets.insert(Connect, {tenant.external_id})
-
-    Process.sleep(250)
-
-    janitor = start_supervised!(Janitor)
-
-    assert capture_log(fn ->
-             Process.sleep(1000)
-           end) =~ "JanitorFailedToDeleteOldMessages"
-
-    assert_eventually :sys.get_state(janitor).tasks == %{}
-    assert :ets.tab2list(Connect) == []
+    tenant_fixture(Map.put(attrs, :extensions, extensions))
   end
 
   defp verify_partitions(conn) do
