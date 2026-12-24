@@ -13,6 +13,7 @@ defmodule Realtime.Tenants.JanitorTest do
   setup do
     :ets.delete_all_objects(Connect)
     timer = Application.get_env(:realtime, :janitor_schedule_timer)
+    children_timeout = Application.get_env(:realtime, :janitor_children_timeout, to_timeout(second: 5))
 
     Application.put_env(:realtime, :janitor_schedule_timer, 200)
     Application.put_env(:realtime, :janitor_schedule_randomize, false)
@@ -48,6 +49,7 @@ defmodule Realtime.Tenants.JanitorTest do
       Enum.each(tenants, &Connect.shutdown(&1.external_id))
       Enum.each(tenants, &assert_eventually(is_nil(Connect.whereis(&1.external_id)), timeout: 1_000, interval: 10))
       Application.put_env(:realtime, :janitor_schedule_timer, timer)
+      Application.put_env(:realtime, :janitor_children_timeout, children_timeout)
     end)
 
     %{tenants: tenants}
@@ -182,6 +184,48 @@ defmodule Realtime.Tenants.JanitorTest do
 
     assert_eventually remaining_messages(conns) == MapSet.new(), timeout: 5_000, interval: 100
     refute_received {:DOWN, ^ref, :process, ^janitor, _}
+  end
+
+  test "stops a tenant that hangs, and a later sweep still runs", %{tenants: [hanging, other] = tenants} do
+    Application.put_env(:realtime, :janitor_children_timeout, 1_000)
+    old = NaiveDateTime.add(NaiveDateTime.utc_now(), -5, :day)
+    Enum.each(tenants, &message_fixture(&1, %{inserted_at: old}))
+    [hanging_conn, other_conn] = connect(tenants)
+
+    # The maintenance of this tenant can't drop the old partition while another session uses the table
+    {:ok, lock_conn} = Database.connect(hanging, "realtime_test", :stop)
+    test_pid = self()
+
+    lock =
+      Task.async(fn ->
+        Postgrex.transaction(
+          lock_conn,
+          fn conn ->
+            Postgrex.query!(conn, "LOCK TABLE realtime.messages IN ACCESS SHARE MODE", [])
+            send(test_pid, :locked)
+            receive do: (:release -> :ok)
+          end,
+          timeout: :infinity
+        )
+      end)
+
+    assert_receive :locked, 5_000
+
+    log =
+      capture_log(fn ->
+        start_supervised!(Janitor)
+        # Two failures: the sweep after the first timeout ran too
+        Process.sleep(4_000)
+      end)
+
+    failure = "Scheduled cleanup failed for tenant: #{hanging.external_id}"
+    assert log |> String.split(failure) |> length() > 2
+    refute log =~ "Scheduled cleanup failed for tenant: #{other.external_id}"
+    assert remaining_messages([other_conn]) == MapSet.new()
+
+    send(lock.pid, :release)
+    Task.await(lock)
+    assert_eventually remaining_messages([hanging_conn]) == MapSet.new(), timeout: 5_000, interval: 100
   end
 
   defp connect(tenants) do

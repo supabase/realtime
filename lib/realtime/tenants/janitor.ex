@@ -14,6 +14,7 @@ defmodule Realtime.Tenants.Janitor do
           max_children: pos_integer() | nil,
           start_after: pos_integer() | nil,
           randomize: boolean() | nil,
+          children_timeout: timeout() | nil,
           sweep_ref: reference() | nil
         }
 
@@ -22,6 +23,7 @@ defmodule Realtime.Tenants.Janitor do
             max_children: nil,
             start_after: nil,
             randomize: nil,
+            children_timeout: nil,
             sweep_ref: nil
 
   def start_link(_args) do
@@ -29,6 +31,7 @@ defmodule Realtime.Tenants.Janitor do
     start_after = Application.get_env(:realtime, :janitor_run_after_in_ms, 0)
     max_children = Application.get_env(:realtime, :janitor_max_children, 5)
     randomize = Application.get_env(:realtime, :janitor_schedule_randomize)
+    children_timeout = Application.get_env(:realtime, :janitor_children_timeout, to_timeout(second: 5))
     region = Realtime.Nodes.region()
 
     state = %__MODULE__{
@@ -36,7 +39,8 @@ defmodule Realtime.Tenants.Janitor do
       region: region,
       max_children: max_children,
       start_after: start_after,
-      randomize: randomize
+      randomize: randomize,
+      children_timeout: children_timeout
     }
 
     GenServer.start_link(__MODULE__, state, name: __MODULE__)
@@ -64,9 +68,9 @@ defmodule Realtime.Tenants.Janitor do
       :syn.registry_select(@syn_scope, [{{:"$1", :"$2", :_}, [{:==, {:node, :"$2"}, {:const, Node.self()}}], [:"$1"]}])
 
     tenants = Enum.uniq(all_tenants ++ connected_tenants)
-    max_children = state.max_children
+    %{max_children: max_children, children_timeout: timeout} = state
 
-    task = Task.Supervisor.async_nolink(Realtime.TaskSupervisor, fn -> sweep(tenants, max_children) end)
+    task = Task.Supervisor.async_nolink(Realtime.TaskSupervisor, fn -> sweep(tenants, max_children, timeout) end)
 
     {:noreply, %{state | sweep_ref: task.ref}}
   end
@@ -88,13 +92,14 @@ defmodule Realtime.Tenants.Janitor do
 
   defp timer(%{timer: timer}), do: timer
 
-  # Each tenant has its own task, so a tenant whose maintenance crashes doesn't stop the others
-  defp sweep(tenants, max_children) do
+  # Each tenant has its own task, so a tenant whose maintenance crashes or hangs doesn't stop the others
+  defp sweep(tenants, max_children, timeout) do
     __MODULE__.TaskSupervisor
     |> Task.Supervisor.async_stream_nolink(tenants, &perform_maintenance_task/1,
       max_concurrency: max_children,
       ordered: false,
-      timeout: :infinity,
+      timeout: timeout,
+      on_timeout: :kill_task,
       zip_input_on_exit: true
     )
     |> Enum.each(fn
