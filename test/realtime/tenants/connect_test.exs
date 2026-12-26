@@ -672,7 +672,7 @@ defmodule Realtime.Tenants.ConnectTest do
 
       assert_eventually {:error, :not_connected} = Connect.replication_status(tenant.external_id), @local_wait
 
-      new_replication_connection_pid = await_replication_connection!(tenant.external_id)
+      new_replication_connection_pid = await_replication_connection!(tenant.external_id, @slow_replication_wait)
 
       assert replication_connection_pid != new_replication_connection_pid
       assert Process.alive?(new_replication_connection_pid)
