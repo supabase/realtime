@@ -168,6 +168,28 @@ defmodule RealtimeWeb.BroadcastControllerTest do
 
       assert conn.status == 422
     end
+
+    test "returns 202 for a JSON body larger than 1MB that fits the tenant payload size", %{
+      conn: conn,
+      tenant: tenant
+    } do
+      Realtime.GenCounter.reset(Tenants.events_per_second_key(tenant))
+      sub_topic = "large_body_topic"
+      subscribe(Tenants.tenant_topic(tenant, sub_topic), sub_topic)
+
+      payload = %{"data" => String.duplicate("a", 2_000_000)}
+      body = Jason.encode!(%{"messages" => [%{"topic" => sub_topic, "payload" => payload, "event" => "event"}]})
+      assert byte_size(body) > 1_000_000 and byte_size(body) < tenant.max_payload_size_in_kb * 1000
+
+      # A binary body goes through Plug.Parsers, unlike a map body
+      conn =
+        conn
+        |> put_req_header("content-type", "application/json")
+        |> post(Routes.broadcast_path(conn, :broadcast), body)
+
+      assert conn.status == 202
+      assert [%{"topic" => ^sub_topic, "payload" => %{"payload" => ^payload}}] = assert_receive_messages(1)
+    end
   end
 
   describe "suspended tenant" do
