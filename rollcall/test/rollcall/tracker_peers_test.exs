@@ -317,6 +317,29 @@ defmodule Rollcall.TrackerPeersTest do
       )
     end
 
+    test "restarted peer with lower incarnation purges old replica and restores presence", %{
+      scope: scope,
+      rollcall: rollcall
+    } do
+      old_origin = remote_pid(@node_a, 1)
+      new_origin = remote_pid(@node_a, 2)
+      new_snapshot = snapshot(new_origin, stamp(1, 1), entries(["new"]))
+
+      tracker = start_tracker(rollcall, scope, @threshold)
+      deliver(tracker, snapshot(old_origin, stamp(2, 1), entries(["old"])))
+
+      for _ <- 1..@threshold do
+        deliver(tracker, new_snapshot)
+        tick(tracker, 1)
+      end
+
+      deliver(tracker, new_snapshot)
+
+      assert refs(peers(rollcall, scope)[@node_a]) == ["new"]
+      assert Peer.origin(peers(rollcall, scope)[@node_a]) == new_origin
+      assert [{"new", "key", %{}}] = Rollcall.state(rollcall, scope, "partition")
+    end
+
     test "origins on two nodes get separate records", %{scope: scope, rollcall: rollcall} do
       origin_a = remote_pid(@node_a, 1)
       origin_b = remote_pid(@node_b, 1)

@@ -445,6 +445,45 @@ defmodule Rollcall.Tracker.PeerTest do
       assert {:purge, _changes} = Peer.tick(peer, 3)
     end
 
+    test "a stale snapshot from another origin does not reset the count", %{
+      origin: origin,
+      other_origin: other_origin
+    } do
+      peer = snapshot_peer(origin, 2, 1, ["old"])
+      {:keep, peer} = tick_times(peer, 3, 2)
+      {peer, changes} = Peer.apply(peer, snapshot(other_origin, stamp(1, 1), entries(["new"])))
+
+      assert_no_changes(changes)
+      assert {:purge, purge_changes} = Peer.tick(peer, 3)
+      assert leaves(purge_changes) == ["old"]
+    end
+
+    test "a stale diff from another origin does not reset the count", %{
+      origin: origin,
+      other_origin: other_origin
+    } do
+      peer = snapshot_peer(origin, 2, 1, ["old"])
+      {:keep, peer} = tick_times(peer, 3, 2)
+      {peer, changes} = Peer.apply(peer, diff(other_origin, stamp(1, 1), 0, entries(["new"]), []))
+
+      assert_no_changes(changes)
+      assert {:purge, purge_changes} = Peer.tick(peer, 3)
+      assert leaves(purge_changes) == ["old"]
+    end
+
+    test "a request from another origin does not reset the count", %{
+      origin: origin,
+      other_origin: other_origin
+    } do
+      peer = snapshot_peer(origin, 2, 1, ["old"])
+      {:keep, peer} = tick_times(peer, 3, 2)
+      {peer, changes} = Peer.apply(peer, request(other_origin))
+
+      assert_no_changes(changes)
+      assert {:purge, purge_changes} = Peer.tick(peer, 3)
+      assert leaves(purge_changes) == ["old"]
+    end
+
     test "a diff that sets behind resets the count", %{origin: origin} do
       peer = snapshot_peer(origin, 1, 3, ["a"])
       {:keep, peer} = tick_times(peer, 3, 2)
