@@ -10,11 +10,20 @@ ENV DEBIAN_FRONTEND=noninteractive
 # inotify-tools backs Phoenix live reload
 # sudo is for post-create's chown
 # procps supplies the `ps` the VS Code server probes with
-# gh is practical and loved by claude and friends
 RUN apt-get update && apt-get install -y --no-install-recommends \
       build-essential autoconf libncurses-dev libssl-dev \
-      ca-certificates curl gh git inotify-tools locales openssh-client \
+      ca-certificates curl git inotify-tools locales openssh-client \
       postgresql-client procps sudo zsh \
+    && rm -rf /var/lib/apt/lists/*
+
+# gh is practical and loved by claude and friends. From GitHub's own apt repo because Debian's
+# build predates 2.108, the first version whose `gh auth login` tokens expire and self-refresh.
+RUN curl -fsSL --create-dirs -o /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+      https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+    && chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+    && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+      > /etc/apt/sources.list.d/github-cli.list \
+    && apt-get update && apt-get install -y --no-install-recommends gh \
     && rm -rf /var/lib/apt/lists/*
 
 # Elixir warns and can misbehave when the VM's native name encoding is not utf8, which is
