@@ -284,26 +284,14 @@ defmodule Realtime.RateCounterTest do
     end
 
     test "rate counters reset GenCounter to zero after one tick and average the bucket" do
-      args = %Args{id: {:domain, :metric, Ecto.UUID.generate()}}
-      {:ok, _pid} = RateCounter.new(args, tick: 5)
+      args = %Args{id: {:domain, :metric, Ecto.UUID.generate()}, opts: [tick: 60_000]}
+      RateCounterHelper.new!(args)
+
       assert GenCounter.add(args.id) == 1
-      Process.sleep(10)
+      RateCounterHelper.tick!(args)
 
-      assert {:ok,
-              %RateCounter{
-                avg: avg,
-                bucket: bucket,
-                id: _id,
-                idle_shutdown: _,
-                idle_shutdown_ref: _ref,
-                max_bucket_len: 60,
-                tick: 5,
-                tick_ref: _ref2
-              }} = RateCounter.get(args)
-
-      assert 1 in bucket
+      assert {:ok, %RateCounter{bucket: [1, 0], avg: avg, max_bucket_len: 60, tick: 60_000}} = RateCounter.get(args)
       assert avg > 0.0
-
       assert GenCounter.get(args.id) == 0
     end
   end
