@@ -131,30 +131,16 @@ defmodule Realtime.DatabaseTest do
       tenant: tenant,
       db_pool: pool_size
     } do
-      # pg_stat_activity is server-wide, so draining 'realtime_connect' backends left
-      # behind by earlier tests can inflate the count. Terminate any lingering ones
-      # (using a separate connection that is not counted) to start from a clean slate.
-      {:ok, admin} = Database.connect(tenant, "realtime_test", :stop)
-      from_realtime_connect = "FROM pg_stat_activity WHERE application_name = 'realtime_connect'"
-
-      Postgrex.query!(admin, "SELECT pg_terminate_backend(pid) " <> from_realtime_connect, [])
-
       assert {:ok, conn, _migrations_ran} = Database.check_tenant_connection(tenant)
 
-      # Multigres multiplexes idle clients onto one backend, so keep them all mid-query to count.
-      busy =
-        for _ <- 1..pool_size,
-            do: Task.async(fn -> Postgrex.query(conn, "SELECT pg_sleep(5)", [], timeout: 15_000) end)
-
-      # Postgrex opens the pool connections asynchronously, so give it a moment
-      # to bring all of them up.
-      case_wait Postgrex.query!(admin, "SELECT count(*)::int " <> from_realtime_connect, []) do
-        %{rows: [[^pool_size]]} -> :ok
+      # Ask the pool, not pg_stat_activity: behind a pooler like Multigres the number of
+      # backends says nothing about how many connections our pool opened.
+      # Postgrex opens them asynchronously, so give it a moment to bring all of them up.
+      case_wait DBConnection.get_connection_metrics(conn) do
+        [%{ready_conn_count: ^pool_size}] -> :ok
       else
-        %{rows: [[count]]} -> flunk("Expected #{pool_size} connections, but found #{count}")
+        [%{ready_conn_count: count}] -> flunk("Expected #{pool_size} connections, but found #{count}")
       end
-
-      Enum.each(busy, &Task.shutdown(&1, :brutal_kill))
     end
   end
 
