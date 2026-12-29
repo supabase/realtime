@@ -257,28 +257,28 @@ defmodule Realtime.Nodes do
   end
 
   @doc """
-  Gets a short node name from a node name when a node name looks like `realtime-prod@fdaa:0:cc:a7b:b385:83c3:cfe3:2`
+  Gets a short node name from a node name when a node name looks like `realtime-prod@2001:db8:cc:a7b:b385:83c3:cfe3:2`
 
   ## Examples
 
       iex> node = Node.self()
-      iex> Realtime.Helpers.short_node_id_from_name(node)
+      iex> Realtime.Nodes.short_node_id_from_name(node)
       "nohost"
 
-      iex> node = :"realtime-prod@fdaa:0:cc:a7b:b385:83c3:cfe3:2"
-      iex> Realtime.Helpers.short_node_id_from_name(node)
+      iex> node = :"realtime-prod@2001:db8:cc:a7b:b385:83c3:cfe3:2"
+      iex> Realtime.Nodes.short_node_id_from_name(node)
       "83c3cfe3"
 
       iex> node = :"pink@127.0.0.1"
-      iex> Realtime.Helpers.short_node_id_from_name(node)
+      iex> Realtime.Nodes.short_node_id_from_name(node)
       "pink@127.0.0.1"
 
       iex> node = :"pink@10.0.1.1"
-      iex> Realtime.Helpers.short_node_id_from_name(node)
+      iex> Realtime.Nodes.short_node_id_from_name(node)
       "10.0.1.1"
 
       iex> node = :"realtime@host.name.internal"
-      iex> Realtime.Helpers.short_node_id_from_name(node)
+      iex> Realtime.Nodes.short_node_id_from_name(node)
       "host.name.internal"
   """
 
