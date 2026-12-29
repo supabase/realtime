@@ -113,12 +113,11 @@ ENV SLOT_NAME_SUFFIX="${SLOT_NAME_SUFFIX}" \
     LANGUAGE="en_US:en" \
     LC_ALL="en_US.UTF-8" \
     MIX_ENV="prod" \
-    ECTO_IPV6="true" \
     ERL_AFLAGS="-proto_dist inet6_tcp"
 
 RUN apt-get update -y && \
     apt-get install -y --no-install-recommends \
-      libstdc++6 openssl libncurses6 locales iptables sudo tini curl awscli jq xz-utils && \
+      libstdc++6 openssl libncurses6 locales tini curl awscli jq xz-utils && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
 COPY --from=pgdelta-builder /tmp/pgdelta.xz /usr/local/share/pgdelta/pgdelta.xz
