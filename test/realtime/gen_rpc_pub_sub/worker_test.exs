@@ -364,7 +364,7 @@ defmodule Realtime.GenRpcPubSub.WorkerTest do
       tenant_id = "routed-presence-#{System.unique_integer([:positive])}"
       topic = "rollcall:#{tenant_id}"
       message = {:tb, tenant_id, :heartbeat}
-      ref = :telemetry_test.attach_event_handlers(self(), [@presence_replication_event])
+      ref = TelemetryHelper.attach_event_handlers_from(worker, [@presence_replication_event])
 
       expect(Muster, :router, fn _scope, ^tenant_id -> {:ok, node()} end)
       expect(Muster, :targets, fn _scope, ^tenant_id, @view_hash -> {:ok, [node()]} end)
@@ -383,7 +383,7 @@ defmodule Realtime.GenRpcPubSub.WorkerTest do
       tenant_id = "routed-presence-#{System.unique_integer([:positive])}"
       topic = "rollcall:#{tenant_id}"
       message = {:tb, tenant_id, :heartbeat}
-      ref = :telemetry_test.attach_event_handlers(self(), [@presence_replication_event])
+      ref = TelemetryHelper.attach_event_handlers_from(worker, [@presence_replication_event])
 
       expect(Muster, :router, fn _scope, ^tenant_id -> {:ok, node()} end)
       expect(Muster, :targets, fn _scope, ^tenant_id, @view_hash -> {:ok, [:node_us_2]} end)
@@ -554,7 +554,7 @@ defmodule Realtime.GenRpcPubSub.WorkerTest do
       tenant_id = "routed-region-presence-#{System.unique_integer([:positive])}"
       topic = "rollcall:#{tenant_id}"
       message = {:tb, tenant_id, :heartbeat}
-      ref = :telemetry_test.attach_event_handlers(self(), [@presence_replication_event])
+      ref = TelemetryHelper.attach_event_handlers_from(worker, [@presence_replication_event])
 
       expect(Muster, :router, fn _scope, ^tenant_id -> {:ok, node()} end)
       expect(Muster, :targets, fn _scope, ^tenant_id, @view_hash -> {:ok, [node()]} end)
@@ -573,7 +573,7 @@ defmodule Realtime.GenRpcPubSub.WorkerTest do
       tenant_id = "routed-region-presence-#{System.unique_integer([:positive])}"
       topic = "rollcall:#{tenant_id}"
       message = {:tb, tenant_id, :heartbeat}
-      ref = :telemetry_test.attach_event_handlers(self(), [@presence_replication_event])
+      ref = TelemetryHelper.attach_event_handlers_from(worker, [@presence_replication_event])
 
       expect(Muster, :router, fn _scope, ^tenant_id -> {:ok, node()} end)
       expect(Muster, :targets, fn _scope, ^tenant_id, @view_hash -> {:ok, [:node_us_2]} end)
