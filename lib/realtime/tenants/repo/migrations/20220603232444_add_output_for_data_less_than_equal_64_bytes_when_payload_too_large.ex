@@ -4,7 +4,7 @@ defmodule Realtime.Tenants.Migrations.AddOutputForDataLessThanEqual64BytesWhenPa
   use Ecto.Migration
 
   def change do
-    execute("
+    execute "
       create or replace function realtime.apply_rls(wal jsonb, max_record_bytes int = 1024 * 1024)
           returns setof realtime.wal_rls
           language plpgsql
@@ -274,6 +274,6 @@ defmodule Realtime.Tenants.Migrations.AddOutputForDataLessThanEqual64BytesWhenPa
           perform set_config('role', null, true);
       end;
       $$;
-    ")
+    "
   end
 end
