@@ -3,6 +3,9 @@ defmodule Realtime.EnvTest do
 
   alias Realtime.Env
 
+  # Tests that pass a default of the wrong type on purpose go through apply/3, which Elixir's type
+  # checker doesn't look into. A direct call is a compile warning.
+
   setup %{describe: describe, test: test_name} do
     env = "REALTIME_ENV_TEST_#{describe}_#{test_name}"
     on_exit(fn -> System.delete_env(env) end)
@@ -33,7 +36,7 @@ defmodule Realtime.EnvTest do
     end
 
     test "raises when the default is not a float or nil", %{env: env} do
-      assert_raise ArgumentError, ~r/expected either Float or empty/, fn -> Env.get_float(env, 1) end
+      assert_raise ArgumentError, ~r/expected either Float or empty/, fn -> apply(Env, :get_float, [env, 1]) end
     end
   end
 
@@ -68,7 +71,7 @@ defmodule Realtime.EnvTest do
       assert_raise ArgumentError,
                    ~r/expected either Integer or empty \(nil\) as default value for env #{env}, got "10"/,
                    fn ->
-                     Env.get_integer(env, "10")
+                     apply(Env, :get_integer, [env, "10"])
                    end
     end
   end
@@ -92,7 +95,7 @@ defmodule Realtime.EnvTest do
       assert_raise ArgumentError,
                    ~r/expected a charlist as default value for env #{env}, got "abc"/,
                    fn ->
-                     Env.get_charlist(env, "abc")
+                     apply(Env, :get_charlist, [env, "abc"])
                    end
     end
   end
@@ -139,7 +142,7 @@ defmodule Realtime.EnvTest do
       assert_raise ArgumentError,
                    ~r/expected a boolean as default value for env #{env}, got "false"/,
                    fn ->
-                     Env.get_boolean(env, "false")
+                     apply(Env, :get_boolean, [env, "false"])
                    end
     end
   end
@@ -254,7 +257,7 @@ defmodule Realtime.EnvTest do
 
     test "raises with a function clause when the default is not a list", %{env: env} do
       assert_raise FunctionClauseError, fn ->
-        Env.get_list(env, "not-a-list")
+        apply(Env, :get_list, [env, "not-a-list"])
       end
     end
   end

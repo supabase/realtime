@@ -174,11 +174,7 @@ defmodule Realtime.Tenants.Migrations do
       migrations_ran: tenant.migrations_ran
     }
 
-    node =
-      case Nodes.get_node_for_tenant(tenant) do
-        {:ok, node, _} -> node
-        {:error, _} -> node()
-      end
+    {:ok, node, _region} = Nodes.get_node_for_tenant(tenant)
 
     {node, attrs}
   end

@@ -65,8 +65,9 @@ defmodule Rollcall.LifecycleTest do
     end
 
     test "does not start a tracker for a meta that is not a map", %{scope: scope, rollcall: rollcall} do
+      # apply/3 because the wrong meta is a type warning on a direct call
       assert_raise FunctionClauseError, fn ->
-        Rollcall.track(rollcall, self(), scope, "partition", "key", :not_a_map)
+        apply(Rollcall, :track, [rollcall, self(), scope, "partition", "key", :not_a_map])
       end
 
       assert Tracker.whereis(rollcall, scope) == nil

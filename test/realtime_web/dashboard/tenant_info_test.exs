@@ -484,7 +484,11 @@ defmodule RealtimeWeb.Dashboard.TenantInfoTest do
   describe "shutdown actions" do
     test "shutdown_connect button calls Connect.shutdown/1", %{conn: conn, tenant: tenant} do
       test_pid = self()
-      expect(Connect, :shutdown, fn ext_id -> send(test_pid, {:connect_shutdown, ext_id}) && :ok end)
+
+      expect(Connect, :shutdown, fn ext_id ->
+        send(test_pid, {:connect_shutdown, ext_id})
+        :ok
+      end)
 
       {:ok, view, _html} = live(conn, "/admin/dashboard/tenant_info?external_id=#{tenant.external_id}")
 
@@ -498,7 +502,10 @@ defmodule RealtimeWeb.Dashboard.TenantInfoTest do
     test "shutdown_cdc_rls button calls PostgresCdcRls.handle_stop/2", %{conn: conn, tenant: tenant} do
       test_pid = self()
 
-      expect(PostgresCdcRls, :handle_stop, fn ext_id, timeout -> send(test_pid, {:cdc_stop, ext_id, timeout}) && :ok end)
+      expect(PostgresCdcRls, :handle_stop, fn ext_id, timeout ->
+        send(test_pid, {:cdc_stop, ext_id, timeout})
+        :ok
+      end)
 
       {:ok, view, _html} = live(conn, "/admin/dashboard/tenant_info?external_id=#{tenant.external_id}")
 

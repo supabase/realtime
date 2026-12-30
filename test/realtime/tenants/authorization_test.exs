@@ -695,13 +695,14 @@ defmodule Realtime.Tenants.AuthorizationTest do
     end
   end
 
+  # apply/3 because some tests pass invalid extensions on purpose, which is a type warning on a direct call
   defp write_authorizations(context, extensions) do
-    Authorization.get_write_authorizations(
+    apply(Authorization, :get_write_authorizations, [
       %Policies{},
       context.db_conn,
       context.authorization_context,
       extensions
-    )
+    ])
   end
 
   defp use_authorize_function(%{authorize_function: true}), do: :ok

@@ -800,7 +800,8 @@ defmodule PolicyEval.ValueTest do
 
   describe "regex_match/3 arguments" do
     test "rejects an unknown mode" do
-      assert_raise FunctionClauseError, fn -> Value.regex_match(t("a"), t("a"), :multiline) end
+      # apply/3 because the unknown mode is a type warning on a direct call
+      assert_raise FunctionClauseError, fn -> apply(Value, :regex_match, [t("a"), t("a"), :multiline]) end
     end
   end
 

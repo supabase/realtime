@@ -1777,8 +1777,6 @@ defmodule Forum.Muster.Scope do
     end
   end
 
-  defp resolve_pending_peer(state, _peer_node), do: state
-
   # Every peer acked or departed: start the settle window (still servicing inbound
   # RPCs) so in-flight RPCs peers dispatched before rebalancing us out can land,
   # then :leave_settle replies to the parked drain/2 caller.

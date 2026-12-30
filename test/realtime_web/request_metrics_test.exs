@@ -30,7 +30,10 @@ defmodule RealtimeWeb.RequestMetricsTest do
     end
 
     test "a success cannot be given a reason", %{ref: ref, tenant: tenant} do
-      assert_raise FunctionClauseError, fn -> RequestMetrics.record(:broadcast, :ws, tenant, {:success, :none}) end
+      # apply/3 because the invalid outcome is a type warning on a direct call
+      assert_raise FunctionClauseError, fn ->
+        apply(RequestMetrics, :record, [:broadcast, :ws, tenant, {:success, :none}])
+      end
 
       refute_receive {@event, ^ref, _, %{tenant: ^tenant}}
     end

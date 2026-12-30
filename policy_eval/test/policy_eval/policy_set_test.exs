@@ -224,10 +224,8 @@ defmodule PolicyEval.PolicySetTest do
     ]
 
     for %{name: name} = case_ <- @reads, kind <- ["note", "task"] do
-      test "#{kind}: #{name}", %{catalogs: catalogs} do
-        case_ = unquote(Macro.escape(case_))
-        kind = unquote(kind)
-
+      @tag case_: case_, kind: kind
+      test "#{kind}: #{name}", %{catalogs: catalogs, case_: case_, kind: kind} do
         env =
           env(team: case_.team, user_id: case_.user_id, role: Map.get(case_, :role, "member"), kind: kind)
 
@@ -310,9 +308,8 @@ defmodule PolicyEval.PolicySetTest do
     ]
 
     for %{name: name} = case_ <- @writes do
-      test "#{name}", %{catalogs: catalogs} do
-        case_ = unquote(Macro.escape(case_))
-
+      @tag case_: case_
+      test "#{name}", %{catalogs: catalogs, case_: case_} do
         env =
           env(
             team: case_.team,

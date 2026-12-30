@@ -21,8 +21,9 @@ defmodule PolicyEval.EnvTest do
     end
 
     test "the settings and the row are required maps" do
-      assert_raise FunctionClauseError, fn -> Env.new([], %{}) end
-      assert_raise FunctionClauseError, fn -> Env.new(%{}, nil) end
+      # apply/3 because the wrong types are a type warning on a direct call
+      assert_raise FunctionClauseError, fn -> apply(Env, :new, [[], %{}]) end
+      assert_raise FunctionClauseError, fn -> apply(Env, :new, [%{}, nil]) end
     end
   end
 end
