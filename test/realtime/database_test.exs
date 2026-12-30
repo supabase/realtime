@@ -268,7 +268,7 @@ defmodule Realtime.DatabaseTest do
         end)
 
       assert log =~ "project=123 external_id=123 [warning] ErrorExecutingTransaction"
-      refute log =~ "[error] ErrorExecutingTransaction"
+      refute log =~ "project=123 external_id=123 [error] ErrorExecutingTransaction"
     end
 
     test "handles exit signals in transactions", %{db_conn: db_conn} do
@@ -339,14 +339,17 @@ defmodule Realtime.DatabaseTest do
       refute_receive {[:realtime, :database, :transaction], _, _}
     end
 
-    test "returns Postgres errors without logging", %{db_conn: db_conn} do
+    test "returns Postgres errors without logging", %{db_conn: db_conn, tenant: tenant} do
+      # capture_log also picks up logs from other async tests, so tag the ones from this test
+      Logger.metadata(external_id: tenant.external_id)
+
       log =
         capture_log(fn ->
           assert {:error, %Postgrex.Error{postgres: %{code: :division_by_zero}}} =
                    Database.query(db_conn, "SELECT 1/0", [])
         end)
 
-      refute log =~ "ErrorExecutingQuery"
+      refute log =~ ~r/external_id=#{tenant.external_id}.*ErrorExecutingQuery/
     end
 
     test "with telemetry event defined, emits telemetry event with tenant_id", %{db_conn: db_conn} do
