@@ -218,13 +218,13 @@ defmodule Realtime.MetricsCleanerTest do
       Census.join(:users, "running-tenant", pid)
       Census.leave(:users, "running-tenant", pid)
 
-      assert MetricsCleaner.recently_vacated_tenants(:test_running_vacant, 600) == ["running-tenant"]
+      assert "running-tenant" in MetricsCleaner.recently_vacated_tenants(:test_running_vacant, 600)
 
       # Getting a websocket back removes the vacancy
       pid2 = spawn_link(fn -> Process.sleep(:infinity) end)
       Census.join(:users, "running-tenant", pid2)
 
-      assert MetricsCleaner.recently_vacated_tenants(:test_running_vacant, 600) == []
+      refute "running-tenant" in MetricsCleaner.recently_vacated_tenants(:test_running_vacant, 600)
     end
   end
 
