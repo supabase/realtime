@@ -22,7 +22,7 @@ defmodule Realtime.Tenants.Migrations.AddQuotedRegtypesSupport do
     END$$;
     """)
 
-    execute("
+    execute "
       create or replace function realtime.is_visible_through_filters(columns realtime.wal_column[], filters realtime.user_defined_filter[])
           returns bool
           language sql
@@ -49,9 +49,9 @@ defmodule Realtime.Tenants.Migrations.AddQuotedRegtypesSupport do
               unnest(filters) f
               join unnest(columns) col
                   on f.column_name = col.name;
-      $$;")
+      $$;"
 
-    execute("
+    execute "
         create or replace function realtime.apply_rls(wal jsonb, max_record_bytes int = 1024 * 1024)
             returns setof realtime.wal_rls
             language plpgsql
@@ -299,6 +299,6 @@ defmodule Realtime.Tenants.Migrations.AddQuotedRegtypesSupport do
             perform set_config('role', null, true);
         end;
       $$;
-      ")
+      "
   end
 end
