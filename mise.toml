@@ -72,7 +72,18 @@ tenant=${TENANT:-realtime-dev}
 project="tenant-${tenant}"
 compose="docker compose -f compose.tenant-db.yml"
 
-COMPOSE_PROJECT_NAME=realtime-db docker compose -f compose.realtime-db.yml up -d --wait
+# Every checkout shares the realtime database, and compose recreates it when its definition
+# differs. So its relative paths resolve against the main checkout, not against this one.
+root=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
+realtime_db() {
+  COMPOSE_PROJECT_NAME=realtime-db docker compose --project-directory "$root" -f compose.realtime-db.yml "$@"
+}
+# The data volume is per Postgres major (17, 15, 17-orioledb): a data directory only starts under
+# the major that made it.
+image=$(realtime_db config --images)
+PG_VOLUME=$(echo "${image##*:}" | sed -E 's/^([0-9]+)[^-]*/\1/')
+export PG_VOLUME
+realtime_db up -d --wait
 mix ecto.create --quiet
 mix ecto.migrate
 

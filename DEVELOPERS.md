@@ -60,9 +60,19 @@ mise run db-start   # realtime database on 5432, migrations, and the realtime-de
 mise run dev        # server on http://localhost:4000, default tenant at ws://realtime-dev.localhost:4000/socket
 ```
 
-Data survives restarts: `mise run db-stop` then `db-start` keeps it, and so does restarting the server. Only `db-rm`
-discards it. Both act on a single tenant's database; the realtime database is shared with every other checkout, so no
-task stops it.
+Data survives restarts: `mise run db-stop` then `db-start` keeps it, and so does restarting the server. `db-stop` and
+`db-rm` act on a single tenant's database, and `db-rm` discards its data. So does a change of the tenant database's
+image, which recreates its container.
+
+The realtime database is shared with every other checkout, so no task stops it. Its data is in a volume per Postgres
+major, which outlives the container, and `db-start` from another checkout on the same image leaves the container
+running. Setting `POSTGRES_IMAGE` to another image recreates it for every checkout, until a `db-start` without it
+switches back. Its init scripts come from the main checkout and run only on an empty volume. To start over, discarding
+the data of every checkout:
+
+```bash
+docker compose -p realtime-db -f compose.realtime-db.yml down -v   # PG_VOLUME=15 in front for the Postgres 15 volume
+```
 
 ### Tenants
 
