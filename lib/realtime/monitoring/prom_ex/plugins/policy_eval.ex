@@ -23,6 +23,11 @@ defmodule Realtime.PromEx.Plugins.PolicyEval do
   millisecond-bucketed (DB round trips) while this one is microsecond-bucketed: a decision on a warm
   snapshot cache is ~11µs (policy_eval's own measured number), only reaching millisecond range on a cold
   cache, which triggers the loader's own DB round trip.
+
+  Not per operation: `snapshot_refresh_total` counts the background
+  refreshes of a snapshot in `Realtime.Tenants.PolicyEvalCache` by `result` (`ok` or `error`), and
+  `realtime_tenants_policy_eval_snapshot_load` (distribution) is the latency, in milliseconds, of
+  every snapshot load, refreshes included.
   """
   use PromEx.Plugin
 
@@ -35,8 +40,40 @@ defmodule Realtime.PromEx.Plugins.PolicyEval do
       buckets: [10, 25, 50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 50_000, 250_000, 1_000_000]
   end
 
+  defmodule SnapshotLoad.Buckets do
+    @moduledoc false
+    # Milliseconds, see Database.transaction/4.
+    use Peep.Buckets.Custom, buckets: [5, 10, 25, 50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000]
+  end
+
   @impl true
   def event_metrics(_opts) do
+    [shadow_metrics(), snapshot_metrics()]
+  end
+
+  defp snapshot_metrics do
+    Event.build(
+      :realtime_policy_eval_snapshot_metrics,
+      [
+        counter(
+          [:realtime, :tenants, :policy_eval, :snapshot_refresh, :total],
+          event_name: [:realtime, :tenants, :policy_eval, :snapshot_refresh],
+          description: "Count of background refreshes of a policy_eval snapshot, by result.",
+          tags: [:result]
+        ),
+        distribution(
+          [:realtime, :tenants, :policy_eval_snapshot_load],
+          event_name: [:realtime, :tenants, :policy_eval_snapshot_load],
+          measurement: :latency,
+          unit: :millisecond,
+          description: "Latency, in milliseconds, of loading a tenant's policy_eval snapshot from its database.",
+          reporter_options: [peep_bucket_calculator: SnapshotLoad.Buckets]
+        )
+      ]
+    )
+  end
+
+  defp shadow_metrics do
     Event.build(
       :realtime_policy_eval_shadow_metrics,
       for operation <- [:read, :write] do
