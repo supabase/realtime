@@ -21,7 +21,8 @@ defmodule PolicyEval.EnvTest do
     end
 
     test "the settings and the row are required maps" do
-      # apply/3 because the wrong types are a type warning on a direct call
+      # The wrong types are on purpose. A direct call with them is a compile warning, so this goes through
+      # apply/3, which Elixir's type checker doesn't look into.
       assert_raise FunctionClauseError, fn -> apply(Env, :new, [[], %{}]) end
       assert_raise FunctionClauseError, fn -> apply(Env, :new, [%{}, nil]) end
     end

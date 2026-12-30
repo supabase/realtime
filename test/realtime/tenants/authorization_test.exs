@@ -695,7 +695,8 @@ defmodule Realtime.Tenants.AuthorizationTest do
     end
   end
 
-  # apply/3 because some tests pass invalid extensions on purpose, which is a type warning on a direct call
+  # Some tests pass invalid extensions on purpose. A direct call with them is a compile warning, so this
+  # goes through apply/3, which Elixir's type checker doesn't look into.
   defp write_authorizations(context, extensions) do
     apply(Authorization, :get_write_authorizations, [
       %Policies{},
