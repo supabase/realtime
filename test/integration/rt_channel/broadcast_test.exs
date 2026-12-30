@@ -145,7 +145,7 @@ defmodule Realtime.Integration.RtChannel.BroadcastTest do
           assert_receive %Message{event: "broadcast", payload: ^payload, topic: ^topic}, 500
         end)
 
-      refute log =~ "UnableToHandleBroadcast"
+      refute log =~ ~r/external_id=#{tenant.external_id}.*UnableToHandleBroadcast/
     end
   end
 

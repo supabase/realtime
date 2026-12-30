@@ -554,6 +554,9 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
       socket = socket_fixture(tenant, topic, key)
       topic = socket.assigns.tenant_topic
 
+      # Set like in the channel process, so a line the handler logs can be told apart from those of other tests
+      Logger.metadata(external_id: tenant.external_id)
+
       log =
         capture_log(fn ->
           assert {:error, {:error, :rls_policy_error, _error}, _socket} =
@@ -566,7 +569,7 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
         end)
 
       # The channel logs the error, not the handler
-      refute log =~ "RlsPolicyError"
+      refute log =~ ~r/external_id=#{tenant.external_id}.*RlsPolicyError/
     end
 
     test "does not check write policies once on public channels", %{tenant: tenant, topic: topic} do
@@ -604,6 +607,9 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
           client_bucket: TokenBucket.per_window(1000, 60_000, :millisecond)
         )
 
+      # Set like in the channel process, so a line the handler logs can be told apart from those of other tests
+      Logger.metadata(external_id: tenant.external_id)
+
       log =
         capture_log(fn ->
           assert {:error, {:error, :unknown_presence_event, "unknown"}, _socket} =
@@ -611,7 +617,7 @@ defmodule RealtimeWeb.RealtimeChannel.PresenceHandlerTest do
         end)
 
       # The channel logs the error, not the handler
-      refute log =~ "UnknownPresenceEvent"
+      refute log =~ ~r/external_id=#{tenant.external_id}.*UnknownPresenceEvent/
     end
 
     test "socket with presence enabled false will ignore non-track presence events in public channel", %{

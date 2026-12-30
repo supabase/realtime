@@ -3355,7 +3355,7 @@ defmodule RealtimeWeb.RealtimeChannelTest do
                    subscribe_and_join(socket, "realtime:test", %{"access_token" => jwt})
         end)
 
-      refute log =~ "InvalidJWTToken: Fields `role` and `exp` are required in JWT"
+      refute log =~ ~r/external_id=#{tenant.external_id}.*InvalidJWTToken: Fields `role` and `exp` are required in JWT/
     end
 
     test "missing claims returns a error with token exp, iss and sub in metadata if available log_level=warning", %{
@@ -3398,7 +3398,7 @@ defmodule RealtimeWeb.RealtimeChannelTest do
                    subscribe_and_join(socket, "realtime:test", %{"access_token" => jwt})
         end)
 
-      refute log =~ "InvalidJWTToken: Token has expired"
+      refute log =~ ~r/external_id=#{tenant.external_id}.*InvalidJWTToken: Token has expired/
     end
 
     test "expired jwt returns a error with sub data if available log_level=warning", %{tenant: tenant} do
