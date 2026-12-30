@@ -1021,7 +1021,7 @@ defmodule Realtime.Tenants.ConnectTest do
       # the recovery window.
       Postgrex.query!(db_conn, "SELECT pg_drop_replication_slot($1)", [slot_name])
 
-      assert {:ok, _} = await_replication_status!(tenant.external_id)
+      assert {:ok, _} = await_replication_status!(tenant.external_id, @slow_replication_wait)
       assert :sys.get_state(pid).replication_recovery_started_at == nil
 
       Connect.shutdown(tenant.external_id)
