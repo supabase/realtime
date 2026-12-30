@@ -800,7 +800,9 @@ defmodule PolicyEval.ValueTest do
 
   describe "regex_match/3 arguments" do
     test "rejects an unknown mode" do
-      assert_raise FunctionClauseError, fn -> Value.regex_match(t("a"), t("a"), :multiline) end
+      # The unknown mode is on purpose. A direct call with it is a compile warning, so this goes through
+      # apply/3, which Elixir's type checker doesn't look into.
+      assert_raise FunctionClauseError, fn -> apply(Value, :regex_match, [t("a"), t("a"), :multiline]) end
     end
   end
 

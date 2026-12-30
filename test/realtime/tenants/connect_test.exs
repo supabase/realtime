@@ -435,7 +435,7 @@ defmodule Realtime.Tenants.ConnectTest do
 
       region = Tenants.region(tenant)
 
-      assert_always {_, %{conn: _, region: ^region}} = :syn.lookup(Connect, tenant_id),
+      assert_always match?({_, %{conn: _, region: ^region}}, :syn.lookup(Connect, tenant_id)),
         timeout: 400,
         interval: 20
 
@@ -459,7 +459,7 @@ defmodule Realtime.Tenants.ConnectTest do
       region = Tenants.region(tenant)
       assert {pid, %{conn: conn_pid, region: ^region}} = :syn.lookup(Connect, tenant_id)
 
-      assert_always {^pid, %{conn: ^conn_pid, region: ^region}} = :syn.lookup(Connect, tenant_id),
+      assert_always match?({^pid, %{conn: ^conn_pid, region: ^region}}, :syn.lookup(Connect, tenant_id)),
         timeout: 300,
         interval: 20
 

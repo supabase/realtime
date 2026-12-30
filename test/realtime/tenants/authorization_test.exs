@@ -695,13 +695,15 @@ defmodule Realtime.Tenants.AuthorizationTest do
     end
   end
 
+  # Some tests pass invalid extensions on purpose. A direct call with them is a compile warning, so this
+  # goes through apply/3, which Elixir's type checker doesn't look into.
   defp write_authorizations(context, extensions) do
-    Authorization.get_write_authorizations(
+    apply(Authorization, :get_write_authorizations, [
       %Policies{},
       context.db_conn,
       context.authorization_context,
       extensions
-    )
+    ])
   end
 
   defp use_authorize_function(%{authorize_function: true}), do: :ok

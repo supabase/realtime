@@ -4,8 +4,6 @@ defmodule Realtime.Monitoring.PrometheusPeepParityTest do
 
   use ExUnit.Case, async: true
 
-  require Peep.Persistent
-
   alias Realtime.Monitoring.Peep.PartitionedTables
   alias Realtime.Monitoring.Prometheus
   alias Telemetry.Metrics

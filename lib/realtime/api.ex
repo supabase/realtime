@@ -188,7 +188,7 @@ defmodule Realtime.Api do
       use_replica? ->
         Replica.replica().get_by(Tenant, external_id: external_id) |> Replica.replica().preload(:extensions)
 
-      !use_replica? and master_region?() ->
+      master_region?() ->
         Repo.get_by(Tenant, external_id: external_id) |> Repo.preload(:extensions)
 
       true ->

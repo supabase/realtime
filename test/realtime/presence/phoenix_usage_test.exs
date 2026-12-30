@@ -116,8 +116,10 @@ defmodule Realtime.Presence.PhoenixUsageTest do
   test "scanning the real RealtimeWeb.Presence returns a well-formed result" do
     assert %{tenant_count: tenant_count, topic_count: topic_count, buckets: scanned} = Usage.scan(Presence)
 
-    assert is_integer(tenant_count) and tenant_count >= 0
-    assert is_integer(topic_count) and topic_count >= 0
+    assert is_integer(tenant_count)
+    assert tenant_count >= 0
+    assert is_integer(topic_count)
+    assert topic_count >= 0
     assert Enum.sort(Map.keys(scanned)) == Enum.sort(Map.keys(buckets(%{})))
     assert Enum.all?(scanned, fn {_bucket, count} -> is_integer(count) and count >= 0 end)
   end

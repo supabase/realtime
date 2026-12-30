@@ -65,8 +65,10 @@ defmodule Rollcall.LifecycleTest do
     end
 
     test "does not start a tracker for a meta that is not a map", %{scope: scope, rollcall: rollcall} do
+      # The wrong meta is on purpose. A direct call with it is a compile warning, so this goes through
+      # apply/3, which Elixir's type checker doesn't look into.
       assert_raise FunctionClauseError, fn ->
-        Rollcall.track(rollcall, self(), scope, "partition", "key", :not_a_map)
+        apply(Rollcall, :track, [rollcall, self(), scope, "partition", "key", :not_a_map])
       end
 
       assert Tracker.whereis(rollcall, scope) == nil

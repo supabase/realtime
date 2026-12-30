@@ -30,7 +30,11 @@ defmodule RealtimeWeb.RequestMetricsTest do
     end
 
     test "a success cannot be given a reason", %{ref: ref, tenant: tenant} do
-      assert_raise FunctionClauseError, fn -> RequestMetrics.record(:broadcast, :ws, tenant, {:success, :none}) end
+      # The invalid outcome is on purpose. A direct call with it is a compile warning, so this goes through
+      # apply/3, which Elixir's type checker doesn't look into.
+      assert_raise FunctionClauseError, fn ->
+        apply(RequestMetrics, :record, [:broadcast, :ws, tenant, {:success, :none}])
+      end
 
       refute_receive {@event, ^ref, _, %{tenant: ^tenant}}
     end
