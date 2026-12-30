@@ -116,7 +116,7 @@ defmodule Realtime.Logger.LogflareFormatterTest do
         ]
       )
 
-      {:ok, _} = Logger.add_backend(LogflareLogger.HttpBackend, flush: true)
+      {:ok, _} = LoggerBackends.add(LogflareLogger.HttpBackend, flush: true)
 
       :ok =
         :logger.add_handler(:logflare_formatter_test, CaptureHandler, %{
@@ -126,7 +126,7 @@ defmodule Realtime.Logger.LogflareFormatterTest do
 
       on_exit(fn ->
         :logger.remove_handler(:logflare_formatter_test)
-        Logger.remove_backend(LogflareLogger.HttpBackend)
+        LoggerBackends.remove(LogflareLogger.HttpBackend)
 
         for {key, _} <- Application.get_all_env(:logflare_logger_backend),
             do: Application.delete_env(:logflare_logger_backend, key)

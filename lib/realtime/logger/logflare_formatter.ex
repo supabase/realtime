@@ -7,7 +7,7 @@ defmodule Realtime.Logger.LogflareFormatter do
   Logflare, so the Logflare source gets the same fields that the HTTP backend
   sends today.
 
-  The formatter does the conversion that `Logger.Backends.Handler` does before
+  The formatter does the conversion that `LoggerBackends.Handler` does before
   it calls a Logger backend, then builds the payload with
   `LogflareLogger.LogParams.encode/4`. The conversion includes level names
   (`:warning` becomes `"warn"`), `module` and `function` from `mfa`, and the
@@ -51,11 +51,11 @@ defmodule Realtime.Logger.LogflareFormatter do
     [JSON.encode_to_iodata!(to_json(payload)), ?\n]
   end
 
-  # Logger.Backends.Handler sends the system time when the event has no valid time
+  # LoggerBackends.Handler sends the system time when the event has no time
   defp event_time(%{time: time}) when is_integer(time) and time >= 0, do: time
   defp event_time(_), do: :os.system_time(:microsecond)
 
-  # Same mapping as Logger.Backends.Handler, so Logflare keeps the level names
+  # Same mapping as LoggerBackends.Handler, so Logflare keeps the level names
   # that the HTTP backend sends
   defp elixir_level(:warning), do: :warn
   defp elixir_level(level) when level in [:notice, :info], do: :info
