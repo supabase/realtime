@@ -28,7 +28,7 @@ defmodule Realtime.Application do
 
   def start(_type, _args) do
     if Application.get_env(:logflare_logger_backend, :url) do
-      Logger.add_backend(LogflareLogger.HttpBackend)
+      LoggerBackends.add(LogflareLogger.HttpBackend)
     end
 
     Realtime.LogFilter.setup()

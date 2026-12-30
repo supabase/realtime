@@ -105,6 +105,7 @@ defmodule Realtime.MixProject do
       {:ex_json_schema, "~> 0.11"},
       {:recon, "~> 2.5"},
       {:mint, "~> 1.4"},
+      {:logger_backends, "~> 1.0"},
       {:logflare_logger_backend, "~> 0.11"},
       {:syn, "~> 3.7"},
       {:forum, path: "./forum"},
