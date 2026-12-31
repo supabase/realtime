@@ -1,5 +1,5 @@
 [tools]
-elixir = "1.19.7-otp-28"
+elixir = "1.21.0-rc.0-otp-28"
 erlang = "28.5.0.10"
 node = "24"
 supabase = "latest"

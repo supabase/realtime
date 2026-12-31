@@ -5,7 +5,7 @@ defmodule Rollcall.MixProject do
     [
       app: :rollcall,
       version: "0.1.0",
-      elixir: "~> 1.19",
+      elixir: "~> 1.21-rc",
       start_permanent: Mix.env() == :prod,
       elixirc_paths: elixirc_paths(Mix.env()),
       dialyzer: dialyzer(),

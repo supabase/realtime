@@ -5,7 +5,7 @@ defmodule Realtime.MixProject do
     [
       app: :realtime,
       version: "2.198.0",
-      elixir: "~> 1.19",
+      elixir: "~> 1.21-rc",
       elixirc_paths: elixirc_paths(Mix.env()),
       compilers: [:phoenix_live_view] ++ Mix.compilers(),
       listeners: [Phoenix.CodeReloader],
