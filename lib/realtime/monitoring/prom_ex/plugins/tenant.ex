@@ -22,6 +22,7 @@ defmodule Realtime.PromEx.Plugins.Tenant do
       channel_events(),
       payload_size_metrics(),
       replication_metrics(),
+      postgres_changes_metrics(),
       subscription_metrics()
     ]
   end
@@ -159,6 +160,82 @@ defmodule Realtime.PromEx.Plugins.Tenant do
           event_name: [:realtime, :replication, :poller, :changes, :dispatch],
           measurement: :count,
           description: "Number of Postgres Changes rows the poller broadcast to subscribers.",
+          tags: [:tenant, :tenant_region]
+        )
+      ]
+    )
+  end
+
+  defp postgres_changes_metrics do
+    Event.build(
+      :realtime_tenant_postgres_changes_event_metrics,
+      [
+        distribution(
+          [:realtime, :postgres_changes, :poller, :read, :duration],
+          event_name: [:realtime, :postgres_changes, :poller, :read, :stop],
+          measurement: :duration,
+          description:
+            "Duration of decoding each Postgres Changes v2 batch the tenant's stream hands over and checking its transactions are visible.",
+          tags: [:tenant, :tenant_region],
+          unit: {:microsecond, :millisecond},
+          reporter_options: [peep_bucket_calculator: Replication.Buckets]
+        ),
+        counter(
+          [:realtime, :postgres_changes, :poller, :stop, :total],
+          event_name: [:realtime, :postgres_changes, :poller, :stop],
+          description:
+            "How many times the tenant's Postgres Changes v2 worker terminated, split by reason. reason=max_retries_reached is the give-up: the tenant's tree stops and its channels subscribe again.",
+          tags: [:tenant, :tenant_region, :reason],
+          tag_values: &poller_stop_tags/1
+        ),
+        counter(
+          [:realtime, :postgres_changes, :poller, :exception, :total],
+          event_name: [:realtime, :postgres_changes, :poller, :exception],
+          description: "How many times the tenant's Postgres Changes v2 worker crashed (terminated abnormally).",
+          tags: [:tenant, :tenant_region]
+        ),
+        counter(
+          [:realtime, :postgres_changes, :poller, :read, :exception, :total],
+          event_name: [:realtime, :postgres_changes, :poller, :read, :exception],
+          description:
+            "How many times the tenant's Postgres Changes v2 stream stopped or a batch's queries failed, split by reason. Sustained values come before its worker gives up.",
+          tags: [:tenant, :tenant_region, :reason],
+          tag_values: &poller_query_exception_tags/1
+        ),
+        counter(
+          [:realtime, :postgres_changes, :poller, :prepare, :exception, :total],
+          event_name: [:realtime, :postgres_changes, :poller, :prepare, :exception],
+          description: "How many of the tenant's attempts to start the Postgres Changes v2 stream failed.",
+          tags: [:tenant, :tenant_region]
+        ),
+        last_value(
+          [:realtime, :postgres_changes, :subscribers],
+          event_name: [:realtime, :postgres_changes, :subscribers],
+          measurement: :count,
+          description:
+            "Number of processes subscribed to the tenant's Postgres Changes v2 across the cluster. Channels on Postgres Changes v1 are in realtime_subscriptions_manager_subscribers.",
+          tags: [:tenant, :tenant_region]
+        ),
+        sum(
+          [:realtime, :postgres_changes, :undelivered, :total],
+          event_name: [:realtime, :postgres_changes, :undelivered],
+          measurement: :count,
+          description:
+            "How many Postgres Changes v2 batches and changes did not reach some of the tenant's subscribers, split by reason. Any value means subscribers missed changes.",
+          tags: [:tenant, :tenant_region, :reason]
+        ),
+        counter(
+          [:realtime, :postgres_changes, :stream, :paused, :total],
+          event_name: [:realtime, :postgres_changes, :stream, :paused],
+          description:
+            "How many times the tenant's Postgres Changes v2 stream stopped reading WAL, split by reason: buffer while its buffer is full and a batch is being delivered, node_budget while the node holds its byte budget.",
+          tags: [:tenant, :tenant_region, :reason]
+        ),
+        counter(
+          [:realtime, :postgres_changes, :no_wal_sender, :total],
+          event_name: [:realtime, :postgres_changes, :no_wal_sender],
+          description:
+            "How many times the tenant's Postgres Changes v2 stream found no free replication connection (max_wal_senders or max_replication_slots reached).",
           tags: [:tenant, :tenant_region]
         )
       ]

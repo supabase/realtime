@@ -139,9 +139,11 @@ defmodule Realtime.Adapters.Postgres.Decoder do
   alias Messages.Origin
   alias Messages.Relation
   alias Messages.Relation.Column
+  alias Messages.Delete
   alias Messages.Insert
   alias Messages.Type
   alias Messages.Unsupported
+  alias Messages.Update
 
   alias Realtime.Adapters.Postgres.OidDatabase
 
@@ -219,6 +221,29 @@ defmodule Realtime.Adapters.Postgres.Decoder do
     end
   end
 
+  defp decode_message_impl(<<"U", relation_id::integer-32, data::binary>>, relations) do
+    case get_in(relations, [relation_id, :columns]) do
+      nil ->
+        %Unsupported{}
+
+      relation ->
+        {key, old, <<"N", number_of_columns::integer-16, tuple_data::binary>>} = decode_old_tuple_data(data, relation)
+        {<<>>, new} = decode_tuple_data(tuple_data, number_of_columns, relation)
+        %Update{relation_id: relation_id, changed_key_tuple_data: key, old_tuple_data: old, tuple_data: new}
+    end
+  end
+
+  defp decode_message_impl(<<"D", relation_id::integer-32, data::binary>>, relations) do
+    case get_in(relations, [relation_id, :columns]) do
+      nil ->
+        %Unsupported{}
+
+      relation ->
+        {key, old, <<>>} = decode_old_tuple_data(data, relation)
+        %Delete{relation_id: relation_id, changed_key_tuple_data: key, old_tuple_data: old}
+    end
+  end
+
   defp decode_message_impl(<<"Y", data_type_id::integer-32, namespace_and_name::binary>>, _relations) do
     [namespace, name_with_null] = :binary.split(namespace_and_name, <<0>>)
     name = String.slice(name_with_null, 0..-2//1)
@@ -232,6 +257,14 @@ defmodule Realtime.Adapters.Postgres.Decoder do
 
   defp decode_message_impl(binary, _relations), do: %Unsupported{data: binary}
 
+  defp decode_old_tuple_data(<<kind, number_of_columns::integer-16, tuple_data::binary>>, relation)
+       when kind in [?K, ?O] do
+    {rest, old} = decode_tuple_data(tuple_data, number_of_columns, relation)
+    if kind == ?K, do: {old, nil, rest}, else: {nil, old, rest}
+  end
+
+  defp decode_old_tuple_data(rest, _relation), do: {nil, nil, rest}
+
   defp decode_tuple_data(binary, columns_remaining, relations, accumulator \\ [])
 
   defp decode_tuple_data(remaining_binary, 0, _relations, accumulator) when is_binary(remaining_binary),
@@ -242,6 +275,14 @@ defmodule Realtime.Adapters.Postgres.Decoder do
 
   defp decode_tuple_data(<<"u", rest::binary>>, columns_remaining, [_ | relations], accumulator),
     do: decode_tuple_data(rest, columns_remaining - 1, relations, [:unchanged_toast | accumulator])
+
+  defp decode_tuple_data(
+         <<"t", column_length::integer-32, data::binary-size(column_length), rest::binary>>,
+         columns_remaining,
+         [_ | relations],
+         accumulator
+       ),
+       do: decode_tuple_data(rest, columns_remaining - 1, relations, [data | accumulator])
 
   @start_date "2000-01-01T00:00:00Z"
   defp decode_tuple_data(

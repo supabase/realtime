@@ -4,12 +4,14 @@ defmodule Realtime.PostgresDecoderTest do
 
   alias Decoder.Messages.Begin
   alias Decoder.Messages.Commit
+  alias Decoder.Messages.Delete
   alias Decoder.Messages.Insert
   alias Decoder.Messages.Origin
   alias Decoder.Messages.Relation
   alias Decoder.Messages.Relation.Column
   alias Decoder.Messages.Type
   alias Decoder.Messages.Unsupported
+  alias Decoder.Messages.Update
 
   test "decodes begin messages" do
     {:ok, expected_dt_no_microseconds, 0} = DateTime.from_iso8601("2019-07-18T17:02:35Z")
@@ -215,6 +217,37 @@ defmodule Realtime.PostgresDecoderTest do
                relation_id: relation.id,
                tuple_data: {:unchanged_toast, string}
              }
+    end
+  end
+
+  test "decodes text-format inserts, updates and deletes with their old key or row, and ignores unknown relations" do
+    relid = 24_576
+    relations = %{relid => %{columns: [%Column{name: "id", type: "int4"}, %Column{name: "bar", type: "text"}]}}
+
+    tuple = fn {tag, values} ->
+      for value <- values, into: "#{tag}" <> <<length(values)::integer-16>> do
+        case value do
+          nil -> "n"
+          :unchanged_toast -> "u"
+          text -> <<"t", byte_size(text)::integer-32, text::binary>>
+        end
+      end
+    end
+
+    message = fn kind, id, tuples -> kind <> <<id::integer-32>> <> Enum.map_join(tuples, tuple) end
+
+    for {kind, tuples, expected} <- [
+          {"I", [N: ["1", "hello"]], %Insert{relation_id: relid, tuple_data: {"1", "hello"}}},
+          {"U", [N: ["1", :unchanged_toast]], %Update{relation_id: relid, tuple_data: {"1", :unchanged_toast}}},
+          {"U", [K: ["1", nil], N: ["2", "b"]],
+           %Update{relation_id: relid, changed_key_tuple_data: {"1", nil}, tuple_data: {"2", "b"}}},
+          {"U", [O: ["1", "a"], N: ["1", "b"]],
+           %Update{relation_id: relid, old_tuple_data: {"1", "a"}, tuple_data: {"1", "b"}}},
+          {"D", [K: ["1", nil]], %Delete{relation_id: relid, changed_key_tuple_data: {"1", nil}}},
+          {"D", [O: ["1", "a"]], %Delete{relation_id: relid, old_tuple_data: {"1", "a"}}}
+        ] do
+      assert Decoder.decode_message(message.(kind, relid, tuples), relations) == expected
+      assert Decoder.decode_message(message.(kind, 679, tuples), relations) == %Unsupported{}
     end
   end
 end

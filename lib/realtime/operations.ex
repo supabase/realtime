@@ -2,6 +2,8 @@ defmodule Realtime.Operations do
   @moduledoc """
   Support operations for Realtime.
   """
+  use Realtime.Logs
+
   alias Realtime.Rpc
 
   @doc """
@@ -9,9 +11,7 @@ defmodule Realtime.Operations do
   """
   def rebalance do
     Enum.reduce(:syn.group_names(:users), 0, fn tenant, acc ->
-      scope = Realtime.Syn.PostgresCdc.scope(tenant)
-
-      case :syn.lookup(scope, tenant) do
+      case lookup_cdc(tenant) do
         {pid, %{region: region}} ->
           platform_region = Realtime.Nodes.platform_region_translator(region)
           current_node = node(pid)
@@ -87,7 +87,15 @@ defmodule Realtime.Operations do
     end)
   end
 
+  defp lookup_cdc(tenant) do
+    case :syn.lookup(Realtime.Syn.PostgresCdc.scope(tenant), tenant) do
+      :undefined -> :syn.lookup(Realtime.PostgresChanges.scope(tenant), tenant)
+      found -> found
+    end
+  end
+
   defp stop_user_tenant_process(tenant, platform_region, acc) do
+    stop_postgres_changes(tenant)
     Extensions.PostgresCdcRls.handle_stop(tenant, 5_000)
     # credo:disable-for-next-line
     IO.inspect({"Stopped", tenant, platform_region})
@@ -97,5 +105,15 @@ defmodule Realtime.Operations do
     kind, reason ->
       # credo:disable-for-next-line
       IO.inspect({"Failed to stop", tenant, kind, reason})
+  end
+
+  defp stop_postgres_changes(tenant) do
+    Realtime.PostgresChanges.handle_stop(tenant, 5_000)
+  catch
+    kind, reason ->
+      log_error(
+        "PostgresChangesStopFailed",
+        "Failed to stop Postgres Changes v2 for #{tenant}: #{inspect({kind, reason})}"
+      )
   end
 end

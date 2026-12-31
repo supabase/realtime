@@ -10,6 +10,7 @@
 - [Latency & Performance Metrics](#latency--performance-metrics)
 - [Authorization & Error Metrics](#authorization--error-metrics)
 - [Subscription Pooler Metrics](#subscription-pooler-metrics)
+- [Postgres Changes v2 Metrics](#postgres-changes-v2-metrics)
 - [Rollcall Metrics](#rollcall-metrics)
 - [Presence Comparison Metrics](#presence-comparison-metrics)
 - [Tenant Migration Metrics](#tenant-migration-metrics)
@@ -165,6 +166,24 @@ These metrics cover the Postgres Changes subscription pooler per tenant: the wor
 | `realtime_replication_poller_changes_dispatch`        | Counter | Number of Postgres Changes rows the poller broadcast to subscribers.                         | **Per-Tenant** | `/tenant-metrics` |
 | `realtime_subscriptions_manager_dead_pid`             | Counter | Not-alive subscriber pids the manager handled, tagged by `reason`: `phantom` or `not_found`. | **Per-Tenant** | `/tenant-metrics` |
 | `realtime_subscriptions_create_duration_bucket`       | Histogram | Time in milliseconds to create a subscription on the node that owns the tenant's subscription pool: the pool checkout and the insert transaction. Tagged by `result`: `ok` or `error`. | **Per-Tenant** | `/tenant-metrics` |
+
+## Postgres Changes v2 Metrics
+
+These metrics cover [Postgres Changes v2](POSTGRES_CHANGES_V2.md), enabled per tenant by the `postgres_changes_pgoutput` feature flag. Tenants on Postgres Changes v1 report the Subscription Pooler Metrics above instead.
+
+| Metric                                                     | Type      | Description                                                                                                                                                                                                                  | Scope            | Endpoint          |
+| ---------------------------------------------------------- | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- | ----------------- |
+| `realtime_postgres_changes_poller_read_duration_bucket`    | Histogram | Duration in milliseconds of decoding each Postgres Changes v2 batch the tenant's stream hands over and checking its transactions are visible.                                                                              | **Per-Tenant**   | `/tenant-metrics` |
+| `realtime_postgres_changes_poller_stop_total`              | Counter   | How many times the tenant's Postgres Changes v2 worker terminated, tagged by `reason`. `reason=max_retries_reached` is the give-up: the tenant's tree stops and its channels subscribe again.                              | **Per-Tenant**   | `/tenant-metrics` |
+| `realtime_postgres_changes_poller_exception_total`         | Counter   | How many times the tenant's Postgres Changes v2 worker crashed (terminated abnormally).                                                                                                                                     | **Per-Tenant**   | `/tenant-metrics` |
+| `realtime_postgres_changes_poller_read_exception_total`    | Counter   | How many times the tenant's Postgres Changes v2 stream stopped or a batch's queries failed, tagged by `reason`. Sustained values come before its worker gives up.                                                          | **Per-Tenant**   | `/tenant-metrics` |
+| `realtime_postgres_changes_poller_prepare_exception_total` | Counter   | How many of the tenant's attempts to start the Postgres Changes v2 stream failed.                                                                                                                                          | **Per-Tenant**   | `/tenant-metrics` |
+| `realtime_postgres_changes_subscribers`                    | Gauge     | Number of processes subscribed to the tenant's Postgres Changes v2 across the cluster. Channels on Postgres Changes v1 are in `realtime_subscriptions_manager_subscribers`.                                                | **Per-Tenant**   | `/tenant-metrics` |
+| `realtime_postgres_changes_undelivered_total`              | Counter   | How many Postgres Changes v2 batches and changes did not reach some of the tenant's subscribers, tagged by `reason`. Any value means subscribers missed changes. See [the reasons](POSTGRES_CHANGES_V2.md#undelivered-reasons). | **Per-Tenant**   | `/tenant-metrics` |
+| `realtime_postgres_changes_stream_paused_total`            | Counter   | How many times the tenant's Postgres Changes v2 stream stopped reading WAL, tagged by `reason`: `buffer` while its buffer is full and a batch is being delivered, `node_budget` while the node holds its byte budget.      | **Per-Tenant**   | `/tenant-metrics` |
+| `realtime_postgres_changes_no_wal_sender_total`            | Counter   | How many times the tenant's Postgres Changes v2 stream found no free replication connection (max_wal_senders or max_replication_slots reached).                                                                            | **Per-Tenant**   | `/tenant-metrics` |
+| `realtime_postgres_changes_global_undelivered_total`       | Counter   | Global sum of Postgres Changes v2 batches and changes that did not reach some subscribers, tagged by `reason`. The per-tenant split is `realtime_postgres_changes_undelivered_total`.                                      | Global Aggregate | `/metrics`        |
+| `realtime_postgres_changes_global_fastlane_fallback`       | Counter   | Postgres Changes v2 changes a JSON serializer could not encode once for all its channels, so each channel's frame was encoded separately, tagged by `serializer`. Any value means the serializer's frame no longer splits into a template. | Global Aggregate | `/metrics`        |
 
 ## Rollcall Metrics
 

@@ -39,6 +39,15 @@ defmodule Realtime.Tenants.Cache do
     end
   end
 
+  @doc "The tenant if this node has it cached, without reading the database when it doesn't."
+  @spec cached_tenant_by_external_id(String.t()) :: Tenant.t() | nil
+  def cached_tenant_by_external_id(tenant_id) do
+    case Cachex.get(__MODULE__, cache_key(tenant_id)) do
+      {:ok, %Tenant{} = tenant} -> tenant
+      _ -> nil
+    end
+  end
+
   defp cache_key(tenant_id), do: {:get_tenant_by_external_id, tenant_id}
 
   @doc """

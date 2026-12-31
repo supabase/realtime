@@ -49,8 +49,32 @@ defmodule Realtime.PromEx.Plugins.TenantGlobal do
       payload_global_size_metrics(),
       broadcast_fanout_global_metrics(),
       broadcast_replay_global_metrics(),
+      postgres_changes_global_metrics(),
       broadcast_persistence_global_metrics()
     ]
+  end
+
+  defp postgres_changes_global_metrics do
+    Event.build(
+      :realtime_global_postgres_changes_metrics,
+      [
+        sum(
+          [:realtime, :postgres_changes, :global, :undelivered, :total],
+          event_name: [:realtime, :postgres_changes, :undelivered],
+          measurement: :count,
+          description:
+            "Global sum of Postgres Changes v2 batches and changes that did not reach some subscribers, split by reason. The per-tenant split is realtime_postgres_changes_undelivered_total.",
+          tags: [:reason]
+        ),
+        counter(
+          [:realtime, :postgres_changes, :global, :fastlane, :fallback],
+          event_name: [:realtime, :postgres_changes, :fastlane, :fallback],
+          description:
+            "Postgres Changes v2 changes a JSON serializer could not encode once for all its channels, so each channel's frame was encoded separately. Any value means the serializer's frame no longer splits into a template.",
+          tags: [:serializer]
+        )
+      ]
+    )
   end
 
   defp broadcast_replay_global_metrics do

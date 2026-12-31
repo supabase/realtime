@@ -502,6 +502,26 @@ defmodule Realtime.Database do
     :ok
   end
 
+  @doc "`Postgrex.ReplicationConnection` options for `settings`, reported to Postgres as `application_name`."
+  @spec replication_connection_opts(__MODULE__.t(), binary(), keyword()) :: keyword()
+  def replication_connection_opts(%__MODULE__{} = settings, application_name, opts) do
+    Keyword.merge(
+      [
+        hostname: settings.hostname,
+        username: settings.username,
+        password: settings.password,
+        database: settings.database,
+        port: settings.port,
+        socket_options: settings.socket_options,
+        ssl: settings.ssl,
+        sync_connect: true,
+        auto_reconnect: false,
+        parameters: [application_name: application_name]
+      ],
+      opts
+    )
+  end
+
   @doc """
   Transforms database settings into keyword list to be used by Postgrex.
   ## Examples

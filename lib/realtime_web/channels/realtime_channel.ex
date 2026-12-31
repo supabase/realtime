@@ -171,7 +171,7 @@ defmodule RealtimeWeb.RealtimeChannel do
         tenant: tenant_id
       }
 
-      postgres_cdc_subscribe(tenant, opts)
+      postgres_cdc_driver = postgres_cdc_subscribe(tenant, opts)
 
       state = %{postgres_changes: add_id_to_postgres_changes(pg_change_params)}
 
@@ -181,6 +181,7 @@ defmodule RealtimeWeb.RealtimeChannel do
         is_new_api: is_new_api,
         pg_sub_ref: nil,
         pg_change_params: pg_change_params,
+        postgres_cdc_driver: postgres_cdc_driver,
         self_broadcast: Join.self_broadcast?(join),
         tenant_topic: tenant_topic,
         channel_name: sub_topic,
@@ -215,7 +216,7 @@ defmodule RealtimeWeb.RealtimeChannel do
         end
 
       with :ok <- await_muster_join(muster_join_task),
-           :ok <- start_postgres_subscribe(socket, join, tenant, pg_change_params) do
+           :ok <- start_postgres_subscribe(socket, join, tenant, postgres_cdc_driver, pg_change_params) do
         UsersCounter.add(transport_pid, tenant_id)
         # Started after the subscribe wait of the join, so the deadline never runs out while the join waits
         assigns = Map.put(assigns, :pg_changes_backstop_ref, start_pg_changes_backstop(pg_change_params))
@@ -246,9 +247,10 @@ defmodule RealtimeWeb.RealtimeChannel do
     {:noreply, socket}
   end
 
-  def handle_info(%{event: @postgres_cdc_down}, socket) do
+  def handle_info(%{event: @postgres_cdc_down} = down, socket) do
     %{assigns: %{pg_sub_ref: pg_sub_ref}} = socket
     Helpers.cancel_timer(pg_sub_ref)
+    socket = leave_postgres_changes_v2(socket, down)
     pg_sub_ref = postgres_subscribe()
 
     {:noreply, assign(socket, %{pg_sub_ref: pg_sub_ref})}
@@ -307,7 +309,7 @@ defmodule RealtimeWeb.RealtimeChannel do
 
     %Tenant{} = tenant = Cache.get_tenant_by_external_id(tenant_id)
 
-    case postgres_subscribe_attempt(tenant, pg_change_params) do
+    case postgres_subscribe_attempt(socket.assigns.postgres_cdc_driver, tenant, pg_change_params) do
       {:ok, _response} ->
         socket = push_postgres_changes_subscribed(socket, channel_name)
         {:noreply, assign(socket, :pg_sub_ref, nil)}
@@ -770,7 +772,7 @@ defmodule RealtimeWeb.RealtimeChannel do
     ]
   end
 
-  defp postgres_cdc_subscribe(_tenant, %{pg_change_params: []}), do: []
+  defp postgres_cdc_subscribe(_tenant, %{pg_change_params: []}), do: nil
 
   defp postgres_cdc_subscribe(tenant, opts) do
     %{
@@ -791,19 +793,45 @@ defmodule RealtimeWeb.RealtimeChannel do
 
     metadata = [metadata: subscription_metadata]
 
-    {:ok, module} = PostgresCdc.driver(tenant.postgres_cdc_default)
+    {:ok, module} = PostgresCdc.driver(tenant)
     PostgresCdc.subscribe(module, pg_change_params, tenant.external_id, metadata)
 
-    pg_change_params
+    module
   end
 
-  @spec postgres_subscribe_attempt(Tenant.t(), list()) ::
+  # A channel keeps the driver it joined with, except one on Postgres Changes v2 whose tree stopped
+  # because the tenant no longer uses v2: it subscribes again with the tenant's driver.
+  defp leave_postgres_changes_v2(
+         %{assigns: %{postgres_cdc_driver: Realtime.PostgresChanges} = assigns} = socket,
+         %{payload: %{reason: {:shutdown, :driver_changed}}}
+       ) do
+    with %Tenant{} = tenant <- Cache.get_tenant_by_external_id(assigns.tenant),
+         {:ok, driver} when driver != Realtime.PostgresChanges <- PostgresCdc.driver(tenant) do
+      RealtimeWeb.Endpoint.unsubscribe(Realtime.Syn.PostgresCdc.down_topic(assigns.tenant))
+
+      opts = %{
+        is_new_api: assigns.is_new_api,
+        pg_change_params: assigns.pg_change_params,
+        transport_pid: socket.transport_pid,
+        serializer: socket.serializer,
+        topic: socket.topic,
+        tenant: assigns.tenant
+      }
+
+      assign(socket, :postgres_cdc_driver, postgres_cdc_subscribe(tenant, opts))
+    else
+      _ -> socket
+    end
+  end
+
+  defp leave_postgres_changes_v2(socket, _down), do: socket
+
+  @spec postgres_subscribe_attempt(module(), Tenant.t(), list()) ::
           {:ok, term()}
           | {:error,
              :postgres_subscribe_cdc_not_ready | :postgres_subscribe_invalid_params | :postgres_subscribe_failed,
              term()}
-  defp postgres_subscribe_attempt(%Tenant{external_id: tenant_id} = tenant, pg_change_params) do
-    {:ok, module} = PostgresCdc.driver(tenant.postgres_cdc_default)
+  defp postgres_subscribe_attempt(module, %Tenant{external_id: tenant_id} = tenant, pg_change_params) do
     settings = PostgresCdc.filter_settings(tenant.postgres_cdc_default, tenant.extensions)
     args = %{"region" => settings["region"], "id" => tenant_id}
 
@@ -825,9 +853,9 @@ defmodule RealtimeWeb.RealtimeChannel do
     end
   end
 
-  defp start_postgres_subscribe(_socket, _join, _tenant, []), do: :ok
+  defp start_postgres_subscribe(_socket, _join, _tenant, _driver, []), do: :ok
 
-  defp start_postgres_subscribe(socket, join, tenant, pg_change_params) do
+  defp start_postgres_subscribe(socket, join, tenant, driver, pg_change_params) do
     case Join.postgres_changes_wait_timeout(join) do
       nil ->
         send(self(), :postgres_subscribe)
@@ -835,6 +863,7 @@ defmodule RealtimeWeb.RealtimeChannel do
 
       timeout ->
         wait = %{
+          driver: driver,
           tenant: tenant,
           pg_change_params: pg_change_params,
           timeout: timeout,
@@ -856,8 +885,8 @@ defmodule RealtimeWeb.RealtimeChannel do
     end
   end
 
-  defp await_postgres_subscribe(socket, %{tenant: tenant, pg_change_params: pg_change_params} = wait) do
-    case postgres_subscribe_attempt(tenant, pg_change_params) do
+  defp await_postgres_subscribe(socket, %{driver: driver, tenant: tenant, pg_change_params: pg_change_params} = wait) do
+    case postgres_subscribe_attempt(driver, tenant, pg_change_params) do
       {:ok, _response} ->
         send(self(), :postgres_changes_subscribed)
         :ok
