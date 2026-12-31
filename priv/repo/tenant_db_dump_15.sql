@@ -5,6 +5,7 @@
 --
 -- Beyond priv/repo/tenant_schema it also:
 --   - creates the supabase_realtime_admin role
+--   - grants supabase_realtime_admin to postgres where supautils does not give postgres the realtime policy grants
 --   - creates realtime.schema_migrations, records every applied version and revokes every role
 --     but its owner from it
 --   - sets ALTER DEFAULT PRIVILEGES and the dashboard_user/postgres grants
@@ -21,6 +22,20 @@ BEGIN
     GRANT authenticated TO supabase_realtime_admin GRANTED BY supabase_admin;
     GRANT service_role TO supabase_realtime_admin GRANTED BY supabase_admin;
     GRANT SET ON PARAMETER log_min_messages TO supabase_realtime_admin;
+  END IF;
+END $$;
+
+-- postgres must be able to manage policies on the realtime tables, which supabase_realtime_admin owns.
+-- If supautils.policy_grants gives postgres that right, postgres needs no membership.
+-- Otherwise, as on older images, postgres gets it through membership in supabase_realtime_admin.
+DO $$
+DECLARE
+  grants text := current_setting('supautils.policy_grants', true);
+BEGIN
+  IF grants LIKE '%realtime.messages%' AND grants LIKE '%realtime.subscription%' THEN
+    REVOKE supabase_realtime_admin FROM postgres;
+  ELSE
+    GRANT supabase_realtime_admin TO postgres;
   END IF;
 END $$;
 
@@ -1828,4 +1843,5 @@ INSERT INTO realtime."schema_migrations" (version) VALUES (20261111120000);
 INSERT INTO realtime."schema_migrations" (version) VALUES (20261203120000);
 INSERT INTO realtime."schema_migrations" (version) VALUES (20261207120000);
 INSERT INTO realtime."schema_migrations" (version) VALUES (20261208120000);
+INSERT INTO realtime."schema_migrations" (version) VALUES (20261221120000);
 REVOKE ALL ON realtime.schema_migrations FROM postgres, dashboard_user, anon, authenticated, service_role, supabase_realtime_admin;

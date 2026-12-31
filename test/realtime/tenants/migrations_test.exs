@@ -223,6 +223,57 @@ defmodule Realtime.Tenants.MigrationsTest do
       assert schema_migrations_grants(conn) == []
     end
 
+    @tag :skip_orioledb
+    test "loading the bundled dump lets postgres manage realtime.messages policies" do
+      tenant = TestTenantDb.checkout_tenant()
+      total = Enum.count(Migrations.migrations())
+
+      :telemetry.attach(
+        "dump-messages-policy-test",
+        [:realtime, :tenants, :migrations, :stop],
+        fn _event, _measurements, metadata, %{pid: pid} ->
+          send(pid, {:migrations_metadata, metadata.source, metadata.migrations_executed})
+        end,
+        %{pid: self()}
+      )
+
+      on_exit(fn -> :telemetry.detach("dump-messages-policy-test") end)
+
+      assert Migrations.run_migrations(tenant) == :ok
+      assert_receive {:migrations_metadata, :dump, ^total}
+
+      {:ok, settings} = Database.from_tenant(tenant, "realtime_test", :stop)
+      {:ok, postgres_conn} = Database.connect_db(%{settings | username: "postgres"})
+
+      # Rolled back on success, so the probe policy never stays behind. A refusal raises instead.
+      assert {:error, :created} =
+               Postgrex.transaction(postgres_conn, fn conn ->
+                 Postgrex.query!(
+                   conn,
+                   "CREATE POLICY dump_messages_policy_test ON realtime.messages FOR SELECT TO authenticated USING (true)",
+                   []
+                 )
+
+                 Postgrex.rollback(conn, :created)
+               end)
+    end
+
+    @tag :requires_no_supautils_policy_grants
+    test "grants supabase_realtime_admin to postgres when an older dump left a tenant without it" do
+      tenant = TestTenantDb.checkout_tenant(run_migrations: true)
+      total = Enum.count(Migrations.migrations())
+      {:ok, settings} = Database.from_tenant(tenant, "realtime_test", :stop)
+      {:ok, conn} = Database.connect_db(%{settings | username: "supabase_admin"})
+
+      Postgrex.query!(conn, "REVOKE supabase_realtime_admin FROM postgres", [])
+      Postgrex.query!(conn, "DELETE FROM realtime.schema_migrations WHERE version = 20261221120000", [])
+
+      assert Migrations.run_migrations(%{tenant | migrations_ran: total - 1}) == :ok
+
+      assert %Postgrex.Result{rows: [[true]]} =
+               Postgrex.query!(conn, "SELECT pg_has_role('postgres', 'supabase_realtime_admin', 'MEMBER')", [])
+    end
+
     test "builds the filters_hash index when supabase_admin's default privileges withhold EXECUTE from the owner" do
       tenant = TestTenantDb.checkout_tenant(run_migrations: true)
       total = Enum.count(Migrations.migrations())

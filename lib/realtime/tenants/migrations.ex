@@ -118,7 +118,8 @@ defmodule Realtime.Tenants.Migrations do
     {20_261_111_120_000, Migrations.AuthorizeWritesSkipSelect},
     {20_261_203_120_000, Migrations.KeepCharAndBitLengthInCasts},
     {20_261_207_120_000, Migrations.FixApplyRlsVisibilityRescan},
-    {20_261_208_120_000, Migrations.ListChangesEscapePublishedNames}
+    {20_261_208_120_000, Migrations.ListChangesEscapePublishedNames},
+    {20_261_221_120_000, Migrations.GrantRealtimeAdminToPostgresWithoutPolicyGrants}
   ]
 
   defstruct [:tenant_external_id, :settings, migrations_ran: 0]
