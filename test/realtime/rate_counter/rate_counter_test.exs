@@ -55,7 +55,8 @@ defmodule Realtime.RateCounterTest do
         ]
       }
 
-      assert {:ok, pid} = RateCounter.new(args)
+      # Waits for the initial tick, so the event below comes from a scheduled one
+      pid = RateCounterHelper.new!(args)
 
       assert %Realtime.RateCounter{
                id: ^id,
@@ -148,7 +149,7 @@ defmodule Realtime.RateCounterTest do
       args = %Args{
         id: id,
         opts: [
-          tick: 100,
+          tick: 60_000,
           max_bucket_len: 10,
           limit: [
             value: 10,
@@ -160,7 +161,7 @@ defmodule Realtime.RateCounterTest do
         ]
       }
 
-      assert {:ok, pid} = RateCounter.new(args)
+      pid = RateCounterHelper.new!(args)
 
       assert %RateCounter{
                id: ^id,
@@ -177,8 +178,11 @@ defmodule Realtime.RateCounterTest do
 
       log =
         capture_log(fn ->
-          GenCounter.add(args.id, 6)
-          Process.sleep(300)
+          # The initial tick left a 0 in the bucket: 2_000 events over 2 minutes are ~16.7 events/second,
+          # and after another tick ~11.1, so the limit stays triggered
+          GenCounter.add(args.id, 2_000)
+          RateCounterHelper.tick!(args)
+          RateCounterHelper.tick!(args)
         end)
 
       assert {:ok, %RateCounter{limit: %{triggered: true}}} = RateCounter.get(args)
@@ -188,11 +192,9 @@ defmodule Realtime.RateCounterTest do
       # Splitting by the error message returns the error message and the rest of the log only
       assert length(String.split(log, "ErrorMessage: Reason")) == 2
 
-      # The limit clears itself on a later tick.
-      assert_eventually({:ok, %RateCounter{limit: %{triggered: false}}} = RateCounter.get(args),
-        timeout: 1_000,
-        interval: 20
-      )
+      # Over 4 minutes they are ~8.3 events/second, below the limit
+      RateCounterHelper.tick!(args)
+      assert {:ok, %RateCounter{limit: %{triggered: false}}} = RateCounter.get(args)
     end
 
     test "starts a new rate counter with sum limit to log" do
@@ -201,7 +203,7 @@ defmodule Realtime.RateCounterTest do
       args = %Args{
         id: id,
         opts: [
-          tick: 100,
+          tick: 60_000,
           max_bucket_len: 5,
           limit: [
             value: 49,
@@ -213,7 +215,7 @@ defmodule Realtime.RateCounterTest do
         ]
       }
 
-      assert {:ok, pid} = RateCounter.new(args)
+      pid = RateCounterHelper.new!(args)
 
       assert %RateCounter{
                id: ^id,
@@ -233,22 +235,20 @@ defmodule Realtime.RateCounterTest do
       log =
         capture_log(fn ->
           GenCounter.add(args.id, 100)
-          Process.sleep(120)
+          RateCounterHelper.tick!(args)
+          RateCounterHelper.tick!(args)
         end)
 
-      assert {:ok, %RateCounter{sum: sum, limit: %{triggered: true}}} = RateCounter.get(args)
-      assert sum > 49
+      assert {:ok, %RateCounter{sum: 100, limit: %{triggered: true}} = state} = RateCounter.get(args)
       assert log =~ "project=tenant123 external_id=tenant123 [error] ErrorMessage: Reason"
 
       # Only one log message should be emitted
       # Splitting by the error message returns the error message and the rest of the log only
       assert length(String.split(log, "ErrorMessage: Reason")) == 2
 
-      # The bucket drains and the limit clears on later ticks.
-      assert_eventually({:ok, %RateCounter{sum: 0, limit: %{triggered: false}}} = RateCounter.get(args),
-        timeout: 2_000,
-        interval: 20
-      )
+      # The limit clears once the bucket holds only empty ticks
+      for _tick <- 1..state.max_bucket_len, do: RateCounterHelper.tick!(args)
+      assert {:ok, %RateCounter{sum: 0, limit: %{triggered: false}}} = RateCounter.get(args)
     end
 
     test "reset counter if GenCounter already had something" do
@@ -291,7 +291,8 @@ defmodule Realtime.RateCounterTest do
       RateCounterHelper.tick!(args)
 
       assert {:ok, %RateCounter{bucket: [1, 0], avg: avg, max_bucket_len: 60, tick: 60_000}} = RateCounter.get(args)
-      assert avg > 0.0
+      # 1 event over 2 ticks of 60 seconds
+      assert_in_delta avg, 1 / 120, 0.0001
       assert GenCounter.get(args.id) == 0
     end
   end
