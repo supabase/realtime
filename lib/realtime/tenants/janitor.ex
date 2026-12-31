@@ -11,32 +11,36 @@ defmodule Realtime.Tenants.Janitor do
   @type t :: %__MODULE__{
           timer: pos_integer() | nil,
           region: String.t() | nil,
-          chunks: pos_integer() | nil,
+          max_children: pos_integer() | nil,
           start_after: pos_integer() | nil,
           randomize: boolean() | nil,
-          tasks: map()
+          children_timeout: timeout() | nil,
+          sweep_ref: reference() | nil
         }
 
   defstruct timer: nil,
             region: nil,
-            chunks: nil,
+            max_children: nil,
             start_after: nil,
             randomize: nil,
-            tasks: %{}
+            children_timeout: nil,
+            sweep_ref: nil
 
   def start_link(_args) do
     timer = Application.get_env(:realtime, :janitor_schedule_timer)
     start_after = Application.get_env(:realtime, :janitor_run_after_in_ms, 0)
-    chunks = Application.get_env(:realtime, :janitor_chunk_size)
+    max_children = Application.get_env(:realtime, :janitor_max_children, 5)
     randomize = Application.get_env(:realtime, :janitor_schedule_randomize)
+    children_timeout = Application.get_env(:realtime, :janitor_children_timeout, to_timeout(second: 5))
     region = Realtime.Nodes.region()
 
     state = %__MODULE__{
       timer: timer,
       region: region,
-      chunks: chunks,
+      max_children: max_children,
       start_after: start_after,
-      randomize: randomize
+      randomize: randomize,
+      children_timeout: children_timeout
     }
 
     GenServer.start_link(__MODULE__, state, name: __MODULE__)
@@ -57,49 +61,24 @@ defmodule Realtime.Tenants.Janitor do
   @impl true
   def handle_info(:delete_old_messages, state) do
     Logger.info("Janitor started")
-    %{chunks: chunks, tasks: tasks} = state
     all_tenants = :ets.select(@table_name, [{{:"$1"}, [], [:"$1"]}])
 
     # Tenants whose Connect process runs on this node
     connected_tenants =
       :syn.registry_select(@syn_scope, [{{:"$1", :"$2", :_}, [{:==, {:node, :"$2"}, {:const, Node.self()}}], [:"$1"]}])
 
-    new_tasks =
-      MapSet.new(all_tenants ++ connected_tenants)
-      |> Enum.to_list()
-      |> Stream.chunk_every(chunks)
-      |> Stream.map(fn chunks ->
-        task =
-          Task.Supervisor.async_nolink(
-            __MODULE__.TaskSupervisor,
-            fn -> perform_maintenance_tasks(chunks) end
-          )
+    tenants = Enum.uniq(all_tenants ++ connected_tenants)
+    %{max_children: max_children, children_timeout: timeout} = state
 
-        {task.ref, chunks}
-      end)
-      |> Map.new()
+    task = Task.Supervisor.async_nolink(Realtime.TaskSupervisor, fn -> sweep(tenants, max_children, timeout) end)
 
+    {:noreply, %{state | sweep_ref: task.ref}}
+  end
+
+  # The next sweep is only scheduled here, so two sweeps never compete for the `max_children` of the supervisor
+  def handle_info({:DOWN, ref, _, _, _}, %{sweep_ref: ref} = state) do
     Process.send_after(self(), :delete_old_messages, timer(state))
-
-    {:noreply, %{state | tasks: Map.merge(tasks, new_tasks)}}
-  end
-
-  def handle_info({:DOWN, ref, _, _, :normal}, state) do
-    %{tasks: tasks} = state
-    {tenants, tasks} = Map.pop(tasks, ref)
-    Logger.info("Janitor finished for tenants: #{inspect(tenants)}")
-    {:noreply, %{state | tasks: tasks}}
-  end
-
-  def handle_info({:DOWN, ref, _, _, _reason}, %{tasks: tasks} = state) when is_map_key(tasks, ref) do
-    {tenants, tasks} = Map.pop(tasks, ref)
-
-    log_error(
-      "JanitorFailedToDeleteOldMessages",
-      "Scheduled cleanup failed for tenants: #{inspect(tenants)}"
-    )
-
-    {:noreply, %{state | tasks: tasks}}
+    {:noreply, %{state | sweep_ref: nil}}
   end
 
   def handle_info(_, state) do
@@ -113,7 +92,27 @@ defmodule Realtime.Tenants.Janitor do
 
   defp timer(%{timer: timer}), do: timer
 
-  defp perform_maintenance_tasks(tenants), do: Enum.map(tenants, &perform_maintenance_task/1)
+  # Each tenant has its own task, so a tenant whose maintenance crashes or hangs doesn't stop the others
+  defp sweep(tenants, max_children, timeout) do
+    __MODULE__.TaskSupervisor
+    |> Task.Supervisor.async_stream_nolink(tenants, &perform_maintenance_task/1,
+      max_concurrency: max_children,
+      ordered: false,
+      timeout: timeout,
+      on_timeout: :kill_task,
+      zip_input_on_exit: true
+    )
+    |> Enum.each(fn
+      {:ok, _} ->
+        :ok
+
+      {:exit, {tenant, _reason}} ->
+        log_error("JanitorFailedToDeleteOldMessages", "Scheduled cleanup failed for tenant: #{tenant}",
+          external_id: tenant,
+          project: tenant
+        )
+    end)
+  end
 
   defp perform_maintenance_task(tenant_external_id) do
     Logger.metadata(project: tenant_external_id, external_id: tenant_external_id)
