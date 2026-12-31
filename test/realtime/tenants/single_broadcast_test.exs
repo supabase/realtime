@@ -467,6 +467,32 @@ defmodule Realtime.Tenants.SingleBroadcastTest do
       )
     end
 
+    test "broadcasts a persisted message with the id it is stored with", %{
+      tenant: tenant,
+      db_conn: db_conn,
+      auth_params: auth_params
+    } do
+      topic = random_string()
+      test_pid = self()
+
+      expect(GenCounter, :add, fn _ -> :ok end)
+      expect(Connect, :lookup_or_start_connection, fn _ -> {:ok, db_conn} end)
+      expect(TenantBroadcaster, :pubsub_broadcast, fn _, _, broadcast, _ -> send(test_pid, {:broadcast, broadcast}) end)
+
+      expect(Authorization, :get_write_authorizations, fn _, _, [:broadcast, :persistence] ->
+        {:ok, %Policies{broadcast: %BroadcastPolicies{write: true, persist: true}}}
+      end)
+
+      assert :ok =
+               broadcast(auth_params, tenant, topic, "event", %{"text" => "hello"}, :json,
+                 private: true,
+                 persist: %{ttl: 3600}
+               )
+
+      assert_receive {:broadcast, %UserBroadcast{metadata: %{"id" => id}}}
+      assert_eventually({:ok, [%Message{id: ^id}]} = Repo.all(db_conn, messages_for(topic), Message))
+    end
+
     test "does not store the message without a persistence policy", %{
       tenant: tenant,
       db_conn: db_conn,

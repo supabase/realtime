@@ -77,6 +77,13 @@ defmodule Realtime.Messages.PersistTest do
       assert {:ok, [%Message{id: ^id, expires_at: nil}]} = Repo.all(conn, Message, Message)
     end
 
+    test "stores the message with the given id", %{conn: conn, tenant_id: tenant_id} do
+      id = Ecto.UUID.generate()
+
+      assert {:ok, ^id} = persist_and_wait(conn, tenant_id, "t", "e", {:json, %{}}, id: id)
+      assert {:ok, [%Message{id: ^id}]} = Repo.all(conn, Message, Message)
+    end
+
     @tag config: [flush_interval_ms: 60_000]
     test "writes a message right away when idle", %{conn: conn, tenant_id: tenant_id} do
       assert {:ok, _} = persist_and_wait(conn, tenant_id, "t", "e", {:json, %{}})
@@ -452,6 +459,30 @@ defmodule Realtime.Messages.PersistTest do
                       %{reason: :persistence_buffer_full}}
 
       refute_receive {^first, _}
+    end
+  end
+
+  describe "replay/5" do
+    @tag config: [flush_interval_ms: 300]
+    test "includes the messages queued before it", %{conn: conn, tenant_id: tenant_id} do
+      start_flush_interval(conn, tenant_id)
+      for i <- 1..3, do: :ok = Messages.persist(conn, tenant_id, "queued", "e", {:json, %{"i" => i}})
+
+      tenant_metadata = Realtime.Telemetry.tenant_metadata(tenant_id, "us-east-1")
+      assert {:ok, replayed, _ids} = Messages.replay(conn, tenant_metadata, "queued", 0, 10)
+      assert Enum.map(replayed, & &1.payload["i"]) == [1, 2, 3]
+    end
+
+    @tag config: [flush_interval_ms: 60_000]
+    test "stops waiting for queued messages after a second", %{conn: conn, tenant_id: tenant_id} do
+      start_flush_interval(conn, tenant_id)
+      :ok = Messages.persist(conn, tenant_id, "queued", "e", {:json, %{}})
+
+      tenant_metadata = Realtime.Telemetry.tenant_metadata(tenant_id, "us-east-1")
+      {time, result} = :timer.tc(fn -> Messages.replay(conn, tenant_metadata, "queued", 0, 10) end, :millisecond)
+
+      assert {:ok, [], _ids} = result
+      assert time in 1_000..2_000
     end
   end
 
