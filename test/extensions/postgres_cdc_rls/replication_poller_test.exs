@@ -5,7 +5,6 @@ defmodule Extensions.PostgresCdcRls.ReplicationPollerTest do
   use Mimic
 
   import ExUnit.CaptureLog
-  import WaitForIt
 
   alias Extensions.PostgresCdcRls.ReplicationPoller, as: Poller
   alias Extensions.PostgresCdcRls.Replications
@@ -546,7 +545,8 @@ defmodule Extensions.PostgresCdcRls.ReplicationPollerTest do
 
     test "a poll with changes starts a stopped rate counter", %{args: args, tenant: tenant} do
       tenant_id = args["id"]
-      stub(TenantBroadcaster, :pubsub_broadcast, fn _, _, _, _ -> :ok end)
+      test_pid = self()
+      stub(TenantBroadcaster, :pubsub_broadcast, fn _, _, _, _ -> send(test_pid, :broadcast) end)
 
       start_link_supervised!({Poller, args})
       assert_receive {:telemetry, [:realtime, :replication, :poller, :query, :stop], _, %{tenant: ^tenant_id}}, 500
@@ -557,10 +557,9 @@ defmodule Extensions.PostgresCdcRls.ReplicationPollerTest do
       # A poll that returns changes is what gets the RateCounter again
       expect(Replications, :list_changes, fn _, _ -> build_result([Ecto.UUID.bingenerate()]) end)
 
-      wait!(Registry.lookup(Realtime.Registry.Unique, {RateCounter, :rate_counter, rate.id}) != [],
-        timeout: 2_000,
-        interval: 20
-      )
+      # The poller broadcasts a change only after it got the RateCounter. The Registry can't tell, as it may
+      # still hold the stopped one.
+      assert_receive :broadcast, 2_000
 
       assert {:ok, %RateCounter{}} = RateCounterHelper.tick!(rate)
     end
