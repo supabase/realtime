@@ -194,6 +194,14 @@ defmodule Extensions.PostgresCdcRls.ReplicationPoller do
 
     case handle_list_changes_result(list_changes, subscribers_nodes_table, tenant_metadata, rate_counter_args) do
       {:ok, {processed_count, slot_changes_count}} ->
+        if processed_count > 0 do
+          Realtime.Telemetry.execute(
+            [:realtime, :replication, :poller, :changes, :dispatch],
+            %{count: processed_count},
+            tenant_metadata
+          )
+        end
+
         backoff = Backoff.reset(backoff)
 
         pool_ref =
