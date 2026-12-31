@@ -17,9 +17,9 @@ defmodule Rollcall.Tracker.State do
 
   This design assumes that a node restart does not reuse a node name. A new VM
   that reuses a name can start with a lower incarnation. The peers then treat
-  its messages as stale. A stale message still resets the silent count, so the
-  silence threshold never purges the old record, and the old entries stay, under
-  a very specific time drift that goes backwards during a node restart.
+  its messages as stale. Because a stale message from a different origin does
+  not reset the silent count, the silence threshold purges the old record and
+  the next snapshot restores the new entries.
 
   `peers` maps each peer node to its `Rollcall.Tracker.Peer`. The view of the
   tracker is `local` plus the replica of each peer. `silence_threshold` is the

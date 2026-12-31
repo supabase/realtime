@@ -74,8 +74,10 @@ defmodule Rollcall.Tracker.Peer do
   Applies `message` to `peer`. Returns the new peer and the changes that the
   message made to the replica.
 
-  Every message resets the silent count, including a stale message and a
-  request. The peer is alive.
+  An accepted message resets the silent count. A stale message or a request
+  resets the silent count only when it comes from the current `origin` (or when
+  the peer has no `origin` yet), so a rejected snapshot from a restarted tracker
+  with a lower incarnation cannot keep the old replica alive.
 
   A snapshot with a stamp newer than the mark replaces the replica, sets the
   mark and clears `behind`. Any other snapshot is stale and changes nothing.
@@ -93,8 +95,6 @@ defmodule Rollcall.Tracker.Peer do
   """
   @spec apply(t(), Messages.t()) :: {t(), Changes.t()}
   def apply(%__MODULE__{} = peer, message) do
-    peer = %{peer | silent_ticks: 0}
-
     case message do
       {:snapshot, origin, stamp, entries} ->
         handle_snapshot(peer, origin, stamp, entries)
@@ -102,8 +102,8 @@ defmodule Rollcall.Tracker.Peer do
       {:diff, origin, stamp, from, joins, leaves} ->
         handle_diff(peer, origin, stamp, from, joins, leaves)
 
-      {:request, _origin} ->
-        handle_request(peer)
+      {:request, origin} ->
+        handle_request(peer, origin)
     end
   end
 
@@ -112,11 +112,11 @@ defmodule Rollcall.Tracker.Peer do
     if newer?(stamp, peer.mark) do
       {peer, changes} = apply_snapshot(peer, entries)
 
-      peer = %{peer | mark: stamp, behind: false}
+      peer = %{peer | mark: stamp, behind: false, silent_ticks: 0}
 
       {put_origin(peer, origin, stamp), changes}
     else
-      {peer, Changes.new()}
+      {maybe_reset_silence(peer, origin), Changes.new()}
     end
   end
 
@@ -133,18 +133,26 @@ defmodule Rollcall.Tracker.Peer do
       :applicable ->
         {peer, changes} = apply_diff(peer, joins, leaves)
 
-        {put_origin(%{peer | mark: stamp}, origin, stamp), changes}
+        {put_origin(%{peer | mark: stamp, silent_ticks: 0}, origin, stamp), changes}
 
       :behind ->
-        {put_origin(%{peer | behind: true}, origin, stamp), Changes.new()}
+        {put_origin(%{peer | behind: true, silent_ticks: 0}, origin, stamp), Changes.new()}
 
       :stale ->
-        {peer, Changes.new()}
+        {maybe_reset_silence(peer, origin), Changes.new()}
     end
   end
 
-  @spec handle_request(t()) :: {t(), Changes.t()}
-  defp handle_request(%__MODULE__{} = peer), do: {peer, Changes.new()}
+  @spec handle_request(t(), pid()) :: {t(), Changes.t()}
+  defp handle_request(%__MODULE__{} = peer, origin), do: {maybe_reset_silence(peer, origin), Changes.new()}
+
+  @spec maybe_reset_silence(t(), pid()) :: t()
+  defp maybe_reset_silence(%__MODULE__{origin: current} = peer, origin)
+       when is_nil(current) or origin == current do
+    %{peer | silent_ticks: 0}
+  end
+
+  defp maybe_reset_silence(%__MODULE__{} = peer, _origin), do: peer
 
   @doc "Returns the ids of the entries in the replica. The order is not defined."
   @spec entries(t()) :: [View.id()]
