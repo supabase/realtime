@@ -65,6 +65,14 @@ gen_rpc_socket_sndbuf = Env.get_integer("GEN_RPC_SOCKET_SEND_BUFFER")
 gen_rpc_ssl_client_port = Env.get_integer("GEN_RPC_SSL_CLIENT_PORT", 6369)
 gen_rpc_ssl_server_port = Env.get_integer("GEN_RPC_SSL_SERVER_PORT")
 
+# Listen queue (backlog) of gen_rpc's TLS listener. OTP's default is 5; the kernel caps it at net.core.somaxconn.
+gen_rpc_ssl_listen_backlog = Env.get_integer("GEN_RPC_SSL_LISTEN_BACKLOG", 4096)
+
+if gen_rpc_ssl_listen_backlog < 0 do
+  raise ArgumentError,
+        "env GEN_RPC_SSL_LISTEN_BACKLOG expected a non-negative integer, got #{gen_rpc_ssl_listen_backlog}"
+end
+
 # TLS versions gen_rpc's SSL driver accepts, e.g. "tlsv1.3"; unset leaves OTP's default.
 gen_rpc_ssl_versions =
   "GEN_RPC_SSL_VERSIONS"
@@ -510,7 +518,8 @@ if config_env() != :test do
       ssl_server_port: gen_rpc_ssl_server_port,
       ssl_client_port: gen_rpc_ssl_client_port,
       ssl_client_options: gen_rpc_ssl_opts,
-      ssl_server_options: gen_rpc_ssl_opts,
+      # backlog is a listen option, so it goes to the server only
+      ssl_server_options: gen_rpc_ssl_opts ++ [backlog: gen_rpc_ssl_listen_backlog],
       tcp_server_port: false,
       tcp_client_port: false
   else
