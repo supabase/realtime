@@ -110,17 +110,24 @@ defmodule Realtime.Tenants.PolicyEvalCacheTest do
       stale = put_entry(tenant_id, old, refresh_after + 1)
       test_pid = self()
 
+      # Holds the refresh back until every caller has its answer to avoid a race condition.
+      # A caller that fetches after the refresh rightly gets the new entry.
+      # Notably, it's only called once despite us having 5 callers.
       expect(PolicyEvalLoader, :load, 1, fn :fake_conn, ^tenant_id ->
-        send(test_pid, :refresh_load)
-        {:ok, new}
+        send(test_pid, {:refresh_load, self()})
+
+        receive do
+          :finish_load -> {:ok, new}
+        end
       end)
 
       tasks = for _ <- 1..5, do: Task.async(fn -> PolicyEvalCache.fetch(:fake_conn, tenant_id) end)
       assert Task.await_many(tasks) == List.duplicate({:ok, stale}, 5)
 
+      assert_receive {:refresh_load, refresher}, 2000
+      send(refresher, :finish_load)
       assert_receive {:snapshot_refresh, %{count: 1}, %{tenant: ^tenant_id, result: :ok}}, 2000
-      assert_received :refresh_load
-      refute_received :refresh_load
+      refute_received {:refresh_load, _refresher}
 
       assert {:ok, %Entry{snapshot: ^new, load_reason: :ttl} = fresh} = PolicyEvalCache.fetch(:fake_conn, tenant_id)
       assert fresh.id != stale.id
