@@ -131,7 +131,7 @@ defmodule Realtime.Tenants do
     case existing_partitions(db_conn_pid) do
       {:ok, existing} ->
         Enum.each(dates, fn date ->
-          partition_name = "messages_#{date |> Date.to_iso8601() |> String.replace("-", "_")}"
+          partition_name = partition_name(date)
 
           if not MapSet.member?(existing, partition_name),
             do: create_partition(db_conn_pid, partition_name, date)
@@ -143,6 +143,44 @@ defmodule Realtime.Tenants do
 
     :ok
   end
+
+  @doc """
+  Ensures today's `realtime.messages` partition exists, creating it only when it is missing.
+
+  Used while connecting to a tenant, where callers can't wait for `create_messages_partitions/1`.
+  This is best effort: it always returns `:ok`, so that it can't stop us from connecting. The
+  partition can still be missing afterwards if the table stays locked for more than a second,
+  creating it fails, or the migrations that create the table haven't run yet.
+  """
+  @spec ensure_todays_messages_partition_exists(pid(), Date.t()) :: :ok
+  def ensure_todays_messages_partition_exists(db_conn_pid, today \\ Date.utc_today()) do
+    partition_name = partition_name(today)
+
+    case existing_partitions(db_conn_pid) do
+      {:ok, existing} ->
+        if not MapSet.member?(existing, partition_name) do
+          Logger.info("Today's partition for realtime.messages is missing, creating it")
+
+          Database.transaction(db_conn_pid, fn conn ->
+            # Custom lock timeout, we're used during connection startup before handing out the connection and
+            # so can't afford to hold the process up for too long
+            Postgrex.query!(conn, "SET LOCAL lock_timeout = '1s'", [])
+            create_partition(conn, partition_name, today)
+          end)
+        end
+
+      # The migrations that create the table have not run yet
+      {:error, %Postgrex.Error{postgres: %{code: code}}} when code in [:undefined_table, :invalid_schema_name] ->
+        :ok
+
+      {:error, error} ->
+        log_error("PartitionCreationFailed", error)
+    end
+
+    :ok
+  end
+
+  defp partition_name(date), do: "messages_#{date |> Date.to_iso8601() |> String.replace("-", "_")}"
 
   defp existing_partitions(db_conn_pid) do
     query = """

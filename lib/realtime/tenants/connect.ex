@@ -17,6 +17,7 @@ defmodule Realtime.Tenants.Connect do
   alias Realtime.Rpc
   alias Realtime.Tenants
   alias Realtime.Tenants.Connect.CheckConnection
+  alias Realtime.Tenants.Connect.EnsureTodaysPartitionExists
   alias Realtime.Tenants.Connect.GetTenant
   alias Realtime.Tenants.Connect.Piper
   alias Realtime.Tenants.Connect.ReconcileMigrations
@@ -347,6 +348,7 @@ defmodule Realtime.Tenants.Connect do
       GetTenant,
       CheckConnection,
       ReconcileMigrations,
+      EnsureTodaysPartitionExists,
       RegisterProcess
     ]
 

@@ -181,9 +181,64 @@ defmodule Realtime.TenantsTest do
     end
   end
 
+  describe "ensure_todays_messages_partition_exists/2" do
+    test "creates only today's partition" do
+      tenant = TestTenantDb.checkout_tenant(run_migrations: true)
+      {:ok, conn} = Database.connect(tenant, "realtime_test", :stop)
+      drop_partitions(conn)
+
+      today = Date.utc_today()
+
+      assert :ok = Tenants.ensure_todays_messages_partition_exists(conn, today)
+
+      assert [{name, {"supabase_realtime_admin", bound}}] = Map.to_list(partitions(conn))
+      assert name == partition_name(today)
+      assert bound =~ "FROM ('#{today} 00:00:00') TO ('#{Date.shift(today, day: 1)} 00:00:00')"
+    end
+
+    test "leaves an existing partition untouched" do
+      tenant = TestTenantDb.checkout_tenant(run_migrations: true)
+      {:ok, conn} = Database.connect(tenant, "realtime_test", :stop)
+      today = Date.utc_today()
+      partition_name = partition_name(today)
+      # Creating a partition sets its owner to supabase_realtime_admin, so a different owner shows
+      # whether the existing partition was touched
+      Postgrex.query!(conn, "ALTER TABLE realtime.#{partition_name} OWNER TO postgres", [])
+
+      assert :ok = Tenants.ensure_todays_messages_partition_exists(conn, today)
+
+      assert %{^partition_name => {"postgres", _bound}} = partitions(conn)
+    end
+
+    test "logs and gives up when the messages table is locked" do
+      tenant = TestTenantDb.checkout_tenant(run_migrations: true)
+      {:ok, conn} = Database.connect(tenant, "realtime_test", :stop)
+      {:ok, holder} = Database.connect(tenant, "realtime_test", :stop)
+      drop_partitions(conn)
+
+      log =
+        capture_log(fn ->
+          Postgrex.transaction(holder, fn holder_conn ->
+            Postgrex.query!(holder_conn, "LOCK TABLE realtime.messages IN ACCESS SHARE MODE", [])
+            assert :ok = Tenants.ensure_todays_messages_partition_exists(conn)
+          end)
+        end)
+
+      assert log =~ "PartitionCreationFailed"
+      assert log =~ "lock timeout"
+      assert partitions(conn) == %{}
+      # The timeout must not stick to the pooled connection
+      assert %{rows: [["0"]]} = Postgrex.query!(conn, "SHOW lock_timeout", [])
+    end
+  end
+
   defp today_partition, do: partition_name(Date.utc_today())
 
   defp partition_name(date), do: "messages_#{date |> Date.to_iso8601() |> String.replace("-", "_")}"
+
+  defp drop_partitions(conn) do
+    for {name, _} <- partitions(conn), do: Postgrex.query!(conn, "DROP TABLE realtime.#{name}", [])
+  end
 
   defp partitions(conn) do
     %{rows: rows} =
