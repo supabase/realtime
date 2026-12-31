@@ -952,7 +952,7 @@ defmodule RealtimeWeb.RealtimeChannel do
 
       if broadcast_read? || presence_read?,
         do: {:ok, socket},
-        else: {:error, :unauthorized, "You do not have permissions to read from this Channel topic: #{topic}"}
+        else: {:error, :read_unauthorized, topic}
     else
       {:error, :increase_connection_pool} ->
         {:error, :increase_connection_pool}
@@ -960,7 +960,7 @@ defmodule RealtimeWeb.RealtimeChannel do
       {:error, :rls_policy_error, error} ->
         log_error(socket, "RlsPolicyError", error)
 
-        {:error, :unauthorized, "You do not have permissions to read from this Channel topic: #{topic}"}
+        {:error, :read_unauthorized, topic}
 
       {:error, %_{} = error} ->
         {:error, :unable_to_set_policies, error}
@@ -1015,7 +1015,7 @@ defmodule RealtimeWeb.RealtimeChannel do
   defp can_replay?(%{"broadcast" => %{"replay" => _}}, topic, %{
          assigns: %{policies: %Policies{broadcast: %BroadcastPolicies{read: false}}}
        }),
-       do: {:error, :unauthorized, "You do not have permissions to read from this Channel topic: #{topic}"}
+       do: {:error, :read_unauthorized, topic}
 
   defp can_replay?(_config, _topic, _socket), do: :ok
 

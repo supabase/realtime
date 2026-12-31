@@ -36,7 +36,7 @@ defmodule RealtimeWeb.BroadcastHttpErrors do
 
   def response(%ClientError{reason: :tenant_suspended}), do: {:forbidden, "Tenant is suspended"}
   def response(%ClientError{reason: :private_only, message: message}), do: {:forbidden, message}
-  def response(%ClientError{reason: :unauthorized}), do: {:forbidden, "Unauthorized"}
+  def response(%ClientError{reason: :write_unauthorized}), do: {:forbidden, "Unauthorized"}
 
   def response(%ClientError{reason: :increase_connection_pool}), do: {:too_many_requests, "Connection pool exhausted"}
   def response(%ClientError{reason: :persistence_invalid_ttl, message: message}), do: {:unprocessable_entity, message}

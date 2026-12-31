@@ -22,7 +22,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastErrors do
   # No log line comes from the broadcast for these. Realtime.Messages logs a failed persistence, and
   # a rate limited persistence logs one aggregate line.
   @silent_reasons [
-    :unauthorized,
+    :write_unauthorized,
     :payload_size_exceeded,
     :persistence_rate_limit,
     :persistence_buffer_full,

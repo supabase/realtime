@@ -77,7 +77,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
 
       for _ <- 1..100, reduce: socket do
         socket ->
-          {:error, {:error, :unauthorized, _}, socket} = handle(%{}, db_conn, socket)
+          {:error, {:error, :write_unauthorized}, socket} = handle(%{}, db_conn, socket)
           socket
       end
 
@@ -142,7 +142,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
 
       for _ <- 1..100, reduce: socket do
         socket ->
-          {:error, {:error, :unauthorized, _}, socket} = handle(%{"a" => "b"}, db_conn, socket)
+          {:error, {:error, :write_unauthorized}, socket} = handle(%{"a" => "b"}, db_conn, socket)
           socket
       end
 
@@ -195,7 +195,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
 
       for _ <- 1..100, reduce: socket do
         socket ->
-          {:error, {:error, :unauthorized, _}, socket} = handle(%{}, db_conn, socket)
+          {:error, {:error, :write_unauthorized}, socket} = handle(%{}, db_conn, socket)
           socket
       end
 
@@ -246,7 +246,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
 
       for _ <- 1..100, reduce: socket do
         socket ->
-          {:error, {:error, :unauthorized, _}, socket} = handle(%{}, db_conn, socket)
+          {:error, {:error, :write_unauthorized}, socket} = handle(%{}, db_conn, socket)
           socket
       end
 
@@ -503,7 +503,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
 
       for _ <- 1..3, reduce: socket do
         socket ->
-          {:error, {:error, :unauthorized, _}, socket} = handle(@payload, db_conn, socket)
+          {:error, {:error, :write_unauthorized}, socket} = handle(@payload, db_conn, socket)
           socket
       end
     end
@@ -995,7 +995,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandlerTest do
     } do
       socket = socket_fixture(tenant, topic, policies: %Policies{broadcast: %BroadcastPolicies{write: false}})
 
-      assert {:error, {:error, :unauthorized, _}, _socket} = handle(@persist_payload, db_conn, socket)
+      assert {:error, {:error, :write_unauthorized}, _socket} = handle(@persist_payload, db_conn, socket)
 
       assert {:ok, []} = Repo.all(db_conn, messages_for(topic), Message)
     end

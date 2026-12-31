@@ -222,7 +222,7 @@ defmodule Realtime.Tenants.BatchBroadcast do
         :ok
 
       %Policies{broadcast: %BroadcastPolicies{}} ->
-        {:error, :unauthorized, "You do not have permissions to write to this Channel topic"}
+        {:error, :write_unauthorized}
 
       {:error, reason, _} = error when reason in [:rls_policy_error, :query_canceled, :rpc_error] ->
         error

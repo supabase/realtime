@@ -11,7 +11,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastErrorsTest do
     # rpc_error, rpc_timeout, unknown and exception have catalog codes that do not underscore to
     # :unable_to_handle_broadcast, so the module overrides them.
     for {error, ack} <- [
-          {{:error, :unauthorized, "x"}, :unauthorized},
+          {{:error, :write_unauthorized}, :unauthorized},
           {{:error, :payload_size_exceeded}, :payload_size_exceeded},
           {{:error, :rls_policy_error, "x"}, :rls_policy_error},
           {{:error, :query_canceled, "x"}, :query_canceled},
@@ -87,7 +87,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastErrorsTest do
     # Each of these returns to the client without a log line from the broadcast. The messages of a failed
     # persistence log in Realtime.Messages, and the rate limit logs one aggregate line.
     for error <- [
-          {:error, :unauthorized, "x"},
+          {:error, :write_unauthorized},
           {:error, :payload_size_exceeded},
           {:error, :persistence_rate_limit},
           {:error, :persistence_buffer_full},

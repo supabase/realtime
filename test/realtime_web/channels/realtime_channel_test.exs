@@ -912,6 +912,30 @@ defmodule RealtimeWeb.RealtimeChannelTest do
       assert log =~ "UnableToReplayMessages: Realtime was unable to replay messages"
     end
 
+    # Presence read lets the join pass the policy check. Replay needs broadcast read.
+    test "replay without broadcast read is unauthorized", %{tenant: tenant} do
+      jwt = Generators.generate_jwt_token(tenant)
+      {:ok, %Socket{} = socket} = connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, jwt))
+
+      config = %{
+        "private" => true,
+        "broadcast" => %{"replay" => %{"limit" => 2, "since" => :erlang.system_time(:millisecond) - 5 * 60000}}
+      }
+
+      expect(Authorization, :get_read_authorizations, fn _, _, _, _ ->
+        {:ok,
+         %Authorization.Policies{
+           broadcast: %Authorization.Policies.BroadcastPolicies{read: false},
+           presence: %Authorization.Policies.PresencePolicies{read: true}
+         }}
+      end)
+
+      capture_log(fn ->
+        assert {:error, %{reason: "Unauthorized: You do not have permissions to read from this Channel topic: test"}} =
+                 subscribe_and_join(socket, "realtime:test", %{"config" => config})
+      end)
+    end
+
     test "replay messages on public topic not allowed", %{tenant: tenant} do
       jwt = Generators.generate_jwt_token(tenant)
       {:ok, %Socket{} = socket} = connect(UserSocket, %{"log_level" => "warning"}, conn_opts(tenant, jwt))

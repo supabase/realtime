@@ -24,7 +24,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandler do
   @type payload :: map | {String.t(), :json | :binary, binary, map()}
 
   # `error` is the input of `ErrorCatalog.lookup/1`, which is itself an `{:error, ...}` tuple. A failure nests as
-  # `{:error, {:error, :unauthorized, msg}, socket}`. The shape is not ideal. It keeps the tags of `:ok` and
+  # `{:error, {:error, :write_unauthorized}, socket}`. The shape is not ideal. It keeps the tags of `:ok` and
   # `:deferred` and has room for more detail in the second element. A flatter shape needs the catalog input, the
   # other handlers and the channel to change together.
   @typedoc """
@@ -367,7 +367,7 @@ defmodule RealtimeWeb.RealtimeChannel.BroadcastHandler do
         {:ok, assign(socket, :policies, policies)}
 
       {:ok, policies} ->
-        error = {:error, :unauthorized, "You do not have permissions to write to this Channel topic"}
+        error = {:error, :write_unauthorized}
         {:error, error, assign(socket, :policies, policies)}
 
       {:error, reason, _} = error when reason in [:rls_policy_error, :query_canceled] ->
