@@ -1065,6 +1065,26 @@ defmodule Realtime.Tenants.ConnectTest do
     end
   end
 
+  describe "tenant whose migrations never ran" do
+    test "connects and creates the partitions without logging an error" do
+      tenant = TestTenantDb.checkout_tenant()
+      # Tenants.create_messages_partitions/1 creates yesterday, today and the next 3 days. More than
+      # today's shows that Connect carried on after the step that only ensures today's partition.
+      expected_partition_count = 5
+
+      log =
+        capture_log(fn ->
+          assert {:ok, db_conn} = Connect.lookup_or_start_connection(tenant.external_id)
+          assert Connect.ready?(tenant.external_id)
+
+          query = "SELECT count(*) FROM pg_inherits WHERE inhparent = 'realtime.messages'::regclass"
+          assert %{rows: [[^expected_partition_count]]} = Postgrex.query!(db_conn, query, [])
+        end)
+
+      refute log =~ "PartitionCreationFailed"
+    end
+  end
+
   describe "await_migrations/2" do
     setup %{tenant: tenant} do
       %{stale_tenant: %{tenant | migrations_ran: 0}}
